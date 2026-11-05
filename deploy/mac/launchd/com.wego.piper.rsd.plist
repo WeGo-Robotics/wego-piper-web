@@ -8,7 +8,7 @@
   설치기가 @@로 감싼 자리를 채운다. 직접 쓰지 않는다.
     @@PYTHON@@     데몬 venv 의 python
     @@REPO@@       저장소 경로
-    @@SHM_DIR@@    piper-shm 이 만드는 RAM 디스크 (로그인 사용자 소유, noowners)
+    @@SHM_DIR@@    piper-shm 이 부팅 때 만드는 RAM 디스크 (1777, noowners)
     @@LOG_DIR@@    로그 디렉토리
   launchd 에는 After= 가 없다 — redis·RAM 디스크가 아직이면 rsd 가 exit 1 하고 KeepAlive 가 10초 뒤 다시 띄운다.
 -->

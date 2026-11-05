@@ -6,6 +6,8 @@
 > 같은 숫자가 나왔다. wrapper 전체 실행은 팔·카메라가 붙는 4~6단계 뒤. **3단계(shm 디렉토리) ☑** — `PIPER_SHM_DIR`, 카메라 세그먼트 0644.
 > **4단계(robotd gs_usb) ◐ (2026-11-05)** — `piper_robot/can_darwin.py`. 팔 없이 어댑터 하나로 열거·이름 표·SDK 연결·다시 열기 확인.
 > 송수신은 팔이 붙은 뒤(§4-2 ⚠ 어댑터가 굳는다).
+> **5단계(rsd root + RAM 디스크) ◐ (2026-11-05)** — root 허브가 D435 를 스캔·컬러 연결까지 했고, 깊이를 붙이다 죽었다
+> (§4-4 장치는 핸들 하나). 사용자가 붙인 RAM 디스크는 로그아웃 때 떨어진다 → 부팅 때 root 가 붙인다(§4-1). 고친 뒤 Mac 재확인 대기.
 > 남은 실측: 팔을 붙인 상태의 CAN 수신 Hz, 둘째 CAN 어댑터. 작업 분기 `mac-port`.
 >
 > 요청(2026-11-03): "PIPER STUDIO 를 MAC 에서도 쓸 수 있게" → "최종으로는 C(실물 호스트)까지.
@@ -20,7 +22,7 @@ Mac 에서는 **도커 없이 전부 네이티브로** 돈다. 게이트웨이·
 
 ```
  launchd — 사용자 wego (로그인 세션)                       launchd — root
-   piper-shm       로그인 때 RAM 디스크 /Volumes/PiperShm 생성 (noowners)
+                                                             piper-shm  부팅 때 RAM 디스크 /Volumes/PiperShm (1777·noowners)
    piper-redis     127.0.0.1:6379
    piper-gateway   uvicorn :8000 + 프론트 dist ── Popen ──▶ wrapper (MPS 추론)
    piper-estopd
@@ -83,20 +85,26 @@ Mac 에서는 **도커 없이 전부 네이티브로** 돈다. 게이트웨이·
 | 학습 | 로컬 CUDA 컨테이너 · 원격 | **원격(Vast·SSH)만** | 없음 — 로컬 MPS 학습은 범위 밖 |
 | E-stop | estopd 가 버스의 PID 를 SIGKILL | 같다 | 없음 |
 
-**Linux 에 미치는 영향**은 카메라 세그먼트가 0600 → 0644 가 되는 것 하나다(팔 세그먼트는 이미 0644).
-나머지는 전부 Mac 에서만 켜지는 분기거나 기본값이 지금과 같은 설정이다.
+**Linux 에 미치는 영향**은 둘이다. 카메라 세그먼트가 0600 → 0644 가 된다(팔 세그먼트는 이미 0644).
+rsd 의 프로파일 목록을 스캔이 읽을 때 캐시하고, 조회가 실패하면 빈 목록을 캐시하지 않는다(§4-4 — 전엔 한 번 실패하면
+그 뒤 요청이 장치 기본값으로 떨어졌다). 나머지는 전부 Mac 에서만 켜지는 분기거나 기본값이 지금과 같은 설정이다.
 
 ## 4. 설계
 
-### 4-1. shm — 로그인 때 만드는 RAM 디스크
+### 4-1. shm — 부팅 때 root 가 만드는 RAM 디스크
 
 - macOS 에는 `/dev/shm` 이 없다. POSIX `shm_open` 은 있지만 이름이 31자로 묶이고, 디렉토리처럼
   `glob` 할 수 없고, 두 번 `ftruncate` 할 수 없다 — 파일 기반 계약(`list_segments`·`dead_segments`·
   `rename` 교체)과 안 맞는다.
 - `/tmp` 는 APFS 디스크다. 카메라 넷 × 30fps 면 SSD 에 쉬지 않고 쓴다.
-- **RAM 디스크**: `hdiutil attach -nomount ram://524288`(256MB) + `diskutil erasevolume HFS+ PiperShm`.
-  **비root 로 된다**(실측). `noowners` 로 마운트돼 root rsd 가 만든 파일도 wego 가 지운다 —
-  `dead_segments` 청소가 그대로 돈다. mmap 쓰기 48GB/s. 1080p 카메라 하나가 3슬롯 19MB 라 256MB 면 넉넉하다.
+- **RAM 디스크**: `diskutil image attach --noMount ram://524288`(256MB) + `diskutil erasevolume HFS+ PiperShm`
+  ([piper-shm.sh](../deploy/mac/piper-shm.sh)). `hdiutil attach -nomount` 는 macOS 27 에서 폐기 예고가 뜬다.
+  mmap 쓰기 48GB/s. 1080p 카메라 하나가 3슬롯 19MB 라 256MB 면 넉넉하다.
+- ⚠ **사용자가 붙이면 로그아웃 때 떨어진다(실측 2026-11-05 13:11).** 콘솔 사용자가 로그아웃하자 diskarbitrationd 가
+  `console user logout: unmounting` 으로 그 사용자가 붙인 디스크 이미지를 떼어 냈다 — 비root 로 붙이는 것 자체는 되지만
+  쓸 수 없다. 그래서 **root LaunchDaemon(`com.wego.piper.shm`)이 부팅 때** 붙이고, `/dev/shm` 처럼 1777 + 소유권 무시
+  (`diskutil disableOwnership`)로 둔다 — root rsd 가 남긴 죽은 세그먼트를 사용자 쪽 기동 정리가 지운다.
+  root 가 붙인 것이 로그아웃을 넘기는지는 아직 재 보지 않았다.
 - ⚠ **디스크가 안 붙었는데 그 경로에 쓰면 안 된다.** root rsd 는 `/Volumes/PiperShm` 을 보통 디렉토리로
   만들어 부트 디스크에 쓸 수 있다. 데몬은 시작할 때 그 경로가 마운트 지점인지 보고, 아니면 redis 가
   없을 때처럼 `exit 1` 하고 다시 띄워지기를 기다린다(§4-5).
@@ -155,13 +163,22 @@ Mac 에서는 **도커 없이 전부 네이티브로** 돈다. 게이트웨이·
 
 - macOS 의 librealsense 는 USB 전원 상태를 바꾸려고 root 를 요구한다(실측). rsd 는 `/Library/LaunchDaemons`
   에 root 로 올린다. root 프로세스가 하는 일은 RealSense 하나로 묶는다 — 버스 RPC 표면은 지금 rsd 그대로.
-- 프레임은 wego 의 RAM 디스크에 0644 로 쓴다(§3). root 가 0644 로 쓴 파일을 wego 가 읽는 것까지는
-  실측했다. root 소유 디렉토리 안이면 wego 가 못 지우므로 디렉토리는 반드시 wego 가 만든 RAM 디스크다.
+- 프레임은 RAM 디스크에 0644 로 쓴다(§3). root 가 0644 로 쓴 파일을 wego 가 읽는 것까지는
+  실측했다. 지우는 쪽은 RAM 디스크의 1777·소유권 무시에 기댄다(§4-1).
 - librealsense 시리얼(250122070363)과 USB 디스크립터 시리얼(419743020620)이 다르다 — 카메라를 짚는 값은 librealsense 쪽.
+- sysfs 가 없다. 존재 판정은 "모름"(뽑힌 것은 빈 프레임 약 5초가 잡는다), USB 속도는 `usb_type_descriptor`
+  (실측 `3.2` → 5000Mbps, `physical_port` 는 `1-2-1`).
+- ⚠ **스트리밍 중인 장치를 다른 context 로 열지 않는다(실측 2026-11-05).** 커널 UVC 드라이버 없이 libusb 가 인터페이스를
+  독점해서다. root 허브가 컬러를 연 뒤(2.2초) 깊이를 붙이려 프로파일을 새 context 로 묻자 `failed to set power state`
+  로 실패했고, 이어 파이프라인을 접는 `stop()` 에서 **segfault** 했다. 같은 context 로 color+depth 를 한 번에 열고
+  닫는 것은 된다(1단계). 그래서 프로파일은 스캔이 읽을 때 캐시하고, Mac 에서 스트리밍 중이면 프로파일·재스캔·컨트롤이
+  새 context 를 열지 않는다 — 컨트롤은 파이프라인이 연 장치에 묻는다([hub.py](../rs/piper_rs/hub.py) `_RSDevice.supported`).
+- 프로세스가 끝날 때 마지막 context 를 놓다가 segfault 한 적이 있다(12:23 — 장치 감시 스레드의 폴링과 context
+  소멸이 엇갈림, librealsense 2.56.5 Mac 빌드). 종료 때만인지, 동작 중 마지막 context 를 놓을 때도인지 재는 중이다.
 
 ### 4-5. 유닛 — launchd
 
-- 사용자 유닛은 `~/Library/LaunchAgents`(`gui/<uid>` 도메인), rsd 만 `/Library/LaunchDaemons`.
+- 사용자 유닛은 `~/Library/LaunchAgents`(`gui/<uid>` 도메인), rsd 와 piper-shm 만 `/Library/LaunchDaemons`.
   `KeepAlive=true` 가 `Restart=always` 자리다. launchd 에는 `After=` 가 없다 — 데몬은 지금도 기동 때
   redis 가 없으면 `exit 1` 하고, KeepAlive 가 다시 띄운다(launchd 는 재시작을 10초 간격으로 묶는다 — `ThrottleInterval`).
 - **`ProcessType=Interactive`** 를 단다. 안 달면 App Nap·타이머 병합으로 백그라운드 프로세스의 타이머가
@@ -198,7 +215,7 @@ Mac 에서는 **도커 없이 전부 네이티브로** 돈다. 게이트웨이·
 | 2 | **추론 `mps`** — 장치 선택·wrapper 패치·후처리 | 후처리가 CPU 에서 돈다 | ◐ 저장소 `mps_linear.py` 로 ACT 42.6ms·후처리 0.5ms(Mac 재측정), Linux 테스트 통과. 남은 것: wrapper 전체를 Mac 에서 |
 | 3 | **shm 디렉토리 설정화** + 카메라 세그먼트 0644 | 0644 | ☑ 카메라·팔이 같은 `PIPER_SHM_DIR` 을 본다(없으면 `/dev/shm`), umask 077 에서도 0644·남은 0600 은 다시 쓸 때 고쳐진다(테스트). 하드코딩 셋은 그대로 둔다 — `encoder_probe` 는 이미 임시 디렉토리로 폴백, 추론 미리보기 JPEG 는 gRPC 모드 전용, `rtdetr_train` 은 Linux 도커 워커 판정 |
 | 4 | robotd gs_usb 분기 | 없음 | ◐ 열거·이름·SDK 연결·다시 열기(어댑터 하나, 팔 없음). 남은 것: 팔 둘을 붙여 상태 100Hz·명령 왕복, 팔 전원을 끈 채 송신(§4-2 ⚠). **둘째 어댑터를 먼저 살려야 한다** |
-| 5 | rsd root 유닛 + RAM 디스크 | 없음 | 게이트웨이 화면에 D435 컬러·깊이 |
+| 5 | rsd root 유닛 + RAM 디스크 | 프로파일 조회 실패를 캐시하지 않는다 | ◐ root 허브가 스캔(스트림 셋·5000Mbps)·컬러 연결. 깊이를 붙이다 죽은 것(§4-4)·RAM 디스크가 로그아웃에 떨어진 것(§4-1)을 고쳤고 Mac 재확인 대기. 남은 것: root 발행 → wego 읽기 fps·지연, redis 를 깐 뒤 rsd 데몬을 버스 RPC 로. 끝: 게이트웨이 화면에 D435 컬러·깊이(7단계와 같이) |
 | 6 | camerad AVFoundation + `.app` | 없음 | launchd 로 띄운 camerad 가 UVC 웹캠을 발행한다 |
 | 7 | launchd 유닛 · 정적 서빙 · 설치기 | 없음 | 빈 Mac 에 설치기 한 번 → 브라우저로 녹화 한 에피소드 |
 | 8 | 끝까지 한 바퀴 | – | 양팔 녹화 → 원격 학습 → Mac 추론 한 회차 |
@@ -209,6 +226,9 @@ Mac 에서는 **도커 없이 전부 네이티브로** 돈다. 게이트웨이·
 - 팔 없이 보내면 어댑터가 굳는다 — 원인 셋 중 무엇인지, 팔 전원 꺼짐에서도 그런지(§4-2 ⚠).
 - launchd 로 띄운 `.app` 이 카메라 권한의 책임 프로세스로 인정되는지 — `open -a` 로만 확인했다.
   LaunchAgent 설치는 사용자가 직접 돌린다.
-- redis 를 무엇으로 깔지 — Homebrew(관리자 비밀번호 + 대화형) 대 바이너리 동봉.
+- **로그아웃이 사용자 유닛을 내린다.** RAM 디스크가 로그아웃에 떨어진 것과 같은 결이다(§4-1) — LaunchAgent 인
+  게이트웨이·estopd·robotd 도 로그아웃 때 같이 죽는다(Linux 의 linger 문제). `UserName` 을 단 LaunchDaemon 으로
+  올릴 수 있는 것과, 카메라 권한 때문에 로그인 세션이 있어야 하는 camerad(§4-3)를 7단계에서 가른다.
+- redis 를 무엇으로 깔지 — Homebrew(관리자 비밀번호 + 대화형) 대 바이너리 동봉. 7.2.x 가 BSD 마지막(7.4 RSAL/SSPL, 8 AGPL).
 - Mac 업데이트 경로(§4-5).
 - 일반 웹캠의 노출·WB 제어(§4-3).
