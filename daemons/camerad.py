@@ -115,7 +115,7 @@ def main() -> int:
                      os.environ.get("PIPER_REDIS_URL", "기본값"))
         return 1
 
-    # 세그먼트를 쓸 자리가 없으면 내려간다 — Mac 은 로그인 때 만드는 RAM 디스크다 (piper_shm.dir_problem)
+    # 세그먼트를 쓸 자리가 없으면 내려간다 — Mac 은 부팅 때 root 가 붙이는 RAM 디스크다 (piper_shm.dir_problem)
     from piper_shm import dir_problem
 
     bad = dir_problem()

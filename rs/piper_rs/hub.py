@@ -51,6 +51,33 @@ def rs_available() -> bool:
     return _RS_AVAILABLE
 
 
+_CTX = None
+_CTX_LOCK = threading.Lock()
+
+
+def _context():
+    """librealsense context. **macOS 는 프로세스 하나에 하나를 끝까지 쓴다** — Linux 는 부를 때마다 새로.
+
+    ⚠ macOS 에서 context 가 생겼다 사라지면 죽는다(실측 2026-11-05, root, D435). 같은 context 하나로
+      열거·스트리밍·정지를 하는 것만 됐다:
+      - 스트리밍 중인 장치를 새 context 가 열면 `query_devices()` 부터 `failed to set power state`
+      - 파이프라인을 놓고 새 context 의 파이프라인으로 다시 열면 `failed to set power state`
+      - 장치·파이프라인 객체가 마지막 context 를 들고 사라질 때 장치 감시 스레드의 폴링과 엇갈려 segfault
+        (그래서 rsd 는 Mac 에서 인터프리터 정리를 건너뛰고 내려간다)
+    """
+    global _CTX
+    if sys.platform != "darwin":
+        return rs.context()
+    with _CTX_LOCK:
+        if _CTX is None:
+            _CTX = rs.context()
+        return _CTX
+
+
+def _new_pipeline():
+    return rs.pipeline(_context()) if sys.platform == "darwin" else rs.pipeline()
+
+
 def _run_guarded(fn, timeout: float, default, what: str):
     """블로킹 librealsense 호출을 데몬 스레드에서 돌리고 timeout 초과 시 default 반환.
 
@@ -291,7 +318,7 @@ class _RSDevice:
         if sys.platform == "darwin" and self._pipeline is not None:
             return []
         try:
-            for d in rs.context().query_devices():
+            for d in _context().query_devices():
                 if d.get_info(rs.camera_info.serial_number) != self.serial:
                     continue
                 profiles, ok = _read_profiles(d)
@@ -412,7 +439,7 @@ class _RSDevice:
         #      D435 가 이렇게 조용히 사라졌다.
         # 진짜로 놓을 때(`disconnect_stream` 이 refcount 0 을 보고 부를 때)만 지운다.
         self._stop_pipeline(unlink_segments=False)
-        pipeline = rs.pipeline()
+        pipeline = _new_pipeline()
         cfg = self._build_config(streams)
         try:
             pipeline.start(cfg)
@@ -925,11 +952,17 @@ class RealSenseHub:
             return []
         entries: list[dict] = []
         try:
-            ctx = rs.context()
+            ctx = _context()
             devices = ctx.query_devices()
         except Exception as exc:
             logger.warning("RealSense enumeration failed: %s", exc)
-            return []
+            # ⚠ macOS 는 스트리밍 중엔 열거부터 실패한다(`_context`). 프레임이 나오는 장치는 있는 것이다 —
+            #   빈 목록을 돌려주면 돌던 카메라가 화면에서 사라진다
+            if sys.platform != "darwin":
+                return []
+            with self._lock:
+                streaming = [d for d in self._devices.values() if d._pipeline is not None]
+            return [e for d in streaming for e in self._entries(d)]
 
         seen_serials: set[str] = set()
         for device in devices:
@@ -970,22 +1003,24 @@ class RealSenseHub:
                         logger.info("RealSense %s 가 다시 보입니다 — 잃어버림 해제", serial)
                         dev.lost_at = 0.0
                 dev._profiles.update(profiles)
-            for stream in STREAM_TYPES:
-                if stream not in available:
-                    continue
-                entries.append({
-                    "id": make_id(serial, stream),
-                    "name": f"{model} {stream.capitalize()}",
-                    "usb_port": usb_port,
-                    # ⚠ **USB 2.0 이면 대역폭이 모자란다.** 두 대를 같이 쓰거나
-                    # depth 를 켜면 프레임이 끊기고 장치가 물린다. 사용자가
-                    # 화면에서 바로 알아야 하므로 스캔 결과에 싣는다.
-                    "usb_speed_mbps": dev.usb_speed_mbps() if dev else 0,
-                    "cam_type": "realsense",
-                    "serial": serial,
-                    "stream_type": stream,
-                })
+            entries += self._entries(dev)
         return entries
+
+    @staticmethod
+    def _entries(dev: _RSDevice) -> list[dict]:
+        """장치 하나 → 제공 스트림별 스캔 엔트리."""
+        return [{
+            "id": make_id(dev.serial, stream),
+            "name": f"{dev.model} {stream.capitalize()}",
+            "usb_port": dev.usb_port,
+            # ⚠ **USB 2.0 이면 대역폭이 모자란다.** 두 대를 같이 쓰거나
+            # depth 를 켜면 프레임이 끊기고 장치가 물린다. 사용자가
+            # 화면에서 바로 알아야 하므로 스캔 결과에 싣는다.
+            "usb_speed_mbps": dev.usb_speed_mbps(),
+            "cam_type": "realsense",
+            "serial": dev.serial,
+            "stream_type": stream,
+        } for stream in STREAM_TYPES if stream in dev.available]
 
     def _device(self, serial: str) -> _RSDevice | None:
         with self._lock:
@@ -1441,7 +1476,7 @@ class RealSenseHub:
                 logger.warning("RealSense device lookup failed: %s", exc)
                 return None
         try:
-            for d in rs.context().query_devices():
+            for d in _context().query_devices():
                 if d.get_info(rs.camera_info.serial_number) == serial:
                     return d
         except Exception as exc:

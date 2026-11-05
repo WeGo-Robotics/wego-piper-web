@@ -292,9 +292,51 @@ def fake_rs(monkeypatch):
         stream=SimpleNamespace(color="color", depth="depth", infrared="infrared"),
         camera_info=SimpleNamespace(serial_number="serial", name="name", physical_port="port",
                                     usb_type_descriptor="usb"),
-        context=context), raising=False)
+        context=context, pipeline=lambda ctx=None: SimpleNamespace(ctx=ctx)), raising=False)
     monkeypatch.setattr(hub, "_RS_AVAILABLE", True)
+    monkeypatch.setattr(hub, "_CTX", None)
     return state
+
+
+def test_macos_keeps_one_librealsense_context_for_the_whole_process(fake_rs, monkeypatch):
+    """**실측 2026-11-05 (root, D435)** — macOS 에서 context 가 생겼다 사라지면 죽는다: 스트리밍 중 새 context 의
+    열거가 `failed to set power state`, 파이프라인을 놓고 새 context 로 다시 열어도 같은 실패, 마지막 context 가
+    사라질 때 segfault. 같은 context 하나로 열거·스트리밍·정지한 것만 됐다. Linux 는 지금처럼 부를 때마다 새로."""
+    from piper_rs import hub
+
+    a, b = hub._context(), hub._context()
+    assert a is not b, "Linux 의 동작을 바꿨다"
+    assert hub._new_pipeline().ctx is None
+
+    monkeypatch.setattr(hub.sys, "platform", "darwin")
+    ctx = hub._context()
+    assert hub._context() is ctx
+    assert hub._new_pipeline().ctx is ctx, "파이프라인이 제 context 를 따로 만든다"
+    contexts = fake_rs.contexts
+    h = hub.RealSenseHub()
+    h.scan()
+    h._find_device("S")
+    assert fake_rs.contexts == contexts, "스캔·컨트롤이 context 를 새로 열었다"
+
+
+def test_macos_scan_keeps_a_streaming_camera_when_enumeration_fails(fake_rs, monkeypatch):
+    """macOS 는 스트리밍 중엔 열거부터 실패한다. 빈 목록을 돌려주면 프레임이 잘 나오는 카메라가 화면에서 사라진다."""
+    from types import SimpleNamespace
+
+    from piper_rs import hub
+
+    monkeypatch.setattr(hub.sys, "platform", "darwin")
+    h = hub.RealSenseHub()
+    before = h.scan()
+    h._device("S")._pipeline = object()
+
+    def fail():
+        raise RuntimeError("failed to set power state")
+
+    monkeypatch.setattr(hub, "_CTX", SimpleNamespace(query_devices=fail))
+    assert h.scan() == before
+    h._device("S")._pipeline = None
+    assert h.scan() == [], "안 도는 장치까지 있다고 했다 — 정말 빠졌을 수 있다"
 
 
 def test_scan_fills_the_profile_cache_so_connect_need_not_ask_again(fake_rs):
