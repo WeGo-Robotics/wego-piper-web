@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -238,7 +239,6 @@ def sniff_can_ids(iface: str, duration: float = 1.2) -> dict:
     """
     import socket
     import struct
-    groups = {"slave_fb": 0, "master_fb": 0, "master_ctrl": 0, "driver": 0, "other": 0}
     ids: dict[int, int] = {}
     try:
         s = socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW)
@@ -252,19 +252,32 @@ def sniff_can_ids(iface: str, duration: float = 1.2) -> dict:
                 continue
             cid = struct.unpack("=I", frame[:4])[0] & 0x1FFFFFFF
             ids[cid] = ids.get(cid, 0) + 1
-            if 0x2A1 <= cid <= 0x2A8:
-                groups["slave_fb"] += 1
-            elif 0x2B1 <= cid <= 0x2C8:
-                groups["master_fb"] += 1
-            elif 0x150 <= cid <= 0x15F:
-                groups["master_ctrl"] += 1
-            elif 0x251 <= cid <= 0x266:
-                groups["driver"] += 1
-            else:
-                groups["other"] += 1
         s.close()
     except Exception as exc:
-        return {"iface": iface, "error": str(exc), "total": 0,
+        return sniff_result(iface, {}, error=str(exc))
+    return sniff_result(iface, ids)
+
+
+def id_group(cid: int) -> str:
+    """PIPER CAN ID 의 무리 — `sniff_can_ids` 의 규약."""
+    if 0x2A1 <= cid <= 0x2A8:
+        return "slave_fb"
+    if 0x2B1 <= cid <= 0x2C8:
+        return "master_fb"
+    if 0x150 <= cid <= 0x15F:
+        return "master_ctrl"
+    if 0x251 <= cid <= 0x266:
+        return "driver"
+    return "other"
+
+
+def sniff_result(iface: str, ids: dict[int, int], error: str | None = None) -> dict:
+    """ID 별 수신 수 → `sniff_can_ids` 의 답. 듣는 길이 달라도(raw 소켓·macOS 탭) 판정은 여기 하나다."""
+    groups = {"slave_fb": 0, "master_fb": 0, "master_ctrl": 0, "driver": 0, "other": 0}
+    for cid, n in ids.items():
+        groups[id_group(cid)] += n
+    if error is not None:
+        return {"iface": iface, "error": error, "total": 0,
                 "groups": groups, "ids": [], "master_detected": False, "has_traffic": False}
     master = groups["master_fb"] > 0 or groups["master_ctrl"] > 0
     return {
@@ -484,3 +497,21 @@ def recover_usb_controllers(pci_addrs: list[str] | None = None) -> tuple[bool, s
     if errors:
         return bool(done), "; ".join(errors), done
     return True, "OK", done
+
+
+# ── macOS — socketcan·sysfs·`ip` 이 없다. gs_usb 어댑터를 libusb 로 직접 여는 쪽으로 갈아 끼운다 ──
+# (can_darwin.py, feature/mac-host.md §4-2). 이 모듈을 import 하는 쪽은 아래 이름을 그대로 쓴다.
+if sys.platform == "darwin":
+    from piper_robot.can_darwin import (  # noqa: E402,F401
+        adapter_serial,
+        bus_stats,
+        can_state,
+        check_can_active,
+        down_can_interface,
+        error_counters,
+        iface_exists,
+        init_can_interface,
+        rename_can_interface,
+        scan_can_interfaces,
+        sniff_can_ids,
+    )
