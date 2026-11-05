@@ -42,7 +42,8 @@ from pathlib import Path
 MAGIC = 0x50495041          # "PIPA"
 VERSION = 1
 
-SHM_DIR = Path("/dev/shm")
+# 카메라 세그먼트(segment.py)와 같은 디렉토리 — Mac 은 `PIPER_SHM_DIR` 의 RAM 디스크 (feature/mac-host.md §4-1)
+SHM_DIR = Path(os.environ.get("PIPER_SHM_DIR") or "/dev/shm")
 NAME_PREFIX = "piper.arm."
 
 # ⚠ **순서가 계약이다.** 레코드는 이름표 없이 값만 담으므로 이 순서가 곧 의미다.
