@@ -227,6 +227,127 @@ def test_macos_never_reads_a_missing_sysfs_as_unplugged(monkeypatch):
     assert hub._RSDevice("S", "D435", "9-99:1.0", set())._device_present() is True
 
 
+class _Profile:
+    def __init__(self, stream, w, h, fps, fmt):
+        self.args = (stream, w, h, fps, fmt)
+
+    def is_video_stream_profile(self):
+        return True
+
+    def stream_type(self):
+        return self.args[0]
+
+    def format(self):
+        return f"format.{self.args[4]}"
+
+    def as_video_stream_profile(self):
+        return self
+
+    def width(self):
+        return self.args[1]
+
+    def height(self):
+        return self.args[2]
+
+    def fps(self):
+        return self.args[3]
+
+
+class _Device:
+    """D435 한 대. 센서를 열 때마다 센다 — macOS 에서 스트리밍 중에 열면 안 된다."""
+
+    def __init__(self, serial="S"):
+        self.info = {"serial": serial, "name": "Intel RealSense D435", "port": "", "usb": "3.2"}
+        self.opened = 0
+
+    def get_info(self, key):
+        return self.info[key]
+
+    def query_sensors(self):
+        self.opened += 1
+        profiles = [_Profile("color", 640, 480, 30, "bgr8"), _Profile("color", 640, 480, 30, "rgb8"),
+                    _Profile("depth", 848, 480, 30, "z16")]
+
+        class _Sensor:
+            def get_stream_profiles(self):
+                return profiles
+        return [_Sensor()]
+
+
+@pytest.fixture
+def fake_rs(monkeypatch):
+    """pyrealsense2 대역. `contexts` 가 새 context 를 몇 번 열었나 센다."""
+    from types import SimpleNamespace
+
+    from piper_rs import hub
+
+    device = _Device()
+    state = SimpleNamespace(device=device, contexts=0)
+
+    def context():
+        state.contexts += 1
+        return SimpleNamespace(query_devices=lambda: [device])
+
+    monkeypatch.setattr(hub, "rs", SimpleNamespace(
+        stream=SimpleNamespace(color="color", depth="depth", infrared="infrared"),
+        camera_info=SimpleNamespace(serial_number="serial", name="name", physical_port="port",
+                                    usb_type_descriptor="usb"),
+        context=context), raising=False)
+    monkeypatch.setattr(hub, "_RS_AVAILABLE", True)
+    return state
+
+
+def test_scan_fills_the_profile_cache_so_connect_need_not_ask_again(fake_rs):
+    """스캔이 이미 센서 프로파일을 다 읽는다 — 그 자리에서 캐시를 채우면 연결이 장치에 다시 묻지 않는다.
+    macOS 는 연결 중(스트리밍 중)에 다시 물으면 죽는다 (다음 테스트)."""
+    from piper_rs import hub
+
+    h = hub.RealSenseHub()
+    assert {e["stream_type"] for e in h.scan()} == {"color", "depth"}
+    contexts = fake_rs.contexts
+    dev = h._device("S")
+    assert dev.supported("color") == [(640, 480, 30)], "color 는 bgr8 만 센다"
+    assert dev.supported("depth") == [(848, 480, 30)]
+    assert fake_rs.contexts == contexts, "스캔이 읽은 것을 두고 장치에 다시 물었다"
+
+
+def test_macos_never_opens_a_streaming_device_from_another_context(fake_rs, monkeypatch):
+    """**회귀 (실측 2026-11-05, D435)** — color 를 켠 뒤 depth 를 붙이자 프로파일 조회가 새 context 로 장치를
+    열다 `failed to set power state` 로 실패했고, 이어 파이프라인을 접는 `stop()` 에서 segfault 했다.
+    macOS 는 libusb 가 인터페이스를 독점해 스트리밍 중인 장치를 두 번째 핸들로 못 연다.
+    스트리밍 중엔 프로파일·재스캔·컨트롤 모두 새 context 로 장치를 열지 않는다."""
+    from types import SimpleNamespace
+
+    from piper_rs import hub
+
+    monkeypatch.setattr(hub.sys, "platform", "darwin")
+    h = hub.RealSenseHub()
+    h.scan()
+    dev = h._device("S")
+    active = object()
+    dev._pipeline = SimpleNamespace(get_active_profile=lambda: SimpleNamespace(get_device=lambda: active))
+    dev._profiles.pop("depth")                       # 스캔이 못 채운 스트림이 있다고 치자
+    opened = fake_rs.device.opened
+
+    assert dev.supported("depth") == [], "모르면 장치 기본값에 맡긴다 — 묻지 않는다"
+    assert "depth" not in dev._profiles, "물어보지도 않은 빈 답을 캐시했다"
+    assert {e["stream_type"] for e in h.scan()} == {"color", "depth"}, "스트리밍 중 재스캔에서 카메라가 사라졌다"
+    assert h._find_device("S") is active, "컨트롤은 파이프라인이 연 장치에 묻는다"
+    assert fake_rs.device.opened == opened, "스트리밍 중인 장치의 센서를 다른 context 로 열었다"
+
+
+def test_a_failed_profile_query_is_not_cached(fake_rs):
+    """빈 목록을 캐시하면 그 뒤 요청이 전부 장치 기본값(D405 848x480@10)으로 떨어진다 — 다음에 다시 묻는다."""
+    from piper_rs import hub
+
+    dev = hub._RSDevice("S", "D435", "", {"color"})
+    sensors = fake_rs.device.query_sensors
+    fake_rs.device.query_sensors = lambda: (_ for _ in ()).throw(RuntimeError("failed to set power state"))
+    assert dev.supported("color") == []
+    fake_rs.device.query_sensors = sensors
+    assert dev.supported("color") == [(640, 480, 30)]
+
+
 @pytest.mark.parametrize("usb_type, mbps", [("3.2", 5000), ("3.0", 5000), ("2.1", 480), ("", 0), ("Undefined", 0)])
 def test_usb_speed_falls_back_to_what_the_device_reports(usb_type, mbps):
     """sysfs 가 없으면(macOS) librealsense 의 `usb_type_descriptor` 로 본다. 0 이면 스캔 최적화·스트림 더하기를

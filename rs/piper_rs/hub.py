@@ -140,6 +140,35 @@ def _descriptor_mbps(usb_type: str) -> int:
     return 5000 if major >= 3 else 480 if major == 2 else 0
 
 
+def _read_profiles(device) -> tuple[dict[str, list[tuple[int, int, int]]], bool]:
+    """장치 센서가 답한 스트림별 `(w, h, fps)` 와, 끝까지 읽었는가.
+
+    키는 비디오 프로파일이 하나라도 있는 스트림(= 제공 가능한 스트림)이다. color 는 bgr8(발행
+    포맷)만 센다 — 목록이 비어도 키는 남는다. 중간에 실패하면 읽은 데까지 돌려준다.
+    """
+    names = {rs.stream.color: "color", rs.stream.depth: "depth", rs.stream.infrared: "infrared"}
+    found: dict[str, set[tuple[int, int, int]]] = {}
+    ok = True
+    try:
+        for sensor in device.query_sensors():
+            for p in sensor.get_stream_profiles():
+                if not p.is_video_stream_profile():
+                    continue
+                name = names.get(p.stream_type())
+                if name is None:
+                    continue
+                modes = found.setdefault(name, set())
+                # color 는 bgr8 로 받는다(발행 포맷). depth/IR 은 포맷이 하나뿐.
+                if name == "color" and not str(p.format()).endswith("bgr8"):
+                    continue
+                v = p.as_video_stream_profile()
+                modes.add((v.width(), v.height(), p.fps()))
+    except Exception as exc:
+        logger.warning("query stream profiles failed: %s", exc)
+        ok = False
+    return {k: sorted(v) for k, v in found.items()}, ok
+
+
 class _RSDevice:
     """물리 디바이스 1대. 파이프라인 1개를 활성 스트림 집합에 맞춰 운용."""
 
@@ -249,32 +278,31 @@ class _RSDevice:
         """이 스트림이 낼 수 있는 `(w, h, fps)` 목록. 장치가 답한 그대로다.
 
         캐시한다 — 매번 물으면 USB 왕복이 늘고, 프로파일 목록은 펌웨어 상수다.
+        스캔이 같은 것을 읽으며 미리 채운다(`RealSenseHub.scan`). 못 읽은 것은 캐시하지 않는다 —
+        빈 목록을 박아 두면 그 뒤 요청이 전부 장치 기본값으로 떨어진다.
         """
         cached = self._profiles.get(stream)
         if cached is not None:
             return cached
-        target = {"color": rs.stream.color, "depth": rs.stream.depth,
-                  "infrared": rs.stream.infrared}.get(stream)
-        found: set[tuple[int, int, int]] = set()
-        if target is not None:
-            try:
-                for d in rs.context().query_devices():
-                    if d.get_info(rs.camera_info.serial_number) != self.serial:
-                        continue
-                    for sensor in d.query_sensors():
-                        for p in sensor.get_stream_profiles():
-                            if not p.is_video_stream_profile() or p.stream_type() != target:
-                                continue
-                            # color 는 bgr8 로 받는다(발행 포맷). depth/IR 은 포맷이 하나뿐.
-                            if stream == "color" and not str(p.format()).endswith("bgr8"):
-                                continue
-                            v = p.as_video_stream_profile()
-                            found.add((v.width(), v.height(), p.fps()))
-            except Exception as exc:
-                logger.warning("프로파일 조회 실패 (%s/%s): %s", self.serial, stream, exc)
-        out = sorted(found)
-        self._profiles[stream] = out
-        return out
+        # ⚠ **macOS 는 스트리밍 중인 장치를 다른 context 로 열지 못한다** — 커널 UVC 드라이버 없이
+        #   libusb 가 인터페이스를 독점한다. 열면 `failed to set power state` 로 실패하고, 이어서
+        #   깊이를 붙이려 부른 pipeline.stop() 이 **segfault** 했다(실측 2026-11-05, D435).
+        #   그래서 쉬는 동안 스캔이 채운 것만 쓴다
+        if sys.platform == "darwin" and self._pipeline is not None:
+            return []
+        try:
+            for d in rs.context().query_devices():
+                if d.get_info(rs.camera_info.serial_number) != self.serial:
+                    continue
+                profiles, ok = _read_profiles(d)
+                if not ok:
+                    return []
+                self._profiles.update(profiles)
+                break
+        except Exception as exc:
+            logger.warning("프로파일 조회 실패 (%s/%s): %s", self.serial, stream, exc)
+            return []
+        return self._profiles.setdefault(stream, [])
 
     def _request(self, stream: str) -> tuple[int, int, int] | None:
         """장치에 실제로 요청할 `(w, h, fps)` — 캡처 해상도가 있으면 그 크기로."""
@@ -860,24 +888,22 @@ class RealSenseHub:
         # 마지막 프로파일 적용 결과 — 연결 안에서 적용하므로 응답에 실을 수 없다.
         self._last_apply: dict[str, dict] = {}
 
-    def _available_streams(self, device) -> set[str]:
-        """디바이스 센서 프로파일에서 제공 가능한 스트림 종류 추출."""
-        avail: set[str] = set()
-        try:
-            for sensor in device.query_sensors():
-                for p in sensor.get_stream_profiles():
-                    if not p.is_video_stream_profile():
-                        continue
-                    st = p.stream_type()
-                    if st == rs.stream.color:
-                        avail.add("color")
-                    elif st == rs.stream.depth:
-                        avail.add("depth")
-                    elif st == rs.stream.infrared:
-                        avail.add("infrared")
-        except Exception as exc:
-            logger.warning("query stream profiles failed: %s", exc)
-        return avail
+    def _stream_profiles(self, serial: str, device) -> tuple[set[str], dict]:
+        """스캔이 본 장치의 제공 스트림과, 캐시에 넣을 프로파일(끝까지 읽었을 때만).
+
+        ⚠ macOS 에서 **스트리밍 중인** 장치는 다시 열지 않는다 (`_RSDevice.supported`) — 지난
+        스캔이 본 스트림을 그대로 쓴다. 연결이 파이프라인을 세우는 중일 수 있어 `_op_lock` 을 잡는다.
+        """
+        with self._lock:
+            known = self._devices.get(serial)
+        if known is not None and sys.platform == "darwin":
+            with known._op_lock:
+                if known._pipeline is not None:
+                    return set(known.available), {}
+                profiles, ok = _read_profiles(device)
+        else:
+            profiles, ok = _read_profiles(device)
+        return set(profiles), (profiles if ok else {})
 
     def lost(self) -> list[dict]:
         """**데몬이 판정한** 사라진 스트림들. 게이트웨이가 추론하지 않게 하려는 것이다.
@@ -922,7 +948,7 @@ class RealSenseHub:
                 logger.warning("RealSense device info failed: %s", exc)
                 continue
             seen_serials.add(serial)
-            available = self._available_streams(device)
+            available, profiles = self._stream_profiles(serial, device)
             model = name.replace("Intel RealSense ", "").strip() or name
             with self._lock:
                 dev = self._devices.get(serial)
@@ -943,6 +969,7 @@ class RealSenseHub:
                     if dev.lost_at:
                         logger.info("RealSense %s 가 다시 보입니다 — 잃어버림 해제", serial)
                         dev.lost_at = 0.0
+                dev._profiles.update(profiles)
             for stream in STREAM_TYPES:
                 if stream not in available:
                     continue
@@ -1403,6 +1430,16 @@ class RealSenseHub:
     # ── 컨트롤 (librealsense sensor option) ──
 
     def _find_device(self, serial: str):
+        # ⚠ macOS: 스트리밍 중이면 파이프라인이 연 장치에 묻는다 — 다른 context 로는 못 연다
+        #   (`_RSDevice.supported`)
+        dev = self._device(serial) if sys.platform == "darwin" else None
+        pipeline = dev._pipeline if dev is not None else None
+        if pipeline is not None:
+            try:
+                return pipeline.get_active_profile().get_device()
+            except Exception as exc:
+                logger.warning("RealSense device lookup failed: %s", exc)
+                return None
         try:
             for d in rs.context().query_devices():
                 if d.get_info(rs.camera_info.serial_number) == serial:
