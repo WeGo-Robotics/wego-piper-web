@@ -2,6 +2,8 @@
 
 > 상태: **◐ 1단계(실측 넷) ☑ (2026-11-04)** — 코드 수정 없이 Mac mini(M6·32GB·macOS 27.2,
 > `192.168.0.118`)에서 CAN·카메라 권한·MPS 추론·RealSense 를 재 봤고 넷 다 통과했다(§2).
+> **2단계(추론 `mps`) ◐ (2026-11-05)** — 장치 선택·linear 펴기·후처리 한 번 옮기기. 저장소 모듈로 Mac 에서 다시 재
+> 같은 숫자가 나왔다. wrapper 전체 실행은 팔·카메라가 붙는 4~6단계 뒤.
 > 남은 실측: 팔을 붙인 상태의 CAN 수신 Hz, 둘째 CAN 어댑터. 작업 분기 `mac-port`.
 >
 > 요청(2026-11-03): "PIPER STUDIO 를 MAC 에서도 쓸 수 있게" → "최종으로는 C(실물 호스트)까지.
@@ -58,7 +60,8 @@ Mac 에서는 **도커 없이 전부 네이티브로** 돈다. 게이트웨이·
 - **정확도**: SmolVLA 에 같은 노이즈(CPU 생성기 → 장치)를 넣으면 MPS↔CPU 최대 차이 1.13,
   CUDA↔CPU 는 1.40 이다. 노이즈를 안 맞추면 장치 RNG 가 달라 차이가 12 로 보인다 — 계산 오류가 아니다.
 - **wrapper 후처리**가 MPS 에서 14~20ms 다. 청크를 장치에 둔 채 행마다 후처리하기 때문이다
-  ([lerobot_wrapper.py](../wrapper/lerobot_wrapper.py) 의 청크 후처리). CPU 로 한 번 옮기면 1ms 아래다.
+  ([lerobot_wrapper.py](../wrapper/lerobot_wrapper.py) 의 청크 후처리). CPU 로 한 번 옮기면 ACT·SmolVLA 둘 다
+  0.5ms 이고 값은 같다(2단계 뒤 재측정).
 - **운용**: ACT 를 청크 단위로 쓰면 42ms 로 넉넉하다. 매 스텝 temporal ensemble(30Hz → 33ms 안)에는
   빠듯하다. SmolVLA 265ms 는 30fps 로 8프레임 늦다(5090 은 4프레임) — 청크 경계 떨림이 더 드러나므로
   Mac 에서는 RTC([wrapper/rtc_feed.py](../wrapper/rtc_feed.py), 지금 기본 꺼짐)를 켜는 것이 기본이어야 한다.
@@ -168,7 +171,7 @@ Mac 에서는 **도커 없이 전부 네이티브로** 돈다. 게이트웨이·
 | 단계 | 내용 | Linux 영향 | 끝내는 기준 |
 |---|---|---|---|
 | 1 | 실측 넷 | 없음 | ☑ 2026-11-04 (§2) |
-| 2 | **추론 `mps`** — 장치 선택·wrapper 패치·후처리 | 후처리가 CPU 에서 돈다 | Mac 에서 wrapper 로 ACT·SmolVLA 를 띄워 §2 숫자가 나온다. Linux 테스트 통과 |
+| 2 | **추론 `mps`** — 장치 선택·wrapper 패치·후처리 | 후처리가 CPU 에서 돈다 | ◐ 저장소 `mps_linear.py` 로 ACT 42.6ms·후처리 0.5ms(Mac 재측정), Linux 테스트 통과. 남은 것: wrapper 전체를 Mac 에서 |
 | 3 | **shm 디렉토리 설정화** + 카메라 세그먼트 0644 | 0644 | `PIPER_SHM_DIR` 로 세그먼트 테스트가 임시 디렉토리에서 돈다 |
 | 4 | robotd gs_usb 분기 | 없음 | 팔 둘을 붙여 상태 100Hz·명령 왕복. **둘째 어댑터를 먼저 살려야 한다** |
 | 5 | rsd root 유닛 + RAM 디스크 | 없음 | 게이트웨이 화면에 D435 컬러·깊이 |

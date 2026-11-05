@@ -79,13 +79,13 @@ async def remove_model_path(body: PathRequest):
 # ⚠ `GET /{model_id:path}` 보다 **앞**에 있어야 한다 — 뒤에 두면 `inference/devices` 가 모델 id 로 읽힌다
 @router.get("/inference/devices")
 async def inference_devices():
-    """로컬 추론이 쓸 수 있는 장치. 화면이 GPU 없는 기계에서 CUDA 를 못 고르게 한다.
+    """로컬 추론이 쓸 수 있는 장치. 화면이 GPU 없는 기계에서 CUDA 를, Mac 이 아닌 기계에서 MPS 를 못 고르게 한다.
 
     **로컬 모드에만 해당한다** — 서버(gRPC) 모드의 장치는 서버 기계의 것이라 여기서 알 수 없다.
     """
     from app.services import resources
 
-    return {"cuda": resources.cuda_present()}
+    return {"cuda": resources.cuda_present(), "mps": resources.mps_present()}
 
 
 # ⚠ 이것도 `GET /{model_id:path}` 보다 **앞**에 있어야 한다 — 뒤에 있을 때는 "Model not found"(404) 가 나갔고,
@@ -543,8 +543,8 @@ class InferenceStartRequest(BaseModel):
     params: dict = {}
     inference_mode: str = "local"  # "local" | "server"
     # 정책을 올릴 장치. 로컬은 wrapper `--device`, 서버는 `--policy-device` 로 간다.
-    # 기본은 예전 그대로 cuda — GPU 가 없는 기계에서는 사람이 cpu 를 고른다.
-    device: Literal["cuda", "cpu"] = "cuda"
+    # 기본은 예전 그대로 cuda — GPU 가 없는 기계에서는 사람이 cpu 를, Mac 이면 mps 를 고른다(화면이 내려 준다).
+    device: Literal["cuda", "mps", "cpu"] = "cuda"
     server_address: str = "127.0.0.1:8088"
     policy_type: str = "act"
     actions_per_chunk: int = 100
@@ -566,7 +566,7 @@ class InferencePreviewRequest(BaseModel):
     robot_ports: list[str] = []
     camera_mapping: dict[str, str] = {}
     inference_mode: str = "local"
-    device: Literal["cuda", "cpu"] = "cuda"
+    device: Literal["cuda", "mps", "cpu"] = "cuda"
     server_address: str = "127.0.0.1:8088"
     policy_type: str = "act"
     aggregate_fn: str = "weighted_average"

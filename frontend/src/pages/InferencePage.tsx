@@ -160,6 +160,9 @@ function CollapsibleCard({ title, storageKey, defaultOpen = true, children }: {
   )
 }
 
+// 정책을 올릴 장치 — 백엔드 `InferenceStartRequest.device` 와 같은 값들
+type InferenceDevice = 'cuda' | 'mps' | 'cpu'
+const asInferenceDevice = (v: string | null): InferenceDevice => (v === 'cpu' || v === 'mps' ? v : 'cuda')
 type ReadyArm = { iface: string; role: string; side?: string | null; config: Record<string, unknown> }
 type ValidationResult = {
   valid: boolean; errors: string[]; warnings: string[]; robot_joints?: number
@@ -198,20 +201,22 @@ export default function InferencePage() {
   const [cliEdited, setCliEdited] = useState(false)
   const [inferenceMode, setInferenceMode] = useState<'local' | 'server'>('local')
   // 정책을 올릴 장치. 기계마다 다른 값이라 프리셋(params)에 넣지 않고 따로 기억한다.
-  const [device, setDevice] = useState<'cuda' | 'cpu'>(() =>
-    localStorage.getItem('piper_inference_device') === 'cpu' ? 'cpu' : 'cuda')
-  // 이 기계에서 CUDA 를 쓸 수 있나. null = 아직/모름(막지 않는다). 한 번만 묻는다 — 폴링 없음
-  const [cudaAvailable, setCudaAvailable] = useState<boolean | null>(null)
+  const [device, setDevice] = useState<InferenceDevice>(() =>
+    asInferenceDevice(localStorage.getItem('piper_inference_device')))
+  // 이 기계에서 CUDA·MPS 를 쓸 수 있나. null = 아직/모름(막지 않는다). 한 번만 묻는다 — 폴링 없음
+  const [localDevices, setLocalDevices] = useState<{ cuda: boolean; mps: boolean } | null>(null)
   useEffect(() => {
-    api.get<{ cuda: boolean }>('/models/inference/devices')
-      .then((r) => setCudaAvailable(r.cuda)).catch(() => {})
+    api.get<{ cuda: boolean; mps?: boolean }>('/models/inference/devices')
+      .then((r) => setLocalDevices({ cuda: r.cuda, mps: r.mps ?? false })).catch(() => {})
   }, [])
-  // 로컬 모드에서 GPU 가 없는데 CUDA 가 골라져 있으면 CPU 로 내린다. 저장하지는 않는다 —
-  // 사람이 고른 값을 지우지 않고, GPU 가 생기면(서버 모드 포함) 원래 선택이 그대로다
-  const noLocalGpu = cudaAvailable === false && inferenceMode === 'local'
+  // 로컬 모드에서 이 기계에 없는 장치가 골라져 있으면 있는 것으로 내린다(Mac 이면 MPS, 아니면 CPU).
+  // 저장하지는 않는다 — 사람이 고른 값을 지우지 않고, 장치가 생기면(서버 모드 포함) 원래 선택이 그대로다
+  const noLocalGpu = localDevices?.cuda === false && inferenceMode === 'local'
+  const noLocalMps = localDevices?.mps === false && inferenceMode === 'local'
   useEffect(() => {
-    if (noLocalGpu && device === 'cuda') setDevice('cpu')
-  }, [noLocalGpu, device])
+    if ((noLocalGpu && device === 'cuda') || (noLocalMps && device === 'mps'))
+      setDevice(!noLocalGpu ? 'cuda' : !noLocalMps ? 'mps' : 'cpu')
+  }, [noLocalGpu, noLocalMps, device])
   /**
    * 서버 모드의 체크포인트 경로. **서버 기준 경로**다.
    *
@@ -807,7 +812,7 @@ export default function InferencePage() {
                 <span className="text-neutral-400 w-20">{t('장치')}</span>
                 <select value={device}
                   onChange={(e) => {
-                    const v = e.target.value === 'cpu' ? 'cpu' : 'cuda'
+                    const v = asInferenceDevice(e.target.value)
                     setDevice(v)
                     localStorage.setItem('piper_inference_device', v)
                     setCliEdited(false)
@@ -816,9 +821,17 @@ export default function InferencePage() {
                   <option value="cuda" disabled={noLocalGpu}>
                     CUDA (GPU){noLocalGpu ? t(' — 이 기계에서 GPU 를 찾지 못했습니다') : ''}
                   </option>
+                  <option value="mps" disabled={noLocalMps}>
+                    MPS (Apple GPU){noLocalMps ? t(' — Apple 실리콘 Mac 에서만 됩니다') : ''}
+                  </option>
                   <option value="cpu">CPU</option>
                 </select>
               </div>
+              {device === 'mps' && (
+                <p className="text-[10px] text-amber-400">
+                  {t('MPS 는 CUDA 보다 느립니다 — 청크 한 번에 ACT 약 40ms, SmolVLA 약 270ms(Mac mini M6 실측). ACT 의 temporal ensemble 은 30Hz 를 못 따라갈 수 있고, SmolVLA 는 RTC 를 켜는 것이 좋습니다.')}
+                </p>
+              )}
               {device === 'cpu' && (
                 <p className="text-[10px] text-amber-400">
                   {t.rich('CPU 추론은 느립니다 — ACT 는 카메라 2대 기준 청크당 수백 ms 이상 걸립니다. 청크 단위로만 쓰고 {b}(스텝마다 추론해 따라가지 못합니다). 끊기면 refill 임계를 30~40% 로 올리세요.', {

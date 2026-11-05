@@ -40,6 +40,16 @@ def cuda_present() -> bool:
                 or shutil.which("nvidia-smi"))
 
 
+def mps_present() -> bool:
+    """Apple GPU(MPS)를 쓸 수 있는 기계인가 — Apple 실리콘 Mac (feature/mac-host.md §4-6).
+
+    torch 를 import 하지 않는다(게이트웨이가 가볍게 묻는다). Intel Mac 과 Mac 의 Linux VM(도커)은
+    아니다 — 도커 컨테이너 안에는 MPS 가 없다."""
+    import platform
+
+    return platform.system() == "Darwin" and platform.machine() == "arm64"
+
+
 def gpus() -> list[dict]:
     """GPU 목록. nvidia-smi 가 없거나 멈추면 **빈 목록**이다."""
     try:
