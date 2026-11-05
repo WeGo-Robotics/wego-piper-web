@@ -1,0 +1,186 @@
+# Mac 을 로봇 호스트로 — 팔·카메라·추론을 전부 Mac 에서
+
+> 상태: **◐ 1단계(실측 넷) ☑ (2026-11-04)** — 코드 수정 없이 Mac mini(M6·32GB·macOS 27.2,
+> `192.168.0.118`)에서 CAN·카메라 권한·MPS 추론·RealSense 를 재 봤고 넷 다 통과했다(§2).
+> 남은 실측: 팔을 붙인 상태의 CAN 수신 Hz, 둘째 CAN 어댑터. 작업 분기 `mac-port`.
+>
+> 요청(2026-11-03): "PIPER STUDIO 를 MAC 에서도 쓸 수 있게" → "최종으로는 C(실물 호스트)까지.
+> SDK 를 신버전으로 업데이트해서라도. 추론까지도 MAC 안에서." 범위(같은 날 확정): **양팔**, **RealSense(D435)**.
+> [field-deployment.md §2](field-deployment.md#2-windows--mac) 의 "호스트는 Ubuntu, 이식하지 않는다" 를 뒤집는 결정이다.
+
+## 0. 요지
+
+Mac 에서는 **도커 없이 전부 네이티브로** 돈다. 게이트웨이·데몬·redis 를 launchd 가 띄운다.
+**계약은 그대로다.** shm 세그먼트 포맷, 버스 키, REST, wrapper 의 관측·액션 경로는 바뀌지 않는다.
+바뀌는 것은 장치를 여는 자리 셋(CAN·UVC·RealSense)과 shm 디렉토리, 추론 장치(`mps`)다.
+
+```
+ launchd — 사용자 wego (로그인 세션)                       launchd — root
+   piper-shm       로그인 때 RAM 디스크 /Volumes/PiperShm 생성 (noowners)
+   piper-redis     127.0.0.1:6379
+   piper-gateway   uvicorn :8000 + 프론트 dist ── Popen ──▶ wrapper (MPS 추론)
+   piper-estopd
+   piper-robotd    gs_usb ×2 (libusb, 비root)
+   PIPER Camera.app ─▶ camerad (AVFoundation — 카메라 권한)    piper-rsd  librealsense (root 필요)
+                          │                                         │
+                          └──────▶ /Volumes/PiperShm/piper.* ◀───────┘
+```
+
+## 1. 왜 전부 네이티브인가
+
+| 길 | 막히는 곳 |
+|---|---|
+| Docker Desktop | 컨테이너는 Linux VM 안이다 — **USB 를 못 넘기고**(CAN·카메라), **MPS 가 없고**, 호스트 shm 을 못 나눈다 |
+| 데몬만 네이티브, 게이트웨이는 컨테이너 | 추론은 게이트웨이의 **자식 프로세스**(`process_manager`)이고 shm 을 읽는다. 게이트웨이가 VM 안이면 추론도 VM 안이라 MPS 를 못 쓴다 |
+| **전부 네이티브** | ✓ Linux 의 소스 설치(`deploy/install.sh` + `install-daemons.sh`)와 같은 모양이다. systemd 대신 launchd |
+
+## 2. 실측 (2026-11-04, Mac mini M6, 코드 수정 없이)
+
+| | 결과 | 이식에 남긴 것 |
+|---|---|---|
+| ① CAN | gs_usb 어댑터(1d50:606f)를 **비root 로 연다.** silent 루프백 300/300, 왕복 중앙 0.28ms | 패치 둘(§4-2). 팔을 붙인 상태의 수신 Hz 는 아직 못 쟀다. 둘째 어댑터가 버스에 안 올라온다 |
+| ② 카메라 권한(TCC) | SSH 에서 띄운 파이썬은 `not authorized`. `.app` 번들 스텁이 권한을 받은 뒤 자식 파이썬을 띄우면 UVC 640×480 30fps | camerad 는 `.app` 안의 자식으로 돈다(§4-3). D435 를 AVFoundation 으로 열면 **IR(흑백)** 만 나온다 |
+| ③ MPS 추론 | 표 아래. 계산은 정확하다 | wrapper 세 줄짜리 수정 셋(§4-6) |
+| ④ RealSense | 일반 사용자로는 `failed to set power state` / segfault. **root 로는** depth+color 640×480 30fps, 센서→호스트 지연 중앙 34ms(p95 37) — Linux 와 같다 | rsd 는 root LaunchDaemon(§4-4). 커뮤니티 휠 `pyrealsense2-macosx` 2.56.5 |
+
+**③ 청크 추론 한 번** (이 기계의 2026-11-02 체크포인트, fp32):
+
+| | RTX 5090 | Mac CPU | Mac MPS | Mac MPS + linear 펴기 |
+|---|---|---|---|---|
+| ACT (청크 100) | 5.6ms | 94ms | 134ms | **42.6ms** |
+| SmolVLA (청크 50) | 90.6ms | – | **265ms** | 효과 없음 |
+
+- **ACT 가 MPS 에서 CPU 보다 느린 이유**: MPS 는 3차원 입력의 `nn.Linear` 를 느린 커널로 돈다.
+  ACT 인코더는 시퀀스 우선 `(602, 1, 512)` 이라 FFN linear 하나가 12.4ms 걸린다. 같은 곱을
+  `(1, 602, 512)` 로 하면 0.48ms 다. 앞 차원을 펴서 2차원으로 곱하고 되접으면 42.6ms 가 되고,
+  출력은 CPU 와 비트 단위로 같다.
+- **반정밀도는 손해다**: SmolVLA fp16 352ms·bf16 302ms, ACT fp16 48.7ms. Mac 은 fp32 로 돈다.
+- **정확도**: SmolVLA 에 같은 노이즈(CPU 생성기 → 장치)를 넣으면 MPS↔CPU 최대 차이 1.13,
+  CUDA↔CPU 는 1.40 이다. 노이즈를 안 맞추면 장치 RNG 가 달라 차이가 12 로 보인다 — 계산 오류가 아니다.
+- **wrapper 후처리**가 MPS 에서 14~20ms 다. 청크를 장치에 둔 채 행마다 후처리하기 때문이다
+  ([lerobot_wrapper.py](../wrapper/lerobot_wrapper.py) 의 청크 후처리). CPU 로 한 번 옮기면 1ms 아래다.
+- **운용**: ACT 를 청크 단위로 쓰면 42ms 로 넉넉하다. 매 스텝 temporal ensemble(30Hz → 33ms 안)에는
+  빠듯하다. SmolVLA 265ms 는 30fps 로 8프레임 늦다(5090 은 4프레임) — 청크 경계 떨림이 더 드러나므로
+  Mac 에서는 RTC([wrapper/rtc_feed.py](../wrapper/rtc_feed.py), 지금 기본 꺼짐)를 켜는 것이 기본이어야 한다.
+
+## 3. 무엇이 어디서 바뀌나
+
+| 층 | Linux | Mac | 고칠 곳 |
+|---|---|---|---|
+| shm 디렉토리 | `/dev/shm` (tmpfs) | `/Volumes/PiperShm` — RAM 디스크(§4-1) | `PIPER_SHM_DIR`. 상수 `piper_shm/segment.py`·`arm.py`, 하드코딩 `encoder_probe.py`·`routers/inference.py` 미리보기 |
+| 카메라 세그먼트 권한 | 0600 (다 같은 사용자) | 0644 필요 — 쓰는 rsd 는 root, 읽는 게이트웨이는 wego | `segment.py` 의 생성 모드를 팔 세그먼트처럼 0644 + `fchmod` |
+| CAN | socketcan, `ip link`, sysfs | python-can `gs_usb`(libusb), piper_sdk **0.6.2** | `piper_robot/can.py`(열거·비트레이트), `arm.py connect()`(버스 만들기). 이름 `can0`·`can1` 은 그대로 둔다(§4-2) |
+| UVC 카메라 | V4L2 `/dev/video*` | AVFoundation(OpenCV `CAP_AVFOUNDATION`) | `piper_cam/v4l2.py` 옆에 백엔드 하나, camerad 는 `.app` 의 자식(§4-3) |
+| RealSense | pyrealsense2, 사용자 | `pyrealsense2-macosx`, **root** | 코드는 거의 그대로. 유닛이 root(§4-4) |
+| 유닛 | systemd 사용자 유닛 + linger | launchd plist(`KeepAlive`) | 설치기. `units.py` 는 `systemctl` 이 없으면 이미 "데몬에게 스스로 내려 달라" 로 폴백한다 — KeepAlive 와 맞물린다 |
+| 추론 장치 | `cuda`·`cpu` | `mps` | `routers/models.py`(`Literal`·`/inference/devices`), `InferencePage.tsx`, wrapper(§4-6) |
+| 프론트 | nginx 컨테이너 | 게이트웨이가 `frontend/dist` 를 직접 준다 | `main.py` 에 정적 마운트(설정으로 켤 때만) |
+| 학습 | 로컬 CUDA 컨테이너 · 원격 | **원격(Vast·SSH)만** | 없음 — 로컬 MPS 학습은 범위 밖 |
+| E-stop | estopd 가 버스의 PID 를 SIGKILL | 같다 | 없음 |
+
+**Linux 에 미치는 영향**은 카메라 세그먼트가 0600 → 0644 가 되는 것 하나다(팔 세그먼트는 이미 0644).
+나머지는 전부 Mac 에서만 켜지는 분기거나 기본값이 지금과 같은 설정이다.
+
+## 4. 설계
+
+### 4-1. shm — 로그인 때 만드는 RAM 디스크
+
+- macOS 에는 `/dev/shm` 이 없다. POSIX `shm_open` 은 있지만 이름이 31자로 묶이고, 디렉토리처럼
+  `glob` 할 수 없고, 두 번 `ftruncate` 할 수 없다 — 파일 기반 계약(`list_segments`·`dead_segments`·
+  `rename` 교체)과 안 맞는다.
+- `/tmp` 는 APFS 디스크다. 카메라 넷 × 30fps 면 SSD 에 쉬지 않고 쓴다.
+- **RAM 디스크**: `hdiutil attach -nomount ram://524288`(256MB) + `diskutil erasevolume HFS+ PiperShm`.
+  **비root 로 된다**(실측). `noowners` 로 마운트돼 root rsd 가 만든 파일도 wego 가 지운다 —
+  `dead_segments` 청소가 그대로 돈다. mmap 쓰기 48GB/s. 1080p 카메라 하나가 3슬롯 19MB 라 256MB 면 넉넉하다.
+- ⚠ **디스크가 안 붙었는데 그 경로에 쓰면 안 된다.** root rsd 는 `/Volumes/PiperShm` 을 보통 디렉토리로
+  만들어 부트 디스크에 쓸 수 있다. 데몬은 시작할 때 그 경로가 마운트 지점인지 보고, 아니면 redis 가
+  없을 때처럼 `exit 1` 하고 다시 띄워지기를 기다린다(§4-5).
+
+### 4-2. CAN — gs_usb, 이름은 can0·can1 그대로
+
+- piper_sdk 0.6.2 가 Darwin 분기(rx·tx 가 버스 하나를 같이 씀)와 `_create_bus()` 훅을 넣었다.
+  robotd 는 이 훅을 오버라이드해 `can.Bus(interface="gs_usb", bus=, address=, bitrate=)` 로 연다.
+  python-can 의 gs_usb 는 `channel` 을 **정수 인덱스**로 읽으므로(`"can0"` 이면 터진다) 어댑터는
+  USB 버스·주소로 짚는다.
+- 패치 둘(실측으로 찾음):
+  1. gs_usb 가 시스템 libusb 를 찾는다 → `libusb_package` 의 라이브러리를 `libusb1.get_backend` 에 넘긴다.
+  2. `gs_usb.start()` 가 리셋 직후 `is_kernel_driver_active(0)` 을 묻는데, 약 0.5초 동안 True 가 나온다.
+     True 를 맞으면 `detach_kernel_driver` 가 root 를 요구해 `Access denied` 로 터진다 →
+     `is_kernel_driver_active` 를 False 로 둔다(macOS 에는 붙을 커널 드라이버가 없다).
+- **이름**: 팔 세그먼트(`piper.arm.can0`)·robotd 의 소유 판정(`^v?can\d+$`)·설정·화면이 전부 `canN` 을
+  쓴다. Mac 에도 `can0`·`can1` 을 그대로 두고, 이름 ↔ 어댑터 USB 시리얼 표를 설정으로 둔다(Linux 의
+  udev 규칙 자리). 위치 ID 는 꽂는 허브 포트마다 바뀌어서(실측 02111000 → 02143000) 키로 못 쓴다.
+- 비트레이트는 버스를 열 때 정한다 — `ip link set … bitrate` 단계가 없다. `usbstuck.py`(xHCI 복구)는 Linux 전용이라 끈다.
+
+### 4-3. UVC 카메라 — AVFoundation + 권한 스텁
+
+- macOS 카메라 권한(TCC)은 **책임 프로세스**에게 묻는다. SSH·launchd 에서 바로 띄운 파이썬은 묻지도 못하고
+  거절된다. `PIPER Camera.app`(ad-hoc 서명, `NSCameraUsageDescription`, `LSUIElement`)이
+  `AVCaptureDevice.requestAccess` 로 권한을 받은 뒤 camerad 를 **자식으로** 띄운다(exec 아님).
+  첫 실행에 사용자가 화면에서 [허용]을 한 번 누른다. 재서명해도 같은 번들 ID 면 기억된다(실측).
+- 장치 식별은 `/dev/video*` 경로 대신 AVFoundation `uniqueID` — 다시 꽂아도 같다. OpenCV 인덱스는
+  `AVCaptureDevice` 열거 순서와 같으므로 pyobjc 로 열거해 대응시킨다.
+- RealSense 는 AVFoundation 에 깊이/IR 노드로만 보인다 → camerad 는 RealSense 를 목록에서 뺀다. D435 는 rsd 몫이다.
+- ⚠ AVFoundation 은 외부 UVC 의 노출·화이트밸런스를 안 준다. Mac 의 일반 웹캠에는 [카메라 프로파일](camera-profiles.md)·
+  [회색 카드](gray-card-calibration.md)가 1차에서 안 먹는다(D435 는 librealsense 로 된다). 필요하면 UVC 제어 전송을 따로 붙인다.
+
+### 4-4. RealSense — root LaunchDaemon
+
+- macOS 의 librealsense 는 USB 전원 상태를 바꾸려고 root 를 요구한다(실측). rsd 는 `/Library/LaunchDaemons`
+  에 root 로 올린다. root 프로세스가 하는 일은 RealSense 하나로 묶는다 — 버스 RPC 표면은 지금 rsd 그대로.
+- 프레임은 wego 의 RAM 디스크에 0644 로 쓴다(§3). root 가 0644 로 쓴 파일을 wego 가 읽는 것까지는
+  실측했다. root 소유 디렉토리 안이면 wego 가 못 지우므로 디렉토리는 반드시 wego 가 만든 RAM 디스크다.
+- librealsense 시리얼(250122070363)과 USB 디스크립터 시리얼(419743020620)이 다르다 — 카메라를 짚는 값은 librealsense 쪽.
+
+### 4-5. 유닛 — launchd
+
+- 사용자 유닛은 `~/Library/LaunchAgents`(`gui/<uid>` 도메인), rsd 만 `/Library/LaunchDaemons`.
+  `KeepAlive=true` 가 `Restart=always` 자리다. launchd 에는 `After=` 가 없다 — 데몬은 지금도 기동 때
+  redis 가 없으면 `exit 1` 하고, KeepAlive 가 다시 띄운다(launchd 는 재시작을 10초 간격으로 묶는다 — `ThrottleInterval`).
+- **`ProcessType=Interactive`** 를 단다. 안 달면 App Nap·타이머 병합으로 백그라운드 프로세스의 타이머가
+  늘어진다 — robotd 100Hz·estopd 감시 주기가 그대로 무너진다. `pmset` 으로 시스템 잠자기도 끈다.
+- LaunchAgent 는 로그인해야 돈다. 카메라 권한도 로그인 세션이 필요하다 → 무인 부팅이면 **자동 로그인**을 켠다.
+- 게이트웨이가 네이티브라 `units.py` 가 `launchctl kickstart -k` 를 직접 부를 수 있다. 1차는 지금의 폴백
+  (데몬에게 스스로 내려 달라 → KeepAlive 가 다시 띄움)으로 가고, unitd 는 Mac 에 두지 않는다.
+- 업데이트는 Linux(이미지 + `systemd-run`)와 길이 다르다. 1차 범위 밖 — 설치기를 다시 돌린다.
+
+### 4-6. 추론 — `mps`
+
+- 장치 목록에 `mps` 를 넣는다. `/inference/devices` 가 `torch.backends.mps.is_available()` 을 보고 알린다.
+- wrapper 는 장치가 `mps` 일 때만:
+  - `nn.Linear` 를 2차원으로 펴서 곱한다(§2). 추론 프로세스 안에서만 거는 패치라 다른 데는 안 닿는다.
+  - autocast 를 안 건다(fp32 가 제일 빠르다 — 지금도 autocast 는 `cuda` 분기에만 있다).
+- 청크 후처리는 장치와 상관없이 **CPU 로 한 번 옮긴 뒤** 행마다 돈다. Linux CUDA 에서도 조금 빨라진다.
+- 첫 적재 때 resnet18(torch hub)·SmolVLM2(HF)를 받는다. 설치기가 미리 받아 둔다(오프라인 현장).
+
+### 4-7. 게이트웨이·프론트·설치기
+
+- 게이트웨이는 uvicorn 네이티브. `PIPER_FRONTEND_DIST` 를 주면 `frontend/dist` 를 정적으로 주고 SPA 경로는
+  `index.html` 로 돌린다. nginx 가 하던 프록시(`/api`·`/ws`·플러그인 UI·`/docs`)는 원래 게이트웨이 경로라 따로 할 일이 없다.
+- 설치기 `deploy/mac/piper-install-mac.sh` — **한 방**이다. Python 은 `uv`(sudo 없이 3.12 + venv),
+  lerobot·piper_sdk 0.6.2·`pyrealsense2-macosx`·`libusb-package`·pyobjc, 모델 가중치 미리 받기,
+  `.app` 스텁 빌드·서명, RAM 디스크·유닛 plist, 비밀번호는 rsd LaunchDaemon 을 올릴 때 한 번.
+- Mac 셸 함정(실측): bash 3.2(`mapfile` 없음), BSD `sed -i ''`, 로그인 셸 zsh(따옴표 없는 변수를 안 쪼갠다,
+  매치 없는 glob 은 오류), rsync 는 openrsync(`--info` 없음). 설치기는 이 넷을 피해 쓴다.
+
+## 5. 단계
+
+| 단계 | 내용 | Linux 영향 | 끝내는 기준 |
+|---|---|---|---|
+| 1 | 실측 넷 | 없음 | ☑ 2026-11-04 (§2) |
+| 2 | **추론 `mps`** — 장치 선택·wrapper 패치·후처리 | 후처리가 CPU 에서 돈다 | Mac 에서 wrapper 로 ACT·SmolVLA 를 띄워 §2 숫자가 나온다. Linux 테스트 통과 |
+| 3 | **shm 디렉토리 설정화** + 카메라 세그먼트 0644 | 0644 | `PIPER_SHM_DIR` 로 세그먼트 테스트가 임시 디렉토리에서 돈다 |
+| 4 | robotd gs_usb 분기 | 없음 | 팔 둘을 붙여 상태 100Hz·명령 왕복. **둘째 어댑터를 먼저 살려야 한다** |
+| 5 | rsd root 유닛 + RAM 디스크 | 없음 | 게이트웨이 화면에 D435 컬러·깊이 |
+| 6 | camerad AVFoundation + `.app` | 없음 | launchd 로 띄운 camerad 가 UVC 웹캠을 발행한다 |
+| 7 | launchd 유닛 · 정적 서빙 · 설치기 | 없음 | 빈 Mac 에 설치기 한 번 → 브라우저로 녹화 한 에피소드 |
+| 8 | 끝까지 한 바퀴 | – | 양팔 녹화 → 원격 학습 → Mac 추론 한 회차 |
+
+## 6. 열린 것
+
+- **둘째 CAN 어댑터**가 허브에 꽂아도 USB 에 안 올라온다(11-04). 양팔의 전제라 하드웨어부터 본다.
+- launchd 로 띄운 `.app` 이 카메라 권한의 책임 프로세스로 인정되는지 — `open -a` 로만 확인했다.
+  LaunchAgent 설치는 사용자가 직접 돌린다.
+- redis 를 무엇으로 깔지 — Homebrew(관리자 비밀번호 + 대화형) 대 바이너리 동봉.
+- Mac 업데이트 경로(§4-5).
+- 일반 웹캠의 노출·WB 제어(§4-3).
