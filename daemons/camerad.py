@@ -115,6 +115,14 @@ def main() -> int:
                      os.environ.get("PIPER_REDIS_URL", "기본값"))
         return 1
 
+    # 세그먼트를 쓸 자리가 없으면 내려간다 — Mac 은 로그인 때 만드는 RAM 디스크다 (piper_shm.dir_problem)
+    from piper_shm import dir_problem
+
+    bad = dir_problem()
+    if bad:
+        logger.error("세그먼트 디렉토리를 쓸 수 없습니다: %s", bad)
+        return 1
+
     hub = V4l2Hub()
     # ⚠ 기동 시 한 번 스캔한다 — 안 하면 `connect` 가 장치를 못 찾는다 (rsd 에서 겪었다)
     # ⚠ 지난 프로세스가 죽으면 `/dev/shm` 세그먼트가 남는다. 치우지 않으면 소비자가

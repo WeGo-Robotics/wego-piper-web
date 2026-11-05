@@ -146,6 +146,14 @@ def main() -> int:
         logger.error("Redis 에 연결할 수 없습니다 (%s)", os.environ.get("PIPER_REDIS_URL", "기본값"))
         return 1
 
+    # 세그먼트를 쓸 자리가 없으면 내려간다 — Mac 은 로그인 때 만드는 RAM 디스크다 (piper_shm.dir_problem)
+    from piper_shm import dir_problem
+
+    bad = dir_problem()
+    if bad:
+        logger.error("세그먼트 디렉토리를 쓸 수 없습니다: %s", bad)
+        return 1
+
     hub = RealSenseHub()
     # ⚠ **기동 시 한 번 스캔한다.** 안 하면 장치 목록이 비어 있어 `connect` 가
     # "not found (rescan)" 로 실패한다. 게이트웨이 시절에는 카메라 페이지가

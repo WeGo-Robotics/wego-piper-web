@@ -53,5 +53,7 @@ detect-train = [
     "scipy>=1.11",
 ]
 realsense = [
-    "pyrealsense2>=2.56",
+    "pyrealsense2>=2.56; sys_platform != 'darwin'",
+    # 공식 휠에 macOS 가 없다 — 커뮤니티 빌드가 같은 `pyrealsense2` 모듈을 깐다 (feature/mac-host.md §4-4)
+    "pyrealsense2-macosx>=2.56; sys_platform == 'darwin'",
 ]

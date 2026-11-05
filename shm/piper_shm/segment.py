@@ -28,6 +28,7 @@ from __future__ import annotations
 import mmap
 import os
 import struct
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -325,6 +326,19 @@ def pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+def dir_problem() -> str | None:
+    """세그먼트 디렉토리를 쓸 수 없으면 그 사유, 쓸 수 있으면 None. 데몬이 기동 때 본다 — 사유가 있으면
+    `exit 1` 하고 유닛이 다시 띄우기를 기다린다(redis 가 없을 때와 같다).
+
+    macOS 의 RAM 디스크는 로그인 때 만든다(feature/mac-host.md §4-1). 아직 안 붙었는데 그 자리에 보통
+    디렉토리가 있으면 거기 쓰게 된다 — 부트 디스크다. 그래서 Mac 에서는 마운트 지점인지까지 본다."""
+    if not SHM_DIR.is_dir():
+        return f"{SHM_DIR} 이 없습니다"
+    if sys.platform == "darwin" and not os.path.ismount(SHM_DIR):
+        return f"{SHM_DIR} 이 RAM 디스크가 아닙니다 — piper-shm 이 아직 만들지 않았습니다"
+    return None
 
 
 def dead_segments(legacy_prefix: str | None = None) -> list[str]:

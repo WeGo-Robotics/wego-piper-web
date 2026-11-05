@@ -217,6 +217,26 @@ def test_usb_node_removal_is_the_decisive_signal():
     assert _RSDevice("S", "D405", "", set())._device_present() is True
 
 
+def test_macos_never_reads_a_missing_sysfs_as_unplugged(monkeypatch):
+    """macOS 에는 sysfs 가 없다 — 포트 문자열이 있어도 노드가 없는 것은 "뽑혔다" 가 아니다. 그렇게 읽으면
+    연결하자마자 1초 안에 잃어버림 판정이 난다. 모른다고 답하고, 뽑힌 것은 빈 프레임 상한(약 5초)이 잡는다
+    (feature/mac-host.md §4-4)."""
+    from piper_rs import hub
+
+    monkeypatch.setattr(hub.sys, "platform", "darwin")
+    assert hub._RSDevice("S", "D435", "9-99:1.0", set())._device_present() is True
+
+
+@pytest.mark.parametrize("usb_type, mbps", [("3.2", 5000), ("3.0", 5000), ("2.1", 480), ("", 0), ("Undefined", 0)])
+def test_usb_speed_falls_back_to_what_the_device_reports(usb_type, mbps):
+    """sysfs 가 없으면(macOS) librealsense 의 `usb_type_descriptor` 로 본다. 0 이면 스캔 최적화·스트림 더하기를
+    안 한다 — 속도를 모르는 채 대역폭을 밀어붙이면 장치가 물린다."""
+    from piper_rs.hub import _RSDevice
+
+    assert _RSDevice("S", "D435", "9-99:1.0", set(), usb_type).usb_speed_mbps() == mbps
+    assert _RSDevice("S", "D435", "", set(), usb_type).usb_speed_mbps() == mbps
+
+
 def test_presence_check_does_not_query_librealsense():
     """존재 확인이 장치를 건드리면 격리를 스스로 깨는 것이다."""
     import ast

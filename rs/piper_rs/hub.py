@@ -22,6 +22,7 @@ camera_manager 의 OpenCV 경로와 분리된 협력 모듈. RealSense가 아닌
 import contextlib
 import logging
 import re
+import sys
 import threading
 import time
 
@@ -130,13 +131,23 @@ def to_bgr(img: "np.ndarray", fmt) -> "np.ndarray":
     return img
 
 
+def _descriptor_mbps(usb_type: str) -> int:
+    """librealsense `usb_type_descriptor`("3.2"·"2.1") → Mbps. 모르면 0 — 넉넉한 쪽으로 가정하지 않는다."""
+    try:
+        major = int(float(usb_type))
+    except (TypeError, ValueError):
+        return 0
+    return 5000 if major >= 3 else 480 if major == 2 else 0
+
+
 class _RSDevice:
     """물리 디바이스 1대. 파이프라인 1개를 활성 스트림 집합에 맞춰 운용."""
 
-    def __init__(self, serial: str, model: str, usb_port: str, available: set[str]):
+    def __init__(self, serial: str, model: str, usb_port: str, available: set[str], usb_type: str = ""):
         self.serial = serial
         self.model = model
         self.usb_port = usb_port
+        self.usb_type = usb_type    # librealsense `usb_type_descriptor` ("3.2") — sysfs 가 없을 때의 속도
         self.available = available  # 이 디바이스가 제공 가능한 스트림 종류
         self._pipeline = None
         self._active: set[str] = set()  # 현재 파이프라인이 스트리밍 중인 스트림
@@ -224,11 +235,12 @@ class _RSDevice:
 
         node = (self.usb_port or "").split(":")[0]
         if not node:
-            return 0
+            return _descriptor_mbps(self.usb_type)
         try:
             return int(float(Path(f"/sys/bus/usb/devices/{node}/speed").read_text().strip()))
         except Exception:
-            return 0
+            # macOS 에는 sysfs 가 없다 — 장치가 신고한 USB 종류로 본다
+            return _descriptor_mbps(self.usb_type)
 
     def is_d405(self) -> bool:
         return "405" in (self.model or "")
@@ -532,9 +544,12 @@ class _RSDevice:
         장치를 건드리지 않는다.
 
         포트를 모르면(빈 문자열) 판정하지 않는다 — 모르는 것과 없는 것은 다르다.
+        macOS 에는 sysfs 가 없어 **늘 모른다** — 뽑힌 것은 "프레임이 오지 않습니다"(약 5초)가 잡는다.
         """
         from pathlib import Path
 
+        if sys.platform == "darwin":
+            return True
         node = (self.usb_port or "").split(":")[0]
         if not node:
             return True
@@ -899,6 +914,10 @@ class RealSenseHub:
                     usb_port = _short_usb_port(device.get_info(rs.camera_info.physical_port))
                 except Exception:
                     usb_port = ""
+                try:
+                    usb_type = device.get_info(rs.camera_info.usb_type_descriptor)
+                except Exception:
+                    usb_type = ""
             except Exception as exc:
                 logger.warning("RealSense device info failed: %s", exc)
                 continue
@@ -908,11 +927,12 @@ class RealSenseHub:
             with self._lock:
                 dev = self._devices.get(serial)
                 if dev is None:
-                    dev = _RSDevice(serial, model, usb_port, available)
+                    dev = _RSDevice(serial, model, usb_port, available, usb_type)
                     self._devices[serial] = dev
                 else:
                     dev.model = model
                     dev.usb_port = usb_port
+                    dev.usb_type = usb_type
                     dev.available = available
                     # ⚠ **다시 보이면 잃어버림 판정을 지운다.** 안 지우면 스캔이
                     # 살려낸 카메라를 게이트웨이 감시가 lost() 를 보고 2초 안에
