@@ -24,6 +24,7 @@ CAN 으로 나가는 **모든** 명령이 `piper_robot.safety.filter_goal` 을 �
 """
 
 import logging
+import sys
 import threading
 import time
 
@@ -69,6 +70,44 @@ ATTACH_POLL_S = 0.02
 # 명령이 없을 때 데드맨을 확인하는 주기. **이만큼이 정지까지의 추가 지연이다** —
 # `deadman_ms` 300 에 이 값이 더해져 최악 350ms 안에 팔이 선다.
 DEADMAN_CHECK_S = 0.05
+
+
+def _precise_timers(period_s: float) -> None:
+    """**macOS: 이 스레드의 sleep 을 요청한 만큼만 자게 한다.** 다른 OS 에서는 아무것도 안 한다.
+
+    ⚠ macOS 는 sleep 을 요청보다 길게 잔다 — 화면이 꺼져 있으면 1.5배, 켜져 있으면 1.25배(실측 2026-11-10,
+      Mac mini M6. `/bin/sleep` 도 같다 — 타이머 병합). 100Hz 상태 발행이 66~80Hz 로 떨어졌다.
+      `taskpolicy`·스레드 QoS 로는 안 바뀌고, 실시간 정책(THREAD_TIME_CONSTRAINT_POLICY)을 건 스레드만
+      정확히 잔다(10ms → 10.003ms). 선언한 계산 시간보다 오래 돌면 커널이 보통 우선순위로 내릴 뿐이라
+      한 바퀴가 0.1ms 안팎인 루프에는 위험이 없다.
+    """
+    if sys.platform != "darwin":
+        return
+    import ctypes
+
+    class _TimeConstraint(ctypes.Structure):
+        _fields_ = [("period", ctypes.c_uint32), ("computation", ctypes.c_uint32),
+                    ("constraint", ctypes.c_uint32), ("preemptible", ctypes.c_int)]
+
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        timebase = (ctypes.c_uint32 * 2)()           # mach 절대시간 = ns × denom / numer
+        libc.mach_timebase_info(timebase)
+
+        def ticks(s: float) -> int:
+            return int(s * 1e9 * timebase[1] / timebase[0])
+
+        libc.pthread_self.restype = ctypes.c_void_p
+        libc.pthread_mach_thread_np.argtypes = [ctypes.c_void_p]
+        libc.pthread_mach_thread_np.restype = ctypes.c_uint32
+        policy = _TimeConstraint(ticks(period_s), ticks(0.0005), ticks(0.001), 1)
+        # 2 = THREAD_TIME_CONSTRAINT_POLICY, 4 = 그 COUNT
+        rc = libc.thread_policy_set(libc.pthread_mach_thread_np(libc.pthread_self()), 2, ctypes.byref(policy), 4)
+    except Exception as exc:
+        rc = exc
+    if rc != 0:
+        logger.warning("실시간 스레드 정책을 못 걸었습니다 (%s): %s — 주기가 요청보다 늘어진다",
+                       threading.current_thread().name, rc)
 
 
 class ArmBridge:
@@ -207,6 +246,7 @@ class ArmBridge:
 
     def _publish_loop(self) -> None:
         period = 1.0 / STATE_HZ
+        _precise_timers(period)
         next_diag = 0.0
         next_presence = 0.0
         next_err = 0.0
@@ -298,6 +338,7 @@ class ArmBridge:
         소비자가 붙기 전에는 세그먼트가 없다 — 그래서 계속 열어보고,
         소비자가 떠나면(세그먼트 삭제) 다시 기다린다.
         """
+        _precise_timers(ACTION_POLL_S)
         reader: ActionReader | None = None
         while self._running:
             if reader is None:
