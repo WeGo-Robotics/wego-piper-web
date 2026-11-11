@@ -244,15 +244,31 @@ def open_bus(name: str, bitrate: int | None = None):
 
 
 def _tap(name: str, bus) -> None:
-    """버스의 수신에 끼어 수를 세고 메아리를 버린다. 닫을 때 USB 핸들을 놓는다."""
+    """버스의 수신에 끼어 수를 세고 메아리를 버린다. 닫을 때 USB 핸들을 놓는다.
+
+    ⚠ **닫기와 읽기를 줄 세운다.** piper_sdk 0.6.2 의 `DisconnectPort()` 는 수신 스레드를 기다리지 않고 버스를 닫는다(join
+      조건이 `hasattr(self, 'can_deal_th')` 라 이름이 안 맞아 늘 거짓이다). Linux 소켓은 닫히면 예외를 던지고 끝나지만, 여기서는
+      도는 USB 읽기 밑에서 핸들을 놓게 되고, 닫은 뒤의 읽기는 pyusb 가 장치를 **몰래 다시 연다** — 꺼진 팔에서 끊고 내려가다
+      segfault 했다(실측 2026-11-10·11). 팔이 켜져 있으면 프레임이 곧 와서 스레드가 바로 빠져나가 드러나지 않았다.
+    """
     recv = bus._recv_internal
+    io = threading.Lock()                 # 도는 읽기 하나 — 닫기가 이게 끝나기를 기다린다
+    closed = threading.Event()
 
     def _recv_internal(timeout):
         # ⚠ 1ms 밑의 시간 제한은 python-can 이 0ms 로 반올림하고, pyusb·libusb 는 0 을 **무한**으로 읽는다. python-can 의
         #   `recv()` 는 여기서 버린 메아리 뒤에 남은 시간으로 다시 부르므로 그런 값이 실제로 온다 — 조용한 버스면 영영 안 돌아온다
         if timeout is not None:
             timeout = max(timeout, 0.001)
-        msg, filtered = recv(timeout)
+        with io:
+            if closed.is_set():
+                msg = None
+            else:
+                msg, filtered = recv(timeout)
+        if closed.is_set() and msg is None:
+            # 닫힌 버스 — python-can 의 recv() 가 남은 시간 동안 헛돌지 않게 조금 쉰다. SDK 스레드는 시간이 다 되면 빠져나간다
+            time.sleep(min(timeout if timeout is not None else 0.01, 0.01))
+            return None, False
         if msg is not None:
             if msg.is_error_frame:
                 # 모듈 설명 — 트래픽도 SDK 의 입력도 아니다. 컨트롤러 상태만 남긴다
@@ -275,6 +291,8 @@ def _tap(name: str, bus) -> None:
         with _lock:
             if _buses.get(name) is bus:
                 _buses.pop(name)
+        with io:                          # 도는 읽기(SDK 는 최대 1초)가 끝난 뒤에 닫는다 — 함수 설명
+            closed.set()
         try:
             shutdown()
         finally:

@@ -11,12 +11,16 @@ USB 장치와 버스를 흉내 내서 Linux 에서 돈다. 실기(어댑터 하�
 6. 열 때 USB 리셋을 안 한다 — macOS 에서 한 번 시작했던 어댑터를 리셋하면 수신이 굳는다(11-11 실측, 팔 하나)
 7. 오류 프레임은 트래픽이 아니고 컨트롤러 상태다 — 꺼진 팔이 응답하는 마스터로 보이지 않게, 버스 가드가 Linux 처럼 걸리게
 8. 1ms 밑의 기다림을 0(= libusb 의 무한)으로 넘기지 않는다
+9. 닫기는 도는 읽기를 기다리고, 닫은 뒤에는 USB 를 안 읽는다 — SDK 가 수신 스레드를 안 기다리고 닫는다
 """
 
 import json
 import os
 import subprocess
 import sys
+import threading
+import time
+import types
 
 import pytest
 
@@ -311,3 +315,43 @@ def test_a_sub_millisecond_wait_is_not_handed_down_as_zero(usb):
     bus._recv_internal(0.2)
     bus._recv_internal(None)
     assert seen == [0.001, 0.2, None]
+
+
+# ── 9. 닫기와 읽기 ──
+
+def test_closing_waits_for_the_read_in_flight_and_reads_no_more(usb, monkeypatch):
+    """꺼진 팔에서 끊고 내려가다 segfault 했다(11-11) — SDK 수신 스레드가 닫힌 버스를 읽어 pyusb 가 장치를 다시 열었다."""
+    disposed = []
+    fake_usb, fake_util = types.ModuleType("usb"), types.ModuleType("usb.util")
+    fake_util.dispose_resources = lambda dev: disposed.append(dev)
+    fake_usb.util = fake_util
+    monkeypatch.setitem(sys.modules, "usb", fake_usb)
+    monkeypatch.setitem(sys.modules, "usb.util", fake_util)
+    entered, release = threading.Event(), threading.Event()
+    reads = []
+
+    class SlowBus(FakeBus):
+        gs_usb = types.SimpleNamespace(gs_usb="handle")
+
+        def _recv_internal(self, timeout):
+            reads.append(timeout)
+            entered.set()
+            release.wait(2)
+            return None, False
+
+    bus = SlowBus()
+    D._tap("can0", bus)
+    reader = threading.Thread(target=bus._recv_internal, args=(1.0,))
+    reader.start()
+    assert entered.wait(1)
+    closer = threading.Thread(target=bus.shutdown)
+    closer.start()
+    time.sleep(0.1)
+    assert disposed == [], "도는 읽기 밑에서 USB 핸들을 놓았다"
+    release.set()
+    reader.join(1)
+    closer.join(1)
+    assert disposed == ["handle"]
+    n = len(reads)
+    assert bus._recv_internal(0.05) == (None, False)
+    assert len(reads) == n, "닫은 뒤에 읽으면 pyusb 가 장치를 다시 연다"
