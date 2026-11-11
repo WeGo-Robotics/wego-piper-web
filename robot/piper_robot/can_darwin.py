@@ -15,8 +15,10 @@ socketcan·sysfs·`ip` 가 없다. python-can 의 `gs_usb` 백엔드가 USB 로 
 - ⚠ **우리가 보낸 프레임의 메아리를 버린다.** gs_usb 장치는 보낸 프레임을 되돌려 주고 python-can 은 그걸
   `is_rx=False` 로 올린다. Linux 는 커널이 걸러 준다. 그대로 두면 우리가 보낸 0x15x 지령이 SDK 에 "지령 피드백" 으로
   들어가고 마스터/슬레이브 판정은 팔로워를 마스터로 읽는다. 메아리는 버스에 실제로 나갔다는 뜻이라 tx 로 센다.
-- 컨트롤러 상태(ERROR-ACTIVE …)·오류 카운터는 없다 — `None`·빈 값("모름")으로 답한다. 링크 UP/DOWN 도 없다:
-  어댑터가 꽂혀 있으면 UP 이다.
+- ⚠ **오류 프레임은 트래픽이 아니다.** 아무도 ACK 하지 않는 버스(팔 전원이 꺼짐)에 보내면 어댑터가 그 프레임을 끝없이
+  다시 보내며 ACK 오류를 초당 수천 개 올린다(실측 2026-11-11). 그걸 수신으로 세면 꺼진 팔이 "응답하는 마스터" 가 된다.
+  SDK 에도 안 넘기고, 대신 컨트롤러 상태(`can_state`)로 읽는다 — Linux 의 `ip … can state` 자리다.
+- 오류 카운터는 없다 — 빈 값("모름")으로 답한다. 링크 UP/DOWN 도 없다: 어댑터가 꽂혀 있으면 UP 이다.
 """
 
 from __future__ import annotations
@@ -45,6 +47,16 @@ _rx: Counter = Counter()
 _tx: Counter = Counter()
 # 이름 → 듣는 동안 ID 를 세는 카운터들 (sniff). 튜플을 통째로 갈아 끼운다 — 수신 스레드가 도는 중에 바뀐다
 _listeners: dict[str, tuple[Counter, ...]] = {}
+# 이름 → (마지막 오류 프레임이 말한 컨트롤러 상태, 그때 monotonic) · 마지막 데이터 프레임을 받은 monotonic
+_ctrl: dict[str, tuple[str, float]] = {}
+_seen: dict[str, float] = {}
+# 오류 프레임·데이터 프레임이 이만큼 안에 왔을 때만 상태를 말한다. 오래된 것은 "모름" 이다
+STATE_FRESH_S = 1.0
+
+# python-can 의 오류 프레임은 SocketCAN 규약이다 (linux/can/error.h)
+_ERR_BUSOFF = 0x40                    # arbitration_id 의 플래그
+_ERR_CRTL_WARNING = 0x04 | 0x08       # data[1] — RX·TX 경고
+_ERR_CRTL_PASSIVE = 0x10 | 0x20       # data[1] — RX·TX 수동
 
 
 def _can():
@@ -236,13 +248,22 @@ def _tap(name: str, bus) -> None:
     recv = bus._recv_internal
 
     def _recv_internal(timeout):
+        # ⚠ 1ms 밑의 시간 제한은 python-can 이 0ms 로 반올림하고, pyusb·libusb 는 0 을 **무한**으로 읽는다. python-can 의
+        #   `recv()` 는 여기서 버린 메아리 뒤에 남은 시간으로 다시 부르므로 그런 값이 실제로 온다 — 조용한 버스면 영영 안 돌아온다
+        if timeout is not None:
+            timeout = max(timeout, 0.001)
         msg, filtered = recv(timeout)
         if msg is not None:
+            if msg.is_error_frame:
+                # 모듈 설명 — 트래픽도 SDK 의 입력도 아니다. 컨트롤러 상태만 남긴다
+                _ctrl[name] = (_error_state(msg), time.monotonic())
+                return None, False
             if not msg.is_rx:
                 # 우리가 보낸 프레임의 메아리(모듈 설명). recv() 는 None 을 시간 초과로 읽고 SDK 는 다시 읽는다
                 _tx[name] += 1
                 return None, False
             _rx[name] += 1
+            _seen[name] = time.monotonic()
             for c in _listeners.get(name, ()):
                 c[msg.arbitration_id] += 1
         return msg, filtered
@@ -264,6 +285,18 @@ def _tap(name: str, bus) -> None:
             usb.util.dispose_resources(bus.gs_usb.gs_usb)
 
     bus.shutdown = _shutdown
+
+
+def _error_state(msg) -> str:
+    """오류 프레임 하나 → Linux `ip` 와 같은 이름의 컨트롤러 상태."""
+    if msg.arbitration_id & _ERR_BUSOFF:
+        return "BUS-OFF"
+    crtl = msg.data[1] if len(msg.data) > 1 else 0
+    if crtl & _ERR_CRTL_PASSIVE:
+        return "ERROR-PASSIVE"
+    if crtl & _ERR_CRTL_WARNING:
+        return "ERROR-WARNING"
+    return "ERROR-ACTIVE"
 
 
 # ── can.py 와 같은 이름 — Darwin 에서 그쪽을 갈아 끼운다 ──
@@ -303,7 +336,21 @@ def down_can_interface(iface: str) -> tuple[bool, str]:
 
 
 def can_state(iface: str) -> str | None:
-    """gs_usb 백엔드는 컨트롤러 상태를 안 준다 — 모름. `can_unhealthy_reason` 은 모름을 막지 않는다."""
+    """열린 버스의 컨트롤러 상태 — 1초 안에 온 것으로만 말한다. 둘 다 없으면 모름(`None`, `can_unhealthy_reason` 은 안 막는다).
+
+    gs_usb 에는 물어볼 길이 없고, 어댑터가 오류 프레임으로 알려 준다: 팔이 꺼진 버스에 보낸 프레임이 남아 있는 동안 ACK
+    오류가 계속 오고(ERROR-PASSIVE), 팔이 돌아와 데이터가 오면 건강하다. ⚠ 보낸 것 없이 조용하기만 한 버스는 오류도
+    데이터도 없어 모름이다 — 꺼진 팔에 첫 명령을 보내기 전까지는 Linux 처럼 미리 알 수 없다.
+    """
+    if iface not in _buses:
+        return None
+    now = time.monotonic()
+    state, at = _ctrl.get(iface, (None, float("-inf")))
+    seen = _seen.get(iface, float("-inf"))
+    if now - at < STATE_FRESH_S and at >= seen:
+        return state
+    if now - seen < STATE_FRESH_S:
+        return _can().CAN_HEALTHY
     return None
 
 
@@ -314,11 +361,12 @@ def error_counters(iface: str) -> dict[str, int]:
 def bus_stats(iface: str) -> dict:
     a = _named().get(iface)
     bus = _buses.get(iface)
+    state = can_state(iface)
     return {
         "iface": iface,
-        "state": None,
+        "state": state,
         "link": "UP" if a else None,
-        "healthy": False,
+        "healthy": state == _can().CAN_HEALTHY,
         "bitrate": getattr(bus, "_bitrate", None),
         "counters": {},
         "errors_total": None,

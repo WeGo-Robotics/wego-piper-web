@@ -9,6 +9,8 @@ USB 장치와 버스를 흉내 내서 Linux 에서 돈다. 실기(어댑터 하�
 4. 여는 실패는 `CanError` 가 아니다 — SDK 가 삼키고 "연결 성공" 으로 보인다
 5. Darwin 에서 `can.py` 의 함수가 이 모듈 것으로 바뀐다
 6. 열 때 USB 리셋을 안 한다 — macOS 에서 한 번 시작했던 어댑터를 리셋하면 수신이 굳는다(11-11 실측, 팔 하나)
+7. 오류 프레임은 트래픽이 아니고 컨트롤러 상태다 — 꺼진 팔이 응답하는 마스터로 보이지 않게, 버스 가드가 Linux 처럼 걸리게
+8. 1ms 밑의 기다림을 0(= libusb 의 무한)으로 넘기지 않는다
 """
 
 import json
@@ -63,7 +65,8 @@ def usb(monkeypatch, tmp_path):
     monkeypatch.setattr(D, "NAMES_PATH", tmp_path / "can_names.json")
     monkeypatch.setattr(D, "_usb", lambda: FakeGsUsb)
     for name, value in (("_serials", {}), ("_warned", set()), ("_buses", {}), ("_bitrate", {}),
-                        ("_rx", D.Counter()), ("_tx", D.Counter()), ("_listeners", {})):
+                        ("_rx", D.Counter()), ("_tx", D.Counter()), ("_listeners", {}),
+                        ("_ctrl", {}), ("_seen", {})):
         monkeypatch.setattr(D, name, value)
     FakeGsUsb.devs = []
     return FakeGsUsb.devs
@@ -242,3 +245,69 @@ def test_starting_the_adapter_skips_the_usb_reset():
     assert calls == ["start", "start"]
     g.gs_usb.reset()                      # start 밖의 리셋은 그대로다
     assert calls[-1] == "reset"
+
+
+# ── 7. 오류 프레임 ──
+
+def _error_frame(crtl=0x30, flags=0x24):
+    """팔이 꺼진 버스에서 실측한 모양(11-11): ACK 오류 + 컨트롤러 RX·TX 수동, 송신 오류 128."""
+    return can.Message(arbitration_id=flags, is_error_frame=True, is_rx=True,
+                       data=[0, crtl, 0, 0, 0, 0, 0x80, 0])
+
+
+def test_error_frames_are_neither_traffic_nor_sdk_input(usb, monkeypatch):
+    usb[:] = [FakeDev("AAA")]
+    bus = FakeBus([_error_frame() for _ in range(6)])
+    D._tap("can0", bus)
+    D._buses["can0"] = bus
+    assert bus.recv(0) is None, "SDK 수신 스레드에 넘기지 않는다"
+    monkeypatch.setattr(D.time, "sleep", lambda s: [bus.recv(0) for _ in range(5)])
+    got = D.sniff_can_ids("can0", 0.5)
+    assert got["has_traffic"] is False and got["master_detected"] is False, "꺼진 팔이 응답하는 마스터가 된다"
+    assert D._rx["can0"] == 0
+
+
+def test_error_frames_tell_the_controller_state_like_linux_ip_does(usb, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(D.time, "monotonic", lambda: clock[0])
+    bus = FakeBus([_error_frame(), can.Message(arbitration_id=0x2A1, is_rx=True),
+                   _error_frame(crtl=0, flags=0x40)])
+    D._tap("can0", bus)
+    assert D.can_state("can0") is None, "안 열린 버스"
+    D._buses["can0"] = bus
+    assert D.can_state("can0") is None, "아무것도 안 왔으면 모른다"
+
+    bus.recv(0)
+    assert D.can_state("can0") == "ERROR-PASSIVE"
+    monkeypatch.setattr(C, "can_state", D.can_state)       # Darwin 의 갈아 끼우기
+    assert "ERROR-PASSIVE" in C.can_unhealthy_reason("can0"), "Linux 와 같은 가드가 조작 시작을 막는다"
+    assert D.bus_stats("can0")["healthy"] is False
+
+    clock[0] += 0.1
+    bus.recv(0)                                             # 팔이 돌아와 데이터가 온다
+    assert D.can_state("can0") == "ERROR-ACTIVE" and C.can_unhealthy_reason("can0") is None
+    assert D.bus_stats("can0")["healthy"] is True
+
+    clock[0] += 2
+    assert D.can_state("can0") is None, "낡은 것은 말하지 않는다"
+    bus.recv(0)
+    assert D.can_state("can0") == "BUS-OFF"
+
+
+# ── 8. 짧은 기다림 ──
+
+def test_a_sub_millisecond_wait_is_not_handed_down_as_zero(usb):
+    seen = []
+    bus = FakeBus()
+    inner = bus._recv_internal
+
+    def spy(timeout):
+        seen.append(timeout)
+        return inner(timeout)
+
+    bus._recv_internal = spy
+    D._tap("can0", bus)
+    bus._recv_internal(0.0003)
+    bus._recv_internal(0.2)
+    bus._recv_internal(None)
+    assert seen == [0.001, 0.2, None]
