@@ -78,10 +78,35 @@ def _usb():
             #   True 가 나오고, 그걸 맞으면 `detach_kernel_driver` 가 root 를 요구해 `Access denied` 로 터진다
             #   (실측 2026-11-04). macOS 에는 이 어댑터에 붙는 커널 드라이버가 없다
             usb.core.Device.is_kernel_driver_active = lambda self, interface: False
+            from gs_usb.gs_usb import GsUsb
+
+            _start_without_reset(GsUsb)
             _usb_ready = True
     from gs_usb.gs_usb import GsUsb
 
     return GsUsb
+
+
+def _start_without_reset(GsUsb) -> None:
+    """`GsUsb.start()` 가 맨 먼저 하는 USB 리셋을 뺀다 — 모드·플래그를 거르는 나머지는 라이브러리 그대로.
+
+    ⚠ **macOS 에서 한 번 시작했던 어댑터를 리셋하면 수신이 굳는다(실측 2026-11-11).** gs_usb 0.3.1 은 열 때마다
+      리셋한다("다시 시작을 지원하려고"). 굳은 어댑터는 USB 에 보이고 시리얼도 읽히는데 프레임이 영영 안 오고,
+      정지·재시작·`clear_halt` 로도 안 풀려 뽑았다 꽂아야 풀린다. 그래서 팔을 끊었다 다시 연결하거나 robotd 가
+      다시 뜨면 팔이 조용해졌다 — 팔은 멀쩡했다(새로 꽂은 어댑터가 리슨 온리로 바로 받았다). 리셋 없이는 새 어댑터·
+      같은 핸들로 정지 후 재시작·핸들을 닫고 다시 열기가 다 된다. Linux 커널 드라이버도 열 때 리셋하지 않는다.
+    """
+    start = GsUsb.start
+
+    def _start(self, *args, **kwargs):
+        dev = self.gs_usb
+        dev.reset = lambda: None          # 이 호출 동안 이 장치에서만 — 다른 곳의 reset 은 그대로다
+        try:
+            return start(self, *args, **kwargs)
+        finally:
+            del dev.reset
+
+    GsUsb.start = _start
 
 
 def _patch_sdk() -> None:

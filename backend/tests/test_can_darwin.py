@@ -8,6 +8,7 @@ USB 장치와 버스를 흉내 내서 Linux 에서 돈다. 실기(어댑터 하�
 3. 우리가 보낸 프레임의 메아리는 SDK 에 안 가고 tx 로만 센다 — 가면 팔로워가 마스터로 판정된다
 4. 여는 실패는 `CanError` 가 아니다 — SDK 가 삼키고 "연결 성공" 으로 보인다
 5. Darwin 에서 `can.py` 의 함수가 이 모듈 것으로 바뀐다
+6. 열 때 USB 리셋을 안 한다 — macOS 에서 한 번 시작했던 어댑터를 리셋하면 수신이 굳는다(11-11 실측, 팔 하나)
 """
 
 import json
@@ -212,3 +213,32 @@ print(len(public))
 def test_linux_keeps_its_own_functions():
     assert C.scan_can_interfaces is not D.scan_can_interfaces
     assert C.init_can_interface.__module__ == "piper_robot.can"
+
+
+# ── 6. 열 때 리셋하지 않는다 ──
+
+def test_starting_the_adapter_skips_the_usb_reset():
+    calls = []
+
+    class Dev:
+        def reset(self):
+            calls.append("reset")
+
+        def ctrl_transfer(self, *args):
+            calls.append("start")
+
+    class GsUsb:                          # gs_usb 0.3.1 의 start() 모양: 리셋 → 모드
+        def __init__(self):
+            self.gs_usb = Dev()
+
+        def start(self, flags=0):
+            self.gs_usb.reset()
+            self.gs_usb.ctrl_transfer(0x41, 2, 0, 0, flags)
+
+    D._start_without_reset(GsUsb)
+    g = GsUsb()
+    g.start()
+    g.start()
+    assert calls == ["start", "start"]
+    g.gs_usb.reset()                      # start 밖의 리셋은 그대로다
+    assert calls[-1] == "reset"
