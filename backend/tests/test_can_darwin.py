@@ -355,3 +355,14 @@ def test_closing_waits_for_the_read_in_flight_and_reads_no_more(usb, monkeypatch
     n = len(reads)
     assert bus._recv_internal(0.05) == (None, False)
     assert len(reads) == n, "닫은 뒤에 읽으면 pyusb 가 장치를 다시 연다"
+
+
+# ── 10. 받은 시각 ──
+
+def test_received_frames_carry_wall_time_not_the_adapter_counter(usb):
+    """gs_usb 는 어댑터의 µs 카운터(32비트, 71.6분마다 0)를 준다 — 리더의 지령·피드백 시각 비교와 피드백 나이가 그걸 쓴다."""
+    bus = FakeBus([can.Message(arbitration_id=0x2A5, is_rx=True, timestamp=1362.979728)])
+    D._tap("can0", bus)
+    before = time.time()
+    msg = bus.recv(0)
+    assert before <= msg.timestamp <= time.time()

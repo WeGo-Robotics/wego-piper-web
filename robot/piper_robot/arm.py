@@ -279,7 +279,7 @@ class Arm:
         같은 사실을 두 함수가 다르게 답하면 어느 쪽이 맞는지 알 길이 없다.
         """
         with self._lock:
-            if not self._piper:
+            if not self._piper or not self._heard_locked():
                 return None
             fb = self._feedback_joints_locked()
             try:
@@ -311,6 +311,35 @@ class Arm:
     # 피드백이 항상 이보다 신선하므로 이 분기를 타지 않는다.
     _CTRL_FRESHER_S = 0.5
 
+    def heard_joints(self) -> bool:
+        with self._lock:
+            return bool(self._piper) and self._heard_locked()
+
+    def _heard_locked(self) -> bool:
+        """이 팔의 관절을 **한 번이라도** 들었나 — 피드백(0x2A5~7)이든 지령(0x155~7)이든. 락을 쥔 채 부른다.
+
+        ⚠ SDK 캐시는 처음에 0 이고, 그 0 을 정규화하면 J1·J4~J6 = 0, J2 -100, J3 100 의 그럴듯한 자세가 된다. 마스터는
+          사람이 움직일 때만 지령을 보내서 가만히 있는 리더가 이 가짜 자세를 냈다 — 그걸로 중계를 시작하자 팔로워가 거기로
+          가다가, 리더를 움직이는 순간 실제 자세로 J6 이 약 75° 튀었다(실측 2026-11-11, Mac. Linux 도 같다). 못 들었으면 모른다.
+        """
+        try:
+            return self._piper.GetArmJointMsgs().time_stamp > 0 or self._piper.GetArmJointCtrl().time_stamp > 0
+        except Exception:
+            return False
+
+    def feedback_age_s(self) -> float | None:
+        """피드백(0x2A5~7)이 마지막으로 온 뒤 지난 초. 들은 적이 없으면 None — 슬레이브는 가만히 있어도 200Hz 로 보낸다.
+
+        SDK 의 시각은 수신 프레임의 시각이다 — Linux 는 커널이 받은 실제 시각, Mac 은 탭이 같은 것으로 맞춘다(can_darwin)."""
+        with self._lock:
+            if not self._piper:
+                return None
+            try:
+                ts = self._piper.GetArmJointMsgs().time_stamp
+            except Exception:
+                return None
+        return time.time() - ts if ts else None
+
     def _raw_state_locked(self) -> dict[str, float]:
         """관절+그리퍼 raw — **락을 쥔 채** 부른다. 피드백이 기본이고, 지령이 더 신선하면 지령(마스터).
 
@@ -334,9 +363,9 @@ class Arm:
         }
 
     def read_joints_normalized(self) -> dict[str, float] | None:
-        """정규화된 관절 위치 읽기 (joint1~6 + gripper)."""
+        """정규화된 관절 위치 읽기 (joint1~6 + gripper). 관절을 한 번도 못 들었으면 None(`_heard_locked`)."""
         with self._lock:
-            if not self._piper:
+            if not self._piper or not self._heard_locked():
                 return None
             try:
                 raw = self._raw_state_locked()

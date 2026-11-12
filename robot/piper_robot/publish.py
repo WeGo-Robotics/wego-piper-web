@@ -71,6 +71,11 @@ ATTACH_POLL_S = 0.02
 # `deadman_ms` 300 에 이 값이 더해져 최악 350ms 안에 팔이 선다.
 DEADMAN_CHECK_S = 0.05
 
+# 팔로워의 피드백이 이만큼 끊기면 그 세션의 명령을 멈춘다(`_send`). 슬레이브는 200Hz(5ms)로 보내므로 50프레임이 빠진 것이다.
+# 줄일수록 꺼진 팔에 쌓이는 지령이 적고(Mac 은 어댑터에 남았다가 켤 때 들어간다), 늘릴수록 잠깐의 멈춤에 덜 끊긴다
+# — 부팅 직후 네 팔 프로세스가 통째로 146ms 멈춘 적이 있다(Mac 실측 2026-11-12).
+FEEDBACK_STALE_S = 0.25
+
 
 def _precise_timers(period_s: float) -> None:
     """**macOS: 이 스레드의 sleep 을 요청한 만큼만 자게 한다.** 다른 OS 에서는 아무것도 안 한다.
@@ -135,6 +140,8 @@ class ArmBridge:
         self._err_last_log = 0.0
         self._err_accum: dict[str, int] = {}
         self._deadman_held = False
+        #: 이 소비자 세션에서 팔로워가 조용해졌다 — 소비자가 떠났다 다시 붙을 때까지 명령을 안 보낸다(`_send`)
+        self._silent = False
         self._last_logged = Reason.OK
         #: 관절 부하 감시 (층 1). ⚠ **소비자가 붙어 있는지와 무관하게 돈다** —
         #: 슬립은 조그·파킹·텔레옵 중에도 나고, 그때가 오히려 최다 트리거다.
@@ -283,8 +290,10 @@ class ArmBridge:
                     self._state.publish(values, err_code=err_code, ctrl_mode=ctrl_mode)
                     self.published += 1
                     fails = 0
-                else:
+                elif self.arm.heard_joints():
                     fails += 1
+                # 아직 한 번도 못 들은 팔은 발행도 실패도 아니다 — 가만히 있는 리더는 사람이 움직일 때까지 아무것도
+                # 안 보낸다(`Arm._heard_locked`). 소비자는 첫 레코드가 없으니 "아직 관절값을 발행하지 않습니다" 를 본다
             except Exception as exc:
                 fails += 1
                 logger.warning("상태 발행 실패 (%s): %s", self.iface, exc)
@@ -345,6 +354,7 @@ class ArmBridge:
                 try:
                     reader = ActionReader(self.iface)
                     logger.info("소비자 접속 (%s)", self.iface)
+                    self._silent = False
                     self._open_warned = False
                 except ArmSegmentError:
                     time.sleep(ATTACH_POLL_S)
@@ -410,7 +420,20 @@ class ArmBridge:
 
         `PiperMotorsBus.set_action` 과 같은 순서로 보내되, 그 앞에 필터가 있다.
         여기를 통과하지 않고 CAN 으로 나가는 경로가 있으면 그게 구멍이다.
+
+        ⚠ **팔로워가 조용해지면 이 세션의 명령을 멈춘다 — 다시 들려도 이어 보내지 않는다.** 전원이 꺼진 팔에 보낸 지령은
+          버스에 남는다(Mac 은 어댑터가 ACK 를 기다리며 끝없이 다시 보내다가 팔을 켜는 순간 전달했다, 실측 2026-11-11). 켜자마자
+          지난 목표로 움직이면 사람이 다친다. 소비자가 떠났다가 다시 붙어야(조작을 다시 시작해야) 풀린다.
         """
+        if self._silent:
+            return
+        age = self.arm.feedback_age_s()
+        if age is None or age > FEEDBACK_STALE_S:
+            self._silent = True
+            logger.warning("팔로워가 응답하지 않습니다 (%s, 피드백 %s) — 이 조작의 명령을 멈춥니다. "
+                           "팔 전원·CAN 을 확인한 뒤 조작을 다시 시작하세요",
+                           self.iface, "없음" if age is None else f"{age:.2f}초 끊김")
+            return
         now = self.arm.read_joints_normalized()
         values, reason = filter_goal(now or {}, values, self.safety,
                                      deadman_tripped=self._deadman_held)

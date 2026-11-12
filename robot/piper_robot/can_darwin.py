@@ -280,6 +280,10 @@ def _tap(name: str, bus) -> None:
                 return None, False
             _rx[name] += 1
             _seen[name] = time.monotonic()
+            # ⚠ **받은 시각을 실제 시각으로 바꾼다.** gs_usb 는 어댑터의 µs 카운터를 주는데(실측: 켜진 지 1362초), 32비트라
+            #   71.6분마다 0 으로 돈다. SDK 는 이걸 그대로 `time_stamp` 로 쓰고 robotd 는 리더의 지령·피드백 시각을 견주고
+            #   (`Arm._CTRL_FRESHER_S`) 피드백 나이를 지금과 견준다(`feedback_age_s`). Linux 소켓이 주는 것과 같게 맞춘다
+            msg.timestamp = time.time()
             for c in _listeners.get(name, ()):
                 c[msg.arbitration_id] += 1
         return msg, filtered
