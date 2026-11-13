@@ -246,8 +246,17 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
   거절된다. `PIPER Camera.app`(ad-hoc 서명, `NSCameraUsageDescription`, `LSUIElement`)이
   `AVCaptureDevice.requestAccess` 로 권한을 받은 뒤 camerad 를 **자식으로** 띄운다(exec 아님).
   첫 실행에 사용자가 화면에서 [허용]을 한 번 누른다. 재서명해도 같은 번들 ID 면 기억된다(실측).
-- 장치 식별은 `/dev/video*` 경로 대신 AVFoundation `uniqueID` — 다시 꽂아도 같다. OpenCV 인덱스는
-  `AVCaptureDevice` 열거 순서와 같으므로 pyobjc 로 열거해 대응시킨다.
+- 장치 식별은 `/dev/video*` 경로 대신 AVFoundation `uniqueID` — id 는 `avf:<uniqueID>`([avf.py](../cam/piper_cam/avf.py)).
+  uniqueID 에 USB 위치가 들어 있어(C922 `0x2143000046d085c`) 같은 포트에 다시 꽂으면 같다. OpenCV 는 순번으로 연다 —
+  설치된 OpenCV 5.0 은 `devicesWithMediaType:` 순서로 센다(바이너리의 셀렉터로 확인, DiscoverySession 은 없다). 같은
+  API 로 세되 **목록에서 뺀 RealSense 도 센다**. 권한 없이도 열거·포맷은 읽힌다(SSH 파이썬에서 확인).
+- 포맷은 AVFoundation 하위 형식으로 보인다 — `420v` 는 macOS 가 MJPG 를 풀어 준 것(C922 1080p@30), `yuvs` 는 비압축
+  (1080p@5). OpenCV 가 압축 쪽을 스스로 골라 MJPG 지정(`choose_fourcc`)은 Mac 에서 하지 않는다.
+- **실기(2026-11-13, C922).** 로그인 세션의 LaunchAgent(`com.wego.piper.camerad`)가 `PiperCamera.app`(번들 ID
+  `com.wego.piper.camera`, ad-hoc 서명)을 띄우자 권한이 `notDetermined` → 사람이 [허용] → `authorized`, 자식 camerad 가
+  스캔했다. **launchd 로 직접 띄운 번들 실행 파일도 책임 프로세스로 인정된다.** 버스 RPC 로 640×480·1280×720·1920×1080
+  @30 모두 장치가 그 값으로 열었고 30fps(간격 최대 66~68ms — 가끔 한 장 건너뜀), 발행→읽기 1.4·1.8·2.7ms, 끊은 뒤
+  세그먼트 없음. ⚠ 서명 뒤 번들 안에 파일(빌드 도장)을 두면 봉인이 깨진다 — 도장은 번들 밖에 둔다.
 - RealSense 는 AVFoundation 에 깊이/IR 노드로만 보인다 → camerad 는 RealSense 를 목록에서 뺀다. D435 는 rsd 몫이다.
 - ⚠ AVFoundation 은 외부 UVC 의 노출·화이트밸런스를 안 준다. Mac 의 일반 웹캠에는 [카메라 프로파일](camera-profiles.md)·
   [회색 카드](gray-card-calibration.md)가 1차에서 안 먹는다(D435 는 librealsense 로 된다). 필요하면 UVC 제어 전송을 따로 붙인다.
@@ -356,7 +365,7 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
 | 3 | **shm 디렉토리 설정화** + 카메라 세그먼트 0644 | 0644 | ☑ 카메라·팔이 같은 `PIPER_SHM_DIR` 을 본다(없으면 `/dev/shm`), umask 077 에서도 0644·남은 0600 은 다시 쓸 때 고쳐진다(테스트). 하드코딩 셋은 그대로 둔다 — `encoder_probe` 는 이미 임시 디렉토리로 폴백, 추론 미리보기 JPEG 는 gRPC 모드 전용, `rtdetr_train` 은 Linux 도커 워커 판정 |
 | 4 | robotd gs_usb 분기 | 없음 | ☑ 열거·이름·SDK 연결·다시 열기(팔 없음, 11-05). 팔 하나로 수신·연결(슬레이브·펌웨어)·끊고 다시 연결·상태 발행 100Hz·명령 왕복(관절6 6°, 도착 270ms)(11-11). 팔 전원을 끈 채 송신 — 안 막힘·남은 프레임은 켤 때 전달 → 오류 프레임으로 버스 가드, 꺼진 팔에서 확인(11-11). 어댑터 둘(팔로워+리더) 한 프로세스 100Hz·리더 판정·리더 상태·중계 60초(11-11). 팔 넷 한 프로세스 99.8Hz(11-12). 양팔 중계 60초(11-12). 안 들린 팔 발행 안 함(11-12)·세션 도중 팔로워 전원 꺼짐에 명령 멈춤(11-13). |
 | 5 | rsd root 유닛 + RAM 디스크 | 프로파일 조회 실패를 캐시하지 않는다 · 재구성이 빠지는 스트림 세그먼트를 지운다 | ◐ RAM 디스크 LaunchDaemon 설치·확인(11-13). root 허브 → wego 읽기 컬러·깊이 30fps·지연 1.3~1.7ms — 스트리밍 중 재스캔이 스트림을 끊던 것·빠진 스트림 세그먼트가 남던 것을 고쳤다. launchd 의 root rsd 를 버스 RPC 로 불러 같은 숫자, TERM·KILL 뒤 다시 떠서 첫 연결 됨(11-13, §4-4). 남은 것: 재부팅 뒤 셋(shm·valkey·rsd)이 저절로 뜨는지. 끝: 게이트웨이 화면에 D435 컬러·깊이(7단계와 같이) |
-| 6 | camerad AVFoundation + `.app` | 없음 | launchd 로 띄운 camerad 가 UVC 웹캠을 발행한다 |
+| 6 | camerad AVFoundation + `.app` | 없음 | ☑ launchd(LaunchAgent)가 띄운 `PiperCamera.app` → camerad 가 C922 를 버스 RPC 로 연결·발행, 1080p 까지 30fps·지연 1.4~2.7ms(11-13, §4-3). 남은 것: 뽑았다 꽂기(런루프 없는 프로세스에서 AVFoundation 목록이 갱신되나), 재부팅 뒤(자동 로그인) |
 | 7 | launchd 유닛 · 정적 서빙 · 설치기 | 없음 | 빈 Mac 에 설치기 한 번 → 브라우저로 녹화 한 에피소드 |
 | 8 | 끝까지 한 바퀴 | – | 양팔 녹화 → 원격 학습 → Mac 추론 한 회차 |
 
@@ -367,8 +376,9 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
 - **RealSense 둘.** 하나가 스트리밍 중이면 Mac 의 스캔은 장치를 건드리지 않는다(§4-4 — `get_info` 가 도는 스트림을 끊는다).
   그동안 둘째를 찾지도 붙이지도 못한다. 지금은 D435 하나라 범위 밖이지만, 손목 카메라를 붙이는 순간 막힌다 — 열거한
   목록에서 **다른** 장치의 `get_info` 도 끊는지부터 본다.
-- launchd 로 띄운 `.app` 이 카메라 권한의 책임 프로세스로 인정되는지 — `open -a` 로만 확인했다.
-  LaunchAgent 설치는 사용자가 직접 돌린다.
+- ~~launchd 로 띄운 `.app` 이 카메라 권한의 책임 프로세스로 인정되는지~~ — 된다(§4-3, 11-13).
+- **AVFoundation 장치 목록이 꽂고 뽑을 때 갱신되는지.** camerad 의 메인 스레드는 런루프를 안 돌린다 — 장치 연결 알림이
+  런루프로 오므로 `devicesWithMediaType:` 가 옛 목록을 줄 수 있다. 뽑힌 것은 읽기 실패 3초가 잡는다.
 - **로그아웃이 사용자 유닛을 내린다.** RAM 디스크가 로그아웃에 떨어진 것과 같은 결이다(§4-1) — LaunchAgent 인
   게이트웨이·estopd·robotd 도 로그아웃 때 같이 죽는다(Linux 의 linger 문제). `UserName` 을 단 LaunchDaemon 으로
   올릴 수 있는 것과, 카메라 권한 때문에 로그인 세션이 있어야 하는 camerad(§4-3)를 7단계에서 가른다.
