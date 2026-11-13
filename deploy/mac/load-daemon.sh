@@ -1,11 +1,12 @@
 #!/bin/bash
 # load-daemon — deploy/mac/launchd/<라벨>.plist 의 @@자리@@ 를 채워 /Library/LaunchDaemons 에 올린다.
+# `--agent` 면 ~/Library/LaunchAgents 에, 로그인한 화면 세션(gui/<uid>)에 올린다 — sudo 없이.
 # 이미 올라 있으면 내렸다가 다시 올린다 — 몇 번을 돌려도 같다.
 #
-#   사용: load-daemon.sh <라벨> 자리=값 ...
+#   사용: load-daemon.sh [--agent] <라벨> 자리=값 ...
 #   예:   load-daemon.sh com.wego.piper.shm REPO=/Users/wego/piper SHM_DIR=/Volumes/PiperShm LOG_DIR=/Users/wego/.piper/log
 #
-# 로그인 사용자로 돌린다. sudo 는 한 번 — 표준입력이 터미널이 아니면 비밀번호를 표준입력에서 읽는다(원격 설치).
+# 로그인 사용자로 돌린다. 데몬은 sudo 한 번 — 표준입력이 터미널이 아니면 비밀번호를 표준입력에서 읽는다(원격 설치).
 # 로그 파일(LOG_DIR 이 있으면 그 안의 <라벨 끝>.log)은 launchd 가 root 로 만들기 전에 사용자 것으로 만들어 둔다.
 # ⚠ macOS 기본 bash 는 3.2 다. sed -i 를 쓰지 않는다(BSD 와 GNU 가 다르다).
 set -euo pipefail
@@ -13,12 +14,24 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 die() { echo "load-daemon: $*" >&2; exit 1; }
 
-[ $# -ge 1 ] || die "사용: load-daemon.sh <라벨> 자리=값 ..."
+AGENT=0
+if [ "${1:-}" = --agent ]; then AGENT=1; shift; fi
+[ $# -ge 1 ] || die "사용: load-daemon.sh [--agent] <라벨> 자리=값 ..."
 LABEL="$1"; shift
 SRC="$HERE/launchd/$LABEL.plist"
-DST="/Library/LaunchDaemons/$LABEL.plist"
 [ -f "$SRC" ] || die "$SRC 가 없다"
 [ "$(id -u)" != 0 ] || die "root 로 돌리지 않는다 — 로그인 사용자로"
+if [ $AGENT = 1 ]; then
+  DST="$HOME/Library/LaunchAgents/$LABEL.plist"
+  DOMAIN="gui/$(id -u)"
+  # 화면에 로그인한 세션이 없으면 gui 도메인이 없다 — SSH 세션만으로는 안 된다
+  launchctl print "$DOMAIN" >/dev/null 2>&1 \
+    || die "로그인한 화면 세션이 없다 — Mac 화면에서 로그인(무인이면 자동 로그인)한 뒤 다시"
+  mkdir -p "$HOME/Library/LaunchAgents"
+else
+  DST="/Library/LaunchDaemons/$LABEL.plist"
+  DOMAIN=system
+fi
 
 TMP="$(mktemp -t "$LABEL")"
 trap 'rm -f "$TMP" "$TMP.n"' EXIT
@@ -37,21 +50,28 @@ for f in $(plutil -extract StandardOutPath raw "$TMP" 2>/dev/null) $(plutil -ext
   touch "$f"
 done
 
-if [ -t 0 ]; then SUDO=(sudo); else SUDO=(sudo -S -p ''); fi
 # ⚠ bootout 은 비동기다 — 다 내려가기 전에 bootstrap 하면 "Bootstrap failed: 5: Input/output error" 로 실패하고
 #   서비스는 내려간 채 남는다(실측 2026-11-13). 내려갈 때까지 기다리고, 그래도 실패하면 몇 번 더.
-"${SUDO[@]}" /bin/bash -c '
+LOAD='
   set -e
-  install -m 644 -o root -g wheel "$1" "$2"
-  if launchctl print "system/$3" >/dev/null 2>&1; then
-    launchctl bootout "system/$3" 2>/dev/null || true
-    for _ in $(seq 1 50); do launchctl print "system/$3" >/dev/null 2>&1 || break; sleep 0.1; done
+  if [ "$5" = root ]; then install -m 644 -o root -g wheel "$1" "$2"; else install -m 644 "$1" "$2"; fi
+  if launchctl print "$3/$4" >/dev/null 2>&1; then
+    launchctl bootout "$3/$4" 2>/dev/null || true
+    for _ in $(seq 1 50); do launchctl print "$3/$4" >/dev/null 2>&1 || break; sleep 0.1; done
   fi
-  launchctl enable "system/$3"
+  launchctl enable "$3/$4"
   for n in 1 2 3 4 5; do
-    launchctl bootstrap system "$2" 2>/dev/null && exit 0
+    launchctl bootstrap "$3" "$2" 2>/dev/null && exit 0
     sleep 1
   done
-  launchctl bootstrap system "$2"
-' _ "$TMP" "$DST" "$LABEL" || die "못 올렸다 — sudo launchctl bootstrap system $DST"
+  launchctl bootstrap "$3" "$2"
+'
+if [ $AGENT = 1 ]; then
+  /bin/bash -c "$LOAD" _ "$TMP" "$DST" "$DOMAIN" "$LABEL" user || die "못 올렸다 — launchctl bootstrap $DOMAIN $DST"
+else
+  if [ -t 0 ]; then SUDO=(sudo); else SUDO=(sudo -S -p ''); fi
+  # 한 번에 — 비밀번호를 한 번만 묻는다
+  "${SUDO[@]}" /bin/bash -c "$LOAD" _ "$TMP" "$DST" "$DOMAIN" "$LABEL" root \
+    || die "못 올렸다 — sudo launchctl bootstrap system $DST"
+fi
 echo "load-daemon: $LABEL 올림 ($DST)"

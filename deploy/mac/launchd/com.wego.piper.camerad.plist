@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  piper-camerad — 일반 UVC 웹캠 데몬. **로그인 세션의 LaunchAgent** 다 (feature/mac-host.md §4-3).
+  카메라 권한(TCC)은 로그인한 화면 세션에서만 묻고 받는다 — 그래서 LaunchDaemon 이 아니다. 무인 부팅이면 자동 로그인을 켠다.
+  PiperCamera.app 의 실행 파일이 권한을 받은 뒤 camerad 를 자식으로 띄운다(exec 아님 — 신분이 바뀐다).
+
+  load-daemon.sh 가 @@로 감싼 자리를 채운다(`load-daemon.sh --agent`). 직접 쓰지 않는다.
+    @@APP@@        PiperCamera.app (piper-camera-app.sh 가 빌드)
+    @@PYTHON@@     데몬 venv 의 python
+    @@REPO@@       저장소 경로
+    @@SHM_DIR@@    piper-shm 이 부팅 때 만드는 RAM 디스크
+    @@LOG_DIR@@    로그 디렉토리
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.wego.piper.camerad</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@@APP@@/Contents/MacOS/PiperCamera</string>
+    <string>@@PYTHON@@</string>
+    <string>@@REPO@@/daemons/camerad.py</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PIPER_REDIS_URL</key>
+    <string>redis://127.0.0.1:6379/0</string>
+    <key>PIPER_SHM_DIR</key>
+    <string>@@SHM_DIR@@</string>
+    <key>PYTHONUNBUFFERED</key>
+    <string>1</string>
+  </dict>
+  <key>KeepAlive</key>
+  <true/>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- 화면 세션에서만 — 권한 창이 뜰 자리가 있어야 한다 -->
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <!-- 안 달면 App Nap·타이머 병합으로 백그라운드 타이머가 늘어진다 (§4-5) -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>StandardOutPath</key>
+  <string>@@LOG_DIR@@/piper-camerad.log</string>
+  <key>StandardErrorPath</key>
+  <string>@@LOG_DIR@@/piper-camerad.log</string>
+</dict>
+</plist>

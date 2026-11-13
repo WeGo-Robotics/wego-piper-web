@@ -13,6 +13,12 @@ D405 의 UVC 컨트롤 질의가 커널 D-state 로 프로세스를 통째로 �
 - **프레임**: 연결된 카메라를 `/dev/shm` 세그먼트에 **항상** 발행한다
 - **제어**: 버스 RPC (스캔·연결·컨트롤). 프레임은 RPC 로 다니지 않는다
 
+## macOS
+
+v4l2 대신 AVFoundation 으로 찾고 OpenCV 의 AVFoundation 백엔드로 연다(`piper_cam/avf.py`, id 는 `avf:<uniqueID>`).
+카메라 권한 때문에 로그인 세션의 LaunchAgent 가 `PiperCamera.app` 을 띄우고, 그 실행기가 권한을 받은 뒤 이 데몬을
+**자식으로** 띄운다(feature/mac-host.md §4-3). SSH 에서 바로 띄우면 스캔은 되고 연결은 권한 거부로 실패한다.
+
 환경변수: `PIPER_REDIS_URL`
 """
 
