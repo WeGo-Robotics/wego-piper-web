@@ -951,6 +951,16 @@ class RealSenseHub:
         if not _RS_AVAILABLE:
             return []
         entries: list[dict] = []
+        # ⚠ macOS: 스트리밍 중인 장치가 있으면 **열거하지 않는다.** 열거 자체는 되지만, 그 목록의 장치에 `get_info`
+        #   를 부르는 순간 도는 스트림이 끊긴다 — 호출은 성공하고 컬러·깊이 프레임이 그 뒤로 0 이다(실측 2026-11-13,
+        #   root, D435: 30/30fps → 0/0). 카메라는 그대로 굳어 다음 프로세스도 깊이 센서를 못 열었다(하드웨어 리셋은
+        #   "cannot access depth sensor", USB 리셋으로도 안 풀림 — 다시 꽂아야 한다). 도는 장치는 지난 스캔이 본
+        #   그대로 돌려준다. 그동안 둘째 RealSense 는 못 찾는다(feature/mac-host.md §6).
+        if sys.platform == "darwin":
+            with self._lock:
+                streaming = [d for d in self._devices.values() if d._pipeline is not None]
+            if streaming:
+                return [e for d in streaming for e in self._entries(d)]
         try:
             ctx = _context()
             devices = ctx.query_devices()

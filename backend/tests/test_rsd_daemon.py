@@ -259,8 +259,10 @@ class _Device:
     def __init__(self, serial="S"):
         self.info = {"serial": serial, "name": "Intel RealSense D435", "port": "", "usb": "3.2"}
         self.opened = 0
+        self.info_reads = 0
 
     def get_info(self, key):
+        self.info_reads += 1
         return self.info[key]
 
     def query_sensors(self):
@@ -376,6 +378,43 @@ def test_macos_never_opens_a_streaming_device_from_another_context(fake_rs, monk
     assert {e["stream_type"] for e in h.scan()} == {"color", "depth"}, "스트리밍 중 재스캔에서 카메라가 사라졌다"
     assert h._find_device("S") is active, "컨트롤은 파이프라인이 연 장치에 묻는다"
     assert fake_rs.device.opened == opened, "스트리밍 중인 장치의 센서를 다른 context 로 열었다"
+
+
+def test_macos_scan_does_not_touch_devices_while_one_streams(fake_rs, monkeypatch):
+    """**회귀 (실측 2026-11-13, root, D435)** — 스트리밍 중 재스캔이 열거한 장치에 `get_info` 를 부르자 호출은
+    성공하고 컬러·깊이가 그 순간부터 0fps 가 됐다. 카메라는 굳어 다른 프로세스도 깊이 센서를 못 열었다(다시 꽂아야
+    풀림). macOS 에서 도는 장치가 있으면 열거도, 장치 정보 읽기도 하지 않고 지난 스캔이 본 것을 돌려준다."""
+    from types import SimpleNamespace
+
+    from piper_rs import hub
+
+    monkeypatch.setattr(hub.sys, "platform", "darwin")
+    h = hub.RealSenseHub()
+    before = h.scan()
+    h._device("S")._pipeline = object()
+    listed = []
+    real = hub._context()
+    monkeypatch.setattr(hub, "_CTX", SimpleNamespace(query_devices=lambda: listed.append(1) or real.query_devices()))
+    reads = fake_rs.device.info_reads
+
+    assert h.scan() == before, "도는 카메라가 목록에서 바뀌었다"
+    assert listed == [], "스트리밍 중에 장치를 열거했다"
+    assert fake_rs.device.info_reads == reads, "스트리밍 중에 장치 정보를 읽었다 — 그 순간 스트림이 끊긴다"
+
+    h._device("S")._pipeline = None
+    assert h.scan() == before and listed == [1], "쉬는 동안엔 평소대로 열거한다"
+
+
+def test_scan_still_enumerates_on_linux_while_streaming(fake_rs):
+    """Linux 는 스트리밍 중 재스캔이 문제없다 — 새로 꽂은 카메라를 찾으려면 계속 열거한다."""
+    from piper_rs import hub
+
+    h = hub.RealSenseHub()
+    h.scan()
+    h._device("S")._pipeline = object()
+    reads = fake_rs.device.info_reads
+    h.scan()
+    assert fake_rs.device.info_reads > reads
 
 
 def test_a_failed_profile_query_is_not_cached(fake_rs):
