@@ -68,39 +68,14 @@ daemonize no
 dir $PREFIX/data
 logfile ""
 EOF
-# launchd 가 root 로 만들기 전에 사용자 것으로
-touch "$LOG_DIR/piper-valkey.log"
 
 # ── 3. LaunchDaemon (sudo 한 번) ────────────────────────────────────────────────────
 loaded() { launchctl print "system/$LABEL" >/dev/null 2>&1; }
 if ! loaded && nc -z 127.0.0.1 "$PORT" >/dev/null 2>&1; then
   die "$PORT 를 이미 다른 것이 쓴다 (Homebrew redis?) — 그걸 내리고 다시"
 fi
-PLIST_TMP="$(mktemp -t piper-valkey-plist)"
-sed -e "s|@@USER@@|$(id -un)|g" -e "s|@@VALKEY@@|$PREFIX|g" -e "s|@@LOG_DIR@@|$LOG_DIR|g" \
-  "$HERE/launchd/$LABEL.plist" >"$PLIST_TMP"
-plutil -lint "$PLIST_TMP" >/dev/null || die "plist 가 깨졌다 — $PLIST_TMP"
-
-if [ -t 0 ]; then SUDO=(sudo); else SUDO=(sudo -S -p ''); fi
 say "LaunchDaemon 을 올린다 ($PLIST_DST) — 관리자 비밀번호"
-# 한 번에 — 비밀번호를 한 번만 묻는다
-# ⚠ bootout 은 비동기다 — 다 내려가기 전에 bootstrap 하면 "Bootstrap failed: 5: Input/output error" 로 실패하고
-#   서비스는 내려간 채 남는다(실측 2026-11-13, 두 번째 설치). 내려갈 때까지 기다리고, 그래도 실패하면 몇 번 더.
-"${SUDO[@]}" /bin/bash -c '
-  set -e
-  install -m 644 -o root -g wheel "$1" "$2"
-  if launchctl print "system/$3" >/dev/null 2>&1; then
-    launchctl bootout "system/$3" 2>/dev/null || true
-    for _ in $(seq 1 50); do launchctl print "system/$3" >/dev/null 2>&1 || break; sleep 0.1; done
-  fi
-  launchctl enable "system/$3"
-  for n in 1 2 3 4 5; do
-    launchctl bootstrap system "$2" 2>/dev/null && exit 0
-    sleep 1
-  done
-  launchctl bootstrap system "$2"
-' _ "$PLIST_TMP" "$PLIST_DST" "$LABEL" || die "LaunchDaemon 을 못 올렸다 — sudo launchctl bootstrap system $PLIST_DST"
-rm -f "$PLIST_TMP"
+"$HERE/load-daemon.sh" "$LABEL" USER="$(id -un)" VALKEY="$PREFIX" LOG_DIR="$LOG_DIR"
 
 for _ in $(seq 1 20); do
   if [ "$("$PREFIX/bin/valkey-cli" -h 127.0.0.1 -p "$PORT" ping 2>/dev/null </dev/null)" = PONG ]; then
