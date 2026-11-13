@@ -438,7 +438,10 @@ class _RSDevice:
         #      나눠 쓸 때 실제로 일어난다) 세그먼트가 **지워진 채로 남는다** —
         #      D435 가 이렇게 조용히 사라졌다.
         # 진짜로 놓을 때(`disconnect_stream` 이 refcount 0 을 보고 부를 때)만 지운다.
-        self._stop_pipeline(unlink_segments=False)
+        # ⚠ **빠지는 스트림은 그 "진짜로 놓을 때" 다.** 둘 중 하나를 끊으면 남은 하나로 다시 세우는데, 빠지는
+        #   스트림의 세그먼트까지 남기면 발행자 없는 정지 화면이 된다 — 컬러를 끊고 깊이만 남기자 컬러 세그먼트가
+        #   데몬이 내려갈 때까지 남았다(실측 2026-11-13, Mac D435). 그건 지운다.
+        self._stop_pipeline(unlink_segments=False, unlink=self._active - streams)
         pipeline = _new_pipeline()
         cfg = self._build_config(streams)
         try:
@@ -522,7 +525,8 @@ class _RSDevice:
         )
 
     def _stop_pipeline(self, unlink_segments: bool = True,
-                       device_gone: bool = False) -> None:
+                       device_gone: bool = False, unlink: set[str] = frozenset()) -> None:
+        """파이프라인을 멈춘다. `unlink_segments` 가 거짓이어도 `unlink` 의 스트림은 세그먼트를 지운다."""
         from piper_rs.publish import stop as stop_publish
 
         stopping = set(self._active)
@@ -544,7 +548,7 @@ class _RSDevice:
             t.join(timeout=2)
         self._thread = None
         for stream in stopping:
-            stop_publish(f"rs:{self.serial}:{stream}", unlink_segment=unlink_segments)
+            stop_publish(f"rs:{self.serial}:{stream}", unlink_segment=unlink_segments or stream in unlink)
         if self._pipeline is not None:
             # ⚠ **장치가 이미 사라졌으면 `stop()` 을 부르지 않는다.**
             #

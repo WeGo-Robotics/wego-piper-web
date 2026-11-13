@@ -506,3 +506,33 @@ def test_losing_a_device_from_the_read_thread_actually_tears_down():
     assert stopped_streams == ["rs:S1:color"], \
         f"세그먼트를 안 지웠다 — 소비자가 멈춘 화면을 본다: {stopped_streams}"
     assert dev._pipeline is None and dev._active == set()
+
+
+def test_dropping_one_of_two_streams_removes_only_its_segment(fake_rs, monkeypatch):
+    """**회귀 (실측 2026-11-13, Mac D435)** — 컬러+깊이에서 컬러를 끊자 허브가 깊이만으로 파이프라인을 다시 세웠고,
+    재구성은 세그먼트를 남기는 길이라 **컬러 세그먼트가 발행자 없이** 데몬이 내려갈 때까지 남았다(소비자에겐 정지 화면).
+    남은 스트림의 세그먼트는 그대로 두고(소비자가 쓰는 중), 빠지는 스트림 것만 지운다."""
+    from types import SimpleNamespace
+
+    from piper_rs import hub, publish
+
+    calls = []
+    monkeypatch.setattr(publish, "stop", lambda cam_id, unlink_segment=True: calls.append((cam_id, unlink_segment)))
+    monkeypatch.setattr(hub, "_new_pipeline", lambda: SimpleNamespace(start=lambda cfg: None, stop=lambda: None))
+    dev = hub._RSDevice("S", "D435", "", {"color", "depth"})
+    dev._pipeline = SimpleNamespace(stop=lambda: None)
+    dev._active = {"color", "depth"}
+    for name, fn in (("resolve", lambda s, want: None), ("_build_config", lambda streams: None),
+                     ("_read_active_profiles", lambda p, st: {}), ("_read_depth_units", lambda p: 0.001),
+                     ("_start_thread", lambda: None)):
+        monkeypatch.setattr(dev, name, fn)
+
+    assert dev._ensure_streams({"depth"})
+    assert sorted(calls) == [("rs:S:color", True), ("rs:S:depth", False)], calls
+    assert dev._active == {"depth"}
+
+    calls.clear()
+    dev._active = {"color"}
+    assert dev._ensure_streams({"color", "depth"})
+    assert calls == [("rs:S:color", False)], "스트림을 더하는 재구성이 쓰던 세그먼트를 지웠다"
+
