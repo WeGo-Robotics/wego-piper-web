@@ -24,14 +24,14 @@
 
 ## 0. 요지
 
-Mac 에서는 **도커 없이 전부 네이티브로** 돈다. 게이트웨이·데몬·redis 를 launchd 가 띄운다.
+Mac 에서는 **도커 없이 전부 네이티브로** 돈다. 게이트웨이·데몬·버스(Valkey)를 launchd 가 띄운다.
 **계약은 그대로다.** shm 세그먼트 포맷, 버스 키, REST, wrapper 의 관측·액션 경로는 바뀌지 않는다.
 바뀌는 것은 장치를 여는 자리 셋(CAN·UVC·RealSense)과 shm 디렉토리, 추론 장치(`mps`)다.
 
 ```
- launchd — 사용자 wego (로그인 세션)                       launchd — root
-                                                             piper-shm  부팅 때 RAM 디스크 /Volumes/PiperShm (1777·noowners)
-   piper-redis     127.0.0.1:6379
+ launchd — 사용자 wego (로그인 세션)                       launchd — 시스템(부팅 때)
+                                                             piper-shm  root — RAM 디스크 /Volumes/PiperShm (1777·noowners)
+                                                             piper-valkey  wego — 버스 127.0.0.1:6379
    piper-gateway   uvicorn :8000 + 프론트 dist ── Popen ──▶ wrapper (MPS 추론)
    piper-estopd
    piper-robotd    gs_usb ×2 (libusb, 비root)
@@ -278,7 +278,16 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
 
 ### 4-5. 유닛 — launchd
 
-- 사용자 유닛은 `~/Library/LaunchAgents`(`gui/<uid>` 도메인), rsd 와 piper-shm 만 `/Library/LaunchDaemons`.
+- 사용자 유닛은 `~/Library/LaunchAgents`(`gui/<uid>` 도메인), rsd·piper-shm·piper-valkey 는 `/Library/LaunchDaemons`.
+  버스는 `UserName` 을 단 LaunchDaemon 이다 — root 인 rsd 가 부팅 때부터 찾고, 로그아웃이 사용자 유닛을 내려도 남아야 한다.
+- **버스 = Valkey 9.1.3**([piper-valkey.sh](../deploy/mac/piper-valkey.sh), 2026-11-13). Linux 는 apt 의 redis-server 지만
+  Mac 엔 패키지 관리자가 없고, Homebrew 는 관리자 비밀번호·대화형 설치가 필요하며, Redis 7.4 부터는 RSAL/SSPL·AGPL 이다.
+  Valkey 는 Redis 7.2 에서 갈라진 BSD 판이라 redis-py 가 그대로 붙는다(`INFO` 의 `redis_version:7.2.4`). 스크립트가 소스를
+  받아 공식 해시(valkey-io/valkey-hashes)로 확인하고 Xcode 명령행 도구로 빌드해 `~/.piper/valkey` 에 넣는다 — sudo 는
+  LaunchDaemon 을 올릴 때 한 번. 루프백에만 묶고 설정은 apt 기본과 같다. Mac 실측: 12코어 빌드 1~2분, 죽이면 1초 만에
+  다시 뜸, 다시 돌리면 빌드를 건너뛰고 데몬만 다시 올림, 코드가 쓰는 명령(get/set·TTL·hash·list·brpop·pipeline·scan·
+  pub/sub)이 redis-py 8.1 로 통과, Mac 안 GET p50 0.015ms. ⚠ `launchctl bootout` 은 비동기라 바로 `bootstrap` 하면
+  `5: Input/output error` 로 실패하고 서비스가 내려간 채 남는다 — 내려갈 때까지 기다린다.
   `KeepAlive=true` 가 `Restart=always` 자리다. launchd 에는 `After=` 가 없다 — 데몬은 지금도 기동 때
   redis 가 없으면 `exit 1` 하고, KeepAlive 가 다시 띄운다(launchd 는 재시작을 10초 간격으로 묶는다 — `ThrottleInterval`).
 - **`ProcessType=Interactive`** 를 단다. 안 달면 App Nap 이 백그라운드 프로세스를 재운다.
@@ -312,7 +321,7 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
   `index.html` 로 돌린다. nginx 가 하던 프록시(`/api`·`/ws`·플러그인 UI·`/docs`)는 원래 게이트웨이 경로라 따로 할 일이 없다.
 - 설치기 `deploy/mac/piper-install-mac.sh` — **한 방**이다. Python 은 `uv`(sudo 없이 3.12 + venv),
   lerobot·piper_sdk 0.6.2·`pyrealsense2-macosx`·`libusb-package`·pyobjc, 모델 가중치 미리 받기,
-  `.app` 스텁 빌드·서명, RAM 디스크·유닛 plist, 비밀번호는 rsd LaunchDaemon 을 올릴 때 한 번.
+  `.app` 스텁 빌드·서명, 버스(`piper-valkey.sh` — 이미 있다), RAM 디스크·유닛 plist, 비밀번호는 rsd LaunchDaemon 을 올릴 때 한 번.
 - Mac 셸 함정(실측): bash 3.2(`mapfile` 없음), BSD `sed -i ''`, 로그인 셸 zsh(따옴표 없는 변수를 안 쪼갠다,
   매치 없는 glob 은 오류), rsync 는 openrsync(`--info` 없음). 설치기는 이 넷을 피해 쓴다.
 
@@ -324,7 +333,7 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
 | 2 | **추론 `mps`** — 장치 선택·wrapper 패치·후처리 | 후처리가 CPU 에서 돈다 | ◐ 저장소 `mps_linear.py` 로 ACT 42.6ms·후처리 0.5ms(Mac 재측정), Linux 테스트 통과. 남은 것: wrapper 전체를 Mac 에서 |
 | 3 | **shm 디렉토리 설정화** + 카메라 세그먼트 0644 | 0644 | ☑ 카메라·팔이 같은 `PIPER_SHM_DIR` 을 본다(없으면 `/dev/shm`), umask 077 에서도 0644·남은 0600 은 다시 쓸 때 고쳐진다(테스트). 하드코딩 셋은 그대로 둔다 — `encoder_probe` 는 이미 임시 디렉토리로 폴백, 추론 미리보기 JPEG 는 gRPC 모드 전용, `rtdetr_train` 은 Linux 도커 워커 판정 |
 | 4 | robotd gs_usb 분기 | 없음 | ☑ 열거·이름·SDK 연결·다시 열기(팔 없음, 11-05). 팔 하나로 수신·연결(슬레이브·펌웨어)·끊고 다시 연결·상태 발행 100Hz·명령 왕복(관절6 6°, 도착 270ms)(11-11). 팔 전원을 끈 채 송신 — 안 막힘·남은 프레임은 켤 때 전달 → 오류 프레임으로 버스 가드, 꺼진 팔에서 확인(11-11). 어댑터 둘(팔로워+리더) 한 프로세스 100Hz·리더 판정·리더 상태·중계 60초(11-11). 팔 넷 한 프로세스 99.8Hz(11-12). 양팔 중계 60초(11-12). 안 들린 팔 발행 안 함(11-12)·세션 도중 팔로워 전원 꺼짐에 명령 멈춤(11-13). |
-| 5 | rsd root 유닛 + RAM 디스크 | 프로파일 조회 실패를 캐시하지 않는다 | ◐ root 허브가 스캔(스트림 셋·5000Mbps)·컬러 연결. 깊이를 붙이다 죽은 것(§4-4 context 하나로)·RAM 디스크가 로그아웃에 떨어진 것(§4-1 root 가 부팅 때)을 고쳤다. RAM 디스크는 확인, 허브는 Mac 재확인 대기. 남은 것: root 발행 → wego 읽기 fps·지연, redis 를 깐 뒤 rsd 데몬을 버스 RPC 로. 끝: 게이트웨이 화면에 D435 컬러·깊이(7단계와 같이) |
+| 5 | rsd root 유닛 + RAM 디스크 | 프로파일 조회 실패를 캐시하지 않는다 | ◐ root 허브가 스캔(스트림 셋·5000Mbps)·컬러 연결. 깊이를 붙이다 죽은 것(§4-4 context 하나로)·RAM 디스크가 로그아웃에 떨어진 것(§4-1 root 가 부팅 때)을 고쳤다. RAM 디스크는 확인, 허브는 Mac 재확인 대기. 남은 것: root 발행 → wego 읽기 fps·지연, 버스(Valkey, 11-13 설치)에 rsd 데몬을 RPC 로. 끝: 게이트웨이 화면에 D435 컬러·깊이(7단계와 같이) |
 | 6 | camerad AVFoundation + `.app` | 없음 | launchd 로 띄운 camerad 가 UVC 웹캠을 발행한다 |
 | 7 | launchd 유닛 · 정적 서빙 · 설치기 | 없음 | 빈 Mac 에 설치기 한 번 → 브라우저로 녹화 한 에피소드 |
 | 8 | 끝까지 한 바퀴 | – | 양팔 녹화 → 원격 학습 → Mac 추론 한 회차 |
@@ -340,7 +349,7 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
 - **로그아웃이 사용자 유닛을 내린다.** RAM 디스크가 로그아웃에 떨어진 것과 같은 결이다(§4-1) — LaunchAgent 인
   게이트웨이·estopd·robotd 도 로그아웃 때 같이 죽는다(Linux 의 linger 문제). `UserName` 을 단 LaunchDaemon 으로
   올릴 수 있는 것과, 카메라 권한 때문에 로그인 세션이 있어야 하는 camerad(§4-3)를 7단계에서 가른다.
-- redis 를 무엇으로 깔지 — Homebrew(관리자 비밀번호 + 대화형) 대 바이너리 동봉. 7.2.x 가 BSD 마지막(7.4 RSAL/SSPL, 8 AGPL).
+- ~~redis 를 무엇으로 깔지~~ — Valkey 소스 빌드(§4-5, 2026-11-13).
 - Mac 업데이트 경로(§4-5).
 - **sleep 이 늘어지는 다른 루프.** robotd 말고도 주기를 sleep 으로 맞추는 곳이 있다 — 추론 제어 루프
   ([lerobot_wrapper.py](../wrapper/lerobot_wrapper.py) `time.sleep(target_dt - elapsed)`)는 30Hz 가 1.25~1.5배로 늘어진다.
