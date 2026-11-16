@@ -14,3 +14,5 @@ grpcio
 pyrealsense2-macosx==2.56.5
 # 웹캠 찾기 — AVFoundation (piper_cam/avf.py)
 pyobjc-framework-AVFoundation
+# CPU 사용률 — /proc/stat 이 없다 (app/services/resources.py)
+psutil

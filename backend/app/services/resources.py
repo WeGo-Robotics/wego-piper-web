@@ -12,6 +12,7 @@
 import logging
 import shutil
 import subprocess
+import sys
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,8 @@ _prev_cpu: tuple[int, int] | None = None
 def cpu_pct() -> float | None:
     """전체 코어 평균 CPU 사용률(%). 직전 호출 이후 구간 기준. 못 읽으면 None."""
     global _prev_cpu
+    if sys.platform == "darwin":
+        return _cpu_pct_psutil()
     try:
         with open("/proc/stat") as f:
             parts = f.readline().split()
@@ -114,6 +117,23 @@ def cpu_pct() -> float | None:
     if dt <= 0:
         return None
     return round(((total - idle) - prev[0]) / dt * 100, 1)
+
+
+_psutil_primed = False
+
+
+def _cpu_pct_psutil() -> float | None:
+    """macOS 에는 /proc/stat 이 없다 — psutil 의 같은 뜻(직전 호출 이후 구간). 첫 호출은 기준점만 잡고 None."""
+    global _psutil_primed
+    try:
+        import psutil
+    except ImportError:
+        return None
+    v = psutil.cpu_percent(interval=None)
+    if not _psutil_primed:
+        _psutil_primed = True
+        return None
+    return round(v, 1)
 
 
 def disk(path: str) -> dict | None:
