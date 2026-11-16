@@ -6,7 +6,7 @@
 #   사용: load-daemon.sh [--agent] <라벨> 자리=값 ...
 #   예:   load-daemon.sh com.wego.piper.shm REPO=/Users/wego/piper SHM_DIR=/Volumes/PiperShm LOG_DIR=/Users/wego/.piper/log
 #
-# 로그인 사용자로 돌린다. 데몬은 sudo 한 번 — 표준입력이 터미널이 아니면 비밀번호를 표준입력에서 읽는다(원격 설치).
+# 로그인 사용자로 돌린다. 데몬은 sudo 한 번 — SUDO_ASKPASS 가 있으면 그 도우미, 표준입력이 터미널이 아니면 표준입력에서.
 # 로그 파일(LOG_DIR 이 있으면 그 안의 <라벨 끝>.log)은 launchd 가 root 로 만들기 전에 사용자 것으로 만들어 둔다.
 # ⚠ macOS 기본 bash 는 3.2 다. sed -i 를 쓰지 않는다(BSD 와 GNU 가 다르다).
 set -euo pipefail
@@ -69,7 +69,8 @@ LOAD='
 if [ $AGENT = 1 ]; then
   /bin/bash -c "$LOAD" _ "$TMP" "$DST" "$DOMAIN" "$LABEL" user || die "못 올렸다 — launchctl bootstrap $DOMAIN $DST"
 else
-  if [ -t 0 ]; then SUDO=(sudo); else SUDO=(sudo -S -p ''); fi
+  # SUDO_ASKPASS 가 있으면 그 도우미(원격 설치), 터미널이면 묻고, 아니면 표준입력에서 읽는다
+  if [ -n "${SUDO_ASKPASS:-}" ]; then SUDO=(sudo -A); elif [ -t 0 ]; then SUDO=(sudo); else SUDO=(sudo -S -p ''); fi
   # 한 번에 — 비밀번호를 한 번만 묻는다
   "${SUDO[@]}" /bin/bash -c "$LOAD" _ "$TMP" "$DST" "$DOMAIN" "$LABEL" root \
     || die "못 올렸다 — sudo launchctl bootstrap system $DST"

@@ -10,7 +10,7 @@
 #
 #   PIPER_MAC_HOME   자리 (기본 ~/.piper) — valkey/(bin·conf·data)·log/ 를 둔다
 #
-# 표준입력이 터미널이 아니면 sudo 비밀번호를 표준입력에서 읽는다(설치를 원격으로 돌릴 때).
+# sudo 비밀번호는 load-daemon.sh 가 묻는다 — SUDO_ASKPASS 가 있으면 그 도우미, 표준입력이 터미널이 아니면 표준입력에서.
 # ⚠ macOS 기본 bash 는 3.2 다 — mapfile·연관 배열을 쓰지 않는다. sed -i 를 쓰지 않는다(BSD 와 GNU 가 다르다).
 set -euo pipefail
 
