@@ -848,7 +848,8 @@ class CameraManager:
         """등록 전 카메라의 폴백 — id 모양으로 데몬을 고른다. 등록된 것은 `CameraInfo._hub`."""
         if cam_id.startswith("rs:"):
             return realsense_hub
-        if cam_id.startswith("/dev/"):
+        # `avf:` — macOS 웹캠도 camerad 몫이다(AVFoundation, cam/piper_cam/avf.py)
+        if cam_id.startswith(("/dev/", "avf:")):
             return v4l2_hub
         return None
 

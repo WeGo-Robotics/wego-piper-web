@@ -219,3 +219,13 @@ def test_camerad_turns_the_runloop_every_request_loop():
                for n in ast.walk(loop)), "요청 루프가 런루프를 안 돌린다"
     assert "from piper_cam.avf import pump as _pump" in src
 
+
+
+def test_gateway_sends_an_unregistered_mac_webcam_to_camerad():
+    """등록 전 카메라는 id 모양으로 데몬을 고른다 — `avf:` 가 빠지면 Mac 웹캠의 미리보기·probe 가 갈 데가 없다."""
+    from app.services.camera_manager import camera_manager
+    from app.services.v4l2_client import v4l2_hub
+
+    assert camera_manager._hub_for_id("avf:0x2143000046d085c") is v4l2_hub
+    assert camera_manager._hub_for_id("/dev/video0") is v4l2_hub
+    assert camera_manager._hub_for_id("모르는것") is None
