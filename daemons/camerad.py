@@ -35,6 +35,13 @@ from piper_bus.client import Bus, self_report
 from piper_cam import V4l2Hub
 from piper_cam import publish
 
+# macOS — AVFoundation 의 장치 연결·분리 알림은 메인 런루프로 온다. 요청 루프가 돌 때마다 한 번씩 돌린다(`avf.pump`)
+if sys.platform == "darwin":
+    from piper_cam.avf import pump as _pump
+else:
+    def _pump() -> None:
+        pass
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] camerad: %(message)s",
@@ -70,6 +77,7 @@ def serve(bus: Bus, hub: V4l2Hub) -> None:
         # 읽는 곳이 없는 카메라를 닫는다 — 루프는 요청이 없어도 1초마다 돈다(`timeout=1`).
         # ⚠ `continue` 들보다 **앞**에 둔다. 요청이 없을 때가 정확히 닫을 때다.
         tick_daemon(bus, hub.disconnect)
+        _pump()
         now = time.monotonic()
         if now - last_beat > C.DAEMON_ALIVE_TTL_MS / 3000:
             try:

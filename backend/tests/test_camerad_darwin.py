@@ -157,3 +157,65 @@ def test_linux_hub_still_uses_v4l2(monkeypatch):
     assert not hub._MAC
     assert [d["id"] for d in hub.V4l2Hub().scan()] == ["/dev/video0"]
     assert hub._present("/dev/null") and not hub._present("/dev/없는것")
+
+
+@pytest.fixture
+def fake_runloop(fake_avf, monkeypatch):
+    """런루프를 돌려야만 장치 변화가 목록에 반영되는 Mac — 뽑고 다시 꽂은 알림이 쌓여 있다."""
+    cf = ModuleType("CoreFoundation")
+    cf.kCFRunLoopDefaultMode = "kCFRunLoopDefaultMode"
+    cf.kCFRunLoopRunHandledSource = 4
+    pending = []
+    calls = []
+
+    def run(mode, secs, once):
+        calls.append(mode)
+        if pending:
+            pending.pop(0)()
+            return 4
+        return 3          # kCFRunLoopRunTimedOut
+
+    cf.CFRunLoopRunInMode = run
+    monkeypatch.setitem(sys.modules, "CoreFoundation", cf)
+    return SimpleNamespace(pending=pending, calls=calls)
+
+
+def test_a_replugged_camera_is_seen_only_after_the_runloop_turns(fake_avf, fake_runloop):
+    """**회귀 (실측 2026-11-16, C922)** — 사흘 돈 camerad 가 뽑았다 다시 꽂은 카메라를 `Cannot open`. 런루프를 안 돌리는
+    프로세스의 AVFoundation 목록은 뜰 때 그대로다. 찾기·열기 순번을 묻기 전에 쌓인 알림을 다 처리한다."""
+    from piper_cam import avf
+
+    c922 = fake_avf.devices[1]
+    fake_avf.devices = fake_avf.devices[:1]                     # 뽑혔다 — 아직 알림 전이라 목록엔 반영 안 됐다고 치자
+    fake_runloop.pending += [lambda: None, lambda: fake_avf.devices.append(c922)]   # 알림 둘: 빠짐, 다시 꽂힘
+    assert avf.opencv_index("avf:0x2143000046d085c") == 1, "쌓인 알림을 다 처리하지 않고 순번을 셌다"
+    assert fake_runloop.pending == []
+
+
+def test_the_runloop_turns_only_on_the_main_thread(fake_runloop):
+    """읽기 스레드에서 메인 런루프를 돌리면 안 된다 — 메인이 아닌 스레드에서는 아무것도 안 한다."""
+    import threading
+
+    from piper_cam import avf
+
+    t = threading.Thread(target=avf.pump)
+    t.start()
+    t.join()
+    assert fake_runloop.calls == []
+    avf.pump()
+    assert fake_runloop.calls == ["kCFRunLoopDefaultMode"]
+
+
+def test_camerad_turns_the_runloop_every_request_loop():
+    """camerad 의 요청 루프(1초)가 macOS 에서 런루프를 돌린다 — 아무도 찾기를 안 불러도 목록이 따라간다
+    (도는 카메라의 `_present` 가 그 목록을 본다)."""
+    import ast
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[2] / "daemons" / "camerad.py").read_text()
+    serve = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == "serve")
+    loop = next(n for n in ast.walk(serve) if isinstance(n, ast.While))
+    assert any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_pump"
+               for n in ast.walk(loop)), "요청 루프가 런루프를 안 돌린다"
+    assert "from piper_cam.avf import pump as _pump" in src
+

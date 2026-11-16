@@ -12,6 +12,7 @@ Linux 의 `v4l2.py` 자리다. 카메라 id 는 `avf:<uniqueID>` — `/dev/video
 """
 
 import logging
+import threading
 from contextlib import contextmanager
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,27 @@ def _pool():
         yield
 
 
+def pump() -> None:
+    """메인 런루프를 돌려 쌓인 일을 처리한다 — AVFoundation 의 장치 연결·분리 알림이 여기로 온다.
+
+    ⚠ **안 돌리면 장치 목록이 프로세스가 뜰 때 그대로다.** 실측(2026-11-16, C922): 런루프를 안 돌린 프로세스는 뽑고
+      다시 꽂아도 끝까지 "연결됨" 이었고, 사흘 돈 camerad 는 다시 꽂은 카메라를 `Cannot open` — 재시작해야 열렸다.
+      돌린 프로세스는 뽑은 순간 목록에서 빠지고 꽂은 순간 다시 보였다. OpenCV 도 같은 프로세스의 목록으로 연다.
+    메인 스레드에서만 뜻이 있다 — 다른 스레드에서 부르면 아무것도 안 한다. camerad 는 요청 루프(1초)와 찾기·열기 앞에서 부른다.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return
+    try:
+        from CoreFoundation import CFRunLoopRunInMode, kCFRunLoopDefaultMode, kCFRunLoopRunHandledSource
+
+        with _pool():
+            for _ in range(20):          # 쌓인 알림을 다 — 하나 처리할 때마다 돌아온다
+                if CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, True) != kCFRunLoopRunHandledSource:
+                    break
+    except Exception as exc:
+        logger.debug("런루프 실패: %s", exc)
+
+
 def _video_devices() -> list:
     import AVFoundation as AV
 
@@ -44,6 +66,7 @@ def _uid(cam_id: str) -> str | None:
 def scan_cameras() -> list[dict]:
     """`[{id, name, usb_port}]` — v4l2 `scan_cameras` 와 같은 모양. RealSense 는 뺀다(rsd 몫)."""
     out: list[dict] = []
+    pump()
     try:
         with _pool():
             for d in _video_devices():
@@ -63,6 +86,7 @@ def opencv_index(cam_id: str) -> int | None:
     uid = _uid(cam_id)
     if uid is None:
         return None
+    pump()
     with _pool():
         for i, d in enumerate(_video_devices()):
             if str(d.uniqueID()) == uid:
