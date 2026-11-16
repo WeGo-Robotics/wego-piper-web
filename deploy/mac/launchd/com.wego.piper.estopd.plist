@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  piper-estopd — E-stop 감시 — heartbeat 가 끊기면 버스의 활동 PID 를 직접 죽인다 (게이트웨이와 반드시 따로).
+  /Library/LaunchDaemons 에 두되 **로그인 사용자로** 돈다(UserName) — 부팅 때 뜨고 로그아웃에도 남는다 (§4-5).
+
+  load-daemon.sh 가 @@로 감싼 자리를 채운다. 직접 쓰지 않는다.
+    @@USER@@       돌릴 사용자
+    @@PYTHON@@     ~/.piper/venv 의 python (piper-venv.sh)
+    @@REPO@@       저장소 경로
+    @@SHM_DIR@@    piper-shm 이 부팅 때 만드는 RAM 디스크
+    @@LOG_DIR@@    로그 디렉토리
+  launchd 에는 After= 가 없다 — 버스·RAM 디스크가 아직이면 데몬이 exit 1 하고 KeepAlive 가 10초 뒤 다시 띄운다.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.wego.piper.estopd</string>
+  <key>UserName</key>
+  <string>@@USER@@</string>
+  <key>WorkingDirectory</key>
+  <string>@@REPO@@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@@PYTHON@@</string>
+    <string>@@REPO@@/daemons/estopd.py</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PIPER_REDIS_URL</key>
+    <string>redis://127.0.0.1:6379/0</string>
+    <key>PIPER_SHM_DIR</key>
+    <string>@@SHM_DIR@@</string>
+    <key>PYTHONUNBUFFERED</key>
+    <string>1</string>
+  </dict>
+  <key>KeepAlive</key>
+  <true/>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- 안 달면 App Nap·타이머 병합으로 백그라운드 타이머가 늘어진다 (§4-5) -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>StandardOutPath</key>
+  <string>@@LOG_DIR@@/piper-estopd.log</string>
+  <key>StandardErrorPath</key>
+  <string>@@LOG_DIR@@/piper-estopd.log</string>
+</dict>
+</plist>

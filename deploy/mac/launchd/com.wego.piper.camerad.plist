@@ -5,7 +5,7 @@
   카메라 권한(TCC)은 로그인한 화면 세션에서만 묻고 받는다 — 그래서 LaunchDaemon 이 아니다. 무인 부팅이면 자동 로그인을 켠다.
   PiperCamera.app 의 실행 파일이 권한을 받은 뒤 camerad 를 자식으로 띄운다(exec 아님 — 신분이 바뀐다).
 
-  load-daemon.sh 가 @@로 감싼 자리를 채운다(`load-daemon.sh --agent`). 직접 쓰지 않는다.
+  load-daemon.sh 가 @@로 감싼 자리를 채운다(로그인 세션용 agent 모드). 직접 쓰지 않는다.
     @@APP@@        PiperCamera.app (piper-camera-app.sh 가 빌드)
     @@PYTHON@@     데몬 venv 의 python
     @@REPO@@       저장소 경로
