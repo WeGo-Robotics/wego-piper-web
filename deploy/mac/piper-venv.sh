@@ -25,11 +25,11 @@ die() { echo "piper-venv: $*" >&2; exit 1; }
 
 if [ ! -x "$PY" ]; then
   say "환경을 만든다 — $VENV (Python 3.12)"
-  "$UV" venv --python 3.12 "$VENV" </dev/null
+  "$UV" venv -q --python 3.12 "$VENV" </dev/null
 fi
 
 say "외부 패키지 (requirements-mac.txt)"
-"$UV" pip install --python "$PY" -r "$HERE/requirements-mac.txt" </dev/null
+"$UV" pip install -q --python "$PY" -r "$HERE/requirements-mac.txt" </dev/null
 
 # 로컬 패키지 — Linux install.sh 와 같은 목록·순서. 한 번에 넘겨야 서로를 이름(piper-shm 등)으로 찾는다
 PKGS="bus shm plugin robot cam rs so101 sim phase custom_policies
@@ -42,7 +42,7 @@ for p in $PKGS; do
   ARGS+=(-e "$REPO/$p")
 done
 say "로컬 패키지 (편집 설치 — 저장소를 고치면 바로 반영된다)"
-"$UV" pip install --python "$PY" "${ARGS[@]}" </dev/null
+"$UV" pip install -q --python "$PY" "${ARGS[@]}" </dev/null
 
 # 데몬·게이트웨이가 기동 때 부르는 것들 — 하나라도 안 되면 여기서 멈춘다
 # ⚠ 여기엔 `</dev/null` 을 붙이지 않는다 — 히어독이 표준입력이다. 겹치면 파이썬이 빈 입력을 읽고 아무것도 안 본 채 통과한다

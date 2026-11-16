@@ -72,15 +72,15 @@ ok "sleep 0 · powernap 0 · disksleep 0 (화면 끄기는 그대로)"
 
 # ── 3. 파이썬 ───────────────────────────────────────────────────────────────────────
 step "3. 파이썬 환경"
-UV="$UV" bash "$HERE/piper-venv.sh" | sed 's/^/  /'
+UV="$UV" bash "$HERE/piper-venv.sh" 2>&1 | sed 's/^/  /'
 
 # ── 4. 버스 ────────────────────────────────────────────────────────────────────────
 step "4. 버스 (Valkey)"
-bash "$HERE/piper-valkey.sh" | sed 's/^/  /'
+bash "$HERE/piper-valkey.sh" 2>&1 | sed 's/^/  /'
 
 # ── 5. RAM 디스크 ───────────────────────────────────────────────────────────────────
 step "5. RAM 디스크"
-bash "$HERE/load-daemon.sh" com.wego.piper.shm REPO="$REPO" SHM_DIR="$SHM_DIR" LOG_DIR="$LOG_DIR" | sed 's/^/  /'
+bash "$HERE/load-daemon.sh" com.wego.piper.shm REPO="$REPO" SHM_DIR="$SHM_DIR" LOG_DIR="$LOG_DIR" 2>&1 | sed 's/^/  /'
 for _ in $(seq 1 40); do mount | grep -q " on $SHM_DIR (" && break; sleep 0.5; done
 mount | grep -q " on $SHM_DIR (" || die "RAM 디스크가 안 붙었다 — $LOG_DIR/piper-shm.log"
 ok "$SHM_DIR"
@@ -88,16 +88,16 @@ ok "$SHM_DIR"
 # ── 6. 데몬 ────────────────────────────────────────────────────────────────────────
 step "6. 데몬"
 COMMON=(PYTHON="$PY" REPO="$REPO" SHM_DIR="$SHM_DIR" LOG_DIR="$LOG_DIR")
-bash "$HERE/load-daemon.sh" com.wego.piper.rsd "${COMMON[@]}" | sed 's/^/  /'
+bash "$HERE/load-daemon.sh" com.wego.piper.rsd "${COMMON[@]}" 2>&1 | sed 's/^/  /'
 for d in robotd estopd gateway; do
-  bash "$HERE/load-daemon.sh" "com.wego.piper.$d" USER="$(id -un)" "${COMMON[@]}" | sed 's/^/  /'
+  bash "$HERE/load-daemon.sh" "com.wego.piper.$d" USER="$(id -un)" "${COMMON[@]}" 2>&1 | sed 's/^/  /'
 done
 
 # ── 7. 카메라 ──────────────────────────────────────────────────────────────────────
 step "7. 카메라 (일반 웹캠)"
-bash "$HERE/piper-camera-app.sh" | sed 's/^/  /'
+bash "$HERE/piper-camera-app.sh" 2>&1 | sed 's/^/  /'
 if loaded "gui/$(id -u)"; then
-  bash "$HERE/load-daemon.sh" --agent com.wego.piper.camerad APP="$ROOT/PiperCamera.app" "${COMMON[@]}" | sed 's/^/  /'
+  bash "$HERE/load-daemon.sh" --agent com.wego.piper.camerad APP="$ROOT/PiperCamera.app" "${COMMON[@]}" 2>&1 | sed 's/^/  /'
   echo "  처음이면 Mac 화면에 'PiperCamera 이(가) 카메라에 접근하려고 합니다' 가 뜬다 — [허용]"
 else
   warn "화면에 로그인한 세션이 없다 — 카메라 데몬은 로그인한 뒤 이 설치기를 다시 돌리면 올라간다"

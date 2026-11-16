@@ -315,8 +315,9 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
 
 ### 4-5. 유닛 — launchd
 
-- 사용자 유닛은 `~/Library/LaunchAgents`(`gui/<uid>` 도메인), rsd·piper-shm·piper-valkey 는 `/Library/LaunchDaemons`.
-  버스는 `UserName` 을 단 LaunchDaemon 이다 — root 인 rsd 가 부팅 때부터 찾고, 로그아웃이 사용자 유닛을 내려도 남아야 한다.
+- 유닛은 전부 `/Library/LaunchDaemons` 에 두고, root 가 필요 없는 것은 `UserName`(로그인 사용자)으로 돌린다 — 게이트웨이·
+  robotd·estopd·Valkey. 부팅 때 뜨고 로그아웃에도 남는다(LaunchAgent 는 로그아웃에 내려간다). root 는 rsd·RAM 디스크뿐.
+  `~/Library/LaunchAgents`(`gui/<uid>`)는 camerad 하나 — 카메라 권한이 로그인 세션에 있다(§4-3).
 - **버스 = Valkey 9.1.3**([piper-valkey.sh](../deploy/mac/piper-valkey.sh), 2026-11-13). Linux 는 apt 의 redis-server 지만
   Mac 엔 패키지 관리자가 없고, Homebrew 는 관리자 비밀번호·대화형 설치가 필요하며, Redis 7.4 부터는 RSAL/SSPL·AGPL 이다.
   Valkey 는 Redis 7.2 에서 갈라진 BSD 판이라 redis-py 가 그대로 붙는다(`INFO` 의 `redis_version:7.2.4`). 스크립트가 소스를
@@ -355,10 +356,24 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
 ### 4-7. 게이트웨이·프론트·설치기
 
 - 게이트웨이는 uvicorn 네이티브. `PIPER_FRONTEND_DIST` 를 주면 `frontend/dist` 를 정적으로 주고 SPA 경로는
-  `index.html` 로 돌린다. nginx 가 하던 프록시(`/api`·`/ws`·플러그인 UI·`/docs`)는 원래 게이트웨이 경로라 따로 할 일이 없다.
-- 설치기 `deploy/mac/piper-install-mac.sh` — **한 방**이다. Python 은 `uv`(sudo 없이 3.12 + venv),
-  lerobot·piper_sdk 0.6.2·`pyrealsense2-macosx`·`libusb-package`·pyobjc, 모델 가중치 미리 받기,
-  `.app` 스텁 빌드·서명, 버스(`piper-valkey.sh` — 이미 있다), RAM 디스크·유닛 plist, 비밀번호는 rsd LaunchDaemon 을 올릴 때 한 번.
+  `index.html` 로 돌린다([frontend.py](../backend/app/core/frontend.py), 라우터 뒤에 건다). nginx 가 넘기던 경로(`/api`·`/ws`·
+  플러그인 UI·`/docs`)는 라우터가 받고, 못 찾은 `/api/...` 는 index.html 이 아니라 404. ⚠ 로그인을 켜면 관문이 `/api` 밖도
+  막아 **로그인 화면(SPA)까지 401** 이 된다 — 게이트웨이가 프론트를 줄 때만 그 정적 경로를 연다(Linux 에서 nginx 가 관문 앞에서
+  주던 것과 같은 범위).
+- **파이썬 환경 하나** `~/.piper/venv`([piper-venv.sh](../deploy/mac/piper-venv.sh)) — 게이트웨이가 녹화·추론을 자기 파이썬으로
+  띄우므로 LeRobot 이 같은 환경에 있어야 한다. 외부 고정은 Linux 이미지와 같고(`requirements-mac.txt`), 로컬 패키지는
+  `install.sh` 와 같은 목록을 편집 설치. 끝에 기동 import 12개(게이트웨이·데몬·lerobot·torch MPS)를 확인한다.
+- **유닛**: rsd·RAM 디스크 = root LaunchDaemon, 게이트웨이·robotd·estopd·Valkey = 로그인 사용자 LaunchDaemon(UserName — 부팅 때,
+  로그아웃에도 남는다), camerad = 로그인 세션 LaunchAgent(카메라 권한). 게이트웨이 plist 는 로봇·카메라 전송 shm·실행기 local 을
+  **환경변수로** 박는다 — backend/.env 보다 우선이라 안전 필터·카메라 공유가 설정 실수로 빠지지 않는다. 로그 화면은 저널 대신
+  `~/.piper/log/piper-<유닛>.log` 를 읽고(`syslog._fetch_files`), CPU 사용률은 `/proc/stat` 대신 psutil.
+- 설치기 [piper-install-mac.sh](../deploy/mac/piper-install-mac.sh) — **한 방**이다: 준비물(Xcode 도구·uv·빌드된 프론트) → 잠자기
+  끄기 → 파이썬 → 버스 → RAM 디스크 → 데몬 넷 → 카메라(로그인 세션이 있을 때) → 게이트웨이·데몬 생존 확인. 관리자 비밀번호는
+  처음 한 번(터미널), 원격이면 `SUDO_ASKPASS`. 프론트는 Mac 에 node 가 없어 **빌드된 dist 를 싣는다**(릴리스 묶음 몫).
+  **실측(2026-11-16, 스파이크로 깔려 있던 Mac 에 다시 돌림)**: 종료 코드 0, 스파이크 경로의 rsd·camerad 가 저장소·새 환경으로
+  옮겨졌고 estopd·robotd·rsd·camerad 생존, Linux 브라우저에서 `:8000` 이 열린다. 인자 없는 GET 131개 중 오류는 끝나지 않는
+  스트림(`/cameras/live`)과 토큰 없는 외부 API 뿐. **launchd 데몬(로그인 세션 없음) 안에서도 MPS 가 된다**(1024² 곱 0.12초) —
+  추론이 게이트웨이의 자식이어도 된다.
 - Mac 셸 함정(실측): bash 3.2(`mapfile` 없음), BSD `sed -i ''`, 로그인 셸 zsh(따옴표 없는 변수를 안 쪼갠다,
   매치 없는 glob 은 오류), rsync 는 openrsync(`--info` 없음). 설치기는 이 넷을 피해 쓴다.
 
@@ -372,7 +387,7 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
 | 4 | robotd gs_usb 분기 | 없음 | ☑ 열거·이름·SDK 연결·다시 열기(팔 없음, 11-05). 팔 하나로 수신·연결(슬레이브·펌웨어)·끊고 다시 연결·상태 발행 100Hz·명령 왕복(관절6 6°, 도착 270ms)(11-11). 팔 전원을 끈 채 송신 — 안 막힘·남은 프레임은 켤 때 전달 → 오류 프레임으로 버스 가드, 꺼진 팔에서 확인(11-11). 어댑터 둘(팔로워+리더) 한 프로세스 100Hz·리더 판정·리더 상태·중계 60초(11-11). 팔 넷 한 프로세스 99.8Hz(11-12). 양팔 중계 60초(11-12). 안 들린 팔 발행 안 함(11-12)·세션 도중 팔로워 전원 꺼짐에 명령 멈춤(11-13). |
 | 5 | rsd root 유닛 + RAM 디스크 | 프로파일 조회 실패를 캐시하지 않는다 · 재구성이 빠지는 스트림 세그먼트를 지운다 | ◐ RAM 디스크 LaunchDaemon 설치·확인(11-13). root 허브 → wego 읽기 컬러·깊이 30fps·지연 1.3~1.7ms — 스트리밍 중 재스캔이 스트림을 끊던 것·빠진 스트림 세그먼트가 남던 것을 고쳤다. launchd 의 root rsd 를 버스 RPC 로 불러 같은 숫자, TERM·KILL 뒤 다시 떠서 첫 연결 됨(11-13, §4-4). 남은 것: 재부팅 뒤 셋(shm·valkey·rsd)이 저절로 뜨는지. 끝: 게이트웨이 화면에 D435 컬러·깊이(7단계와 같이) |
 | 6 | camerad AVFoundation + `.app` | 없음 | ☑ launchd(LaunchAgent)가 띄운 `PiperCamera.app` → camerad 가 C922 를 버스 RPC 로 연결·발행, 1080p 까지 30fps·지연 1.4~2.7ms(11-13). 뽑았다 꽂기 — 메인 런루프를 돌려 재시작 없이 다시 붙음(11-16, §4-3). 남은 것: 재부팅 뒤(자동 로그인, 7단계) |
-| 7 | launchd 유닛 · 정적 서빙 · 설치기 | 없음 | 빈 Mac 에 설치기 한 번 → 브라우저로 녹화 한 에피소드 |
+| 7 | launchd 유닛 · 정적 서빙 · 설치기 | 프론트 정적 서빙은 설정할 때만 · 로그 로컬 길이 unitd 를 경로로 가져온다 | ◐ 설치기 한 방으로 버스·RAM 디스크·데몬 넷·카메라·게이트웨이가 올라가고 브라우저로 열린다(11-16, §4-7). 남은 것: 브라우저로 녹화 한 에피소드, 재부팅 뒤 저절로(자동 로그인), 빈 Mac |
 | 8 | 끝까지 한 바퀴 | – | 양팔 녹화 → 원격 학습 → Mac 추론 한 회차 |
 
 ## 6. 열린 것
@@ -387,9 +402,8 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
 - **웹캠을 뽑는 순간 camerad 가 3초 넘게 요청에 답하지 못했다(11-16, 한 번).** 그 뒤엔 0.00초로 답했다. 런루프가 분리
   알림을 처리하는 동안(OpenCV 캡처 세션 정리와 엇갈림)으로 추정하나 미확정. 게이트웨이의 `lost` 조회는 짧은 시간 제한에
   실패하면 빈 목록이라 한 번 놓치고 다음 조회(2초)에 잡는다.
-- **로그아웃이 사용자 유닛을 내린다.** RAM 디스크가 로그아웃에 떨어진 것과 같은 결이다(§4-1) — LaunchAgent 인
-  게이트웨이·estopd·robotd 도 로그아웃 때 같이 죽는다(Linux 의 linger 문제). `UserName` 을 단 LaunchDaemon 으로
-  올릴 수 있는 것과, 카메라 권한 때문에 로그인 세션이 있어야 하는 camerad(§4-3)를 7단계에서 가른다.
+- ~~로그아웃이 사용자 유닛을 내린다~~ — 게이트웨이·estopd·robotd·Valkey 는 `UserName` 을 단 LaunchDaemon 으로 올렸다(§4-7).
+  로그인 세션이 필요한 것은 camerad 하나(카메라 권한) — 무인 부팅이면 자동 로그인이 있어야 카메라가 뜬다.
 - ~~redis 를 무엇으로 깔지~~ — Valkey 소스 빌드(§4-5, 2026-11-13).
 - Mac 업데이트 경로(§4-5).
 - **sleep 이 늘어지는 다른 루프.** robotd 말고도 주기를 sleep 으로 맞추는 곳이 있다 — 추론 제어 루프
