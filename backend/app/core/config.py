@@ -218,6 +218,10 @@ class Settings(BaseSettings):
     # 디스크 용량 경고 임계치 (GB)
     disk_warning_threshold_gb: float = 10.0
 
+    #: 프론트 빌드(`frontend/dist`)를 게이트웨이가 직접 준다 — nginx 컨테이너가 없는 Mac 네이티브용
+    #: (feature/mac-host.md §4-7, `app/core/frontend.py`). 비우면 안 준다(Linux 는 nginx 가 준다).
+    frontend_dist: str = ""
+
     # 디버그 모드에서 추론 데이터를 기록할 폴더 (wrapper에 PIPER_DEBUG_DIR로 전달)
     debug_dir: str = "/tmp/piper_debug"
 

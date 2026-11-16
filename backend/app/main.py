@@ -295,3 +295,9 @@ app.add_middleware(
 
 for _router_module in ROUTERS:
     app.include_router(_router_module.router)
+
+# 프론트 정적 서빙(Mac 네이티브 — nginx 가 없다). ⚠ 라우터 **뒤**에 — 모든 경로를 받는 GET 이다 (app/core/frontend.py)
+if settings.frontend_dist:
+    from app.core import frontend as _frontend
+
+    _frontend.mount(app, settings.frontend_dist)
