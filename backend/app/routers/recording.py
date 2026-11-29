@@ -1,10 +1,11 @@
 """데이터셋 레코딩 API."""
 
 import asyncio
+import functools
 import logging
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, PrivateAttr
 
 from app.core.cli_mapping import build_record_args
 from app.core.hf_layout import repo_id_error
@@ -80,6 +81,8 @@ class RecordStartRequest(BaseModel):
     # 시나리오 계획을 따른다 (feature/scenario-designer.md §9-3). 주면 task·에피소드 수는
     # 계획이 정한다 — `single_task` 는 비어도 되고 `num_episodes` 는 무시한다.
     scenario: ScenarioSpec | None = None
+    #: 이 요청이 팔을 넘겨받은 자세 조종 세션의 팔로워 — 시작이 실패하면 끝낸다
+    _pose_handed: list[str] = PrivateAttr(default_factory=list)
 
 
 class RecordPreviewRequest(BaseModel):
@@ -183,17 +186,59 @@ def _apply_arm_params(params: dict, *, cam_w: int, cam_h: int, cam_fps: int,
     return params
 
 
+def _pose_pairs(body: RecordStartRequest) -> list[tuple[str, str]]:
+    """(팔로워, 가상 리더) — 리더로 자세 조종(`pose_<팔로워>`)을 고른 팔만."""
+    from app.services.pose_leader import LEADER_PREFIX
+
+    pairs = list(zip(body.robot_ports, body.teleop_ports)) if len(body.robot_ports) >= 2 \
+        else [(body.robot_port, body.teleop_port)]
+    return [(f, ld) for f, ld in pairs if ld.startswith(LEADER_PREFIX)]
+
+
+def _hand_over_pose(body: RecordStartRequest, pairs: list[tuple[str, str]]) -> None:
+    """자세 조종 세션이 팔을 녹화에 넘긴다 — 릴레이를 놓고 발행만 (feature/pika.md §5-녹화).
+
+    세션은 먼저 떠 있어야 한다: 소스(손잡이)를 고르고 정합 전 자세를 맞추는 것은 사람 몫이라 여기서
+    대신 시작하지 않는다. 전부 확인한 뒤에 넘긴다 — 양팔 중 한쪽만 넘어간 채 거절하지 않게."""
+    from app.services.pose_leader import leader_name, pose_leaders
+
+    for f, ld in pairs:
+        if ld != leader_name(f):
+            raise HTTPException(400, f"{ld} 는 다른 팔의 자세 조종입니다 — {f} 에는 {leader_name(f)}")
+        if pose_leaders.by_leader(ld) is None:
+            raise HTTPException(400, f"{f} 의 자세 조종이 돌고 있지 않습니다 — 손잡이 소스를 고르고 [시작]하세요")
+    for f, ld in pairs:
+        s = pose_leaders.by_leader(ld)
+        try:
+            if s is None:
+                raise RuntimeError(f"{f} 의 자세 조종이 방금 끝났습니다")
+            s.hand_over()
+        except RuntimeError as exc:
+            raise HTTPException(400, str(exc))
+        body._pose_handed.append(f)
+
+
+def _end_pose_on_failure(fn):
+    """시작이 팔을 넘겨받은 뒤 실패하면 그 자세 조종 세션을 **끝낸다.** 되돌려 쥐지 않는다 — 릴레이가
+    토크를 다시 켜는데, 그 사이 E-stop 이 났을 수 있다. 사람이 다시 [시작] 한다. (뒷문은 세션의
+    `HANDOVER_GRACE_S`.)"""
+    @functools.wraps(fn)
+    async def wrapper(body: RecordStartRequest):
+        try:
+            return await fn(body)
+        except BaseException:
+            if body._pose_handed:
+                from app.services.pose_leader import pose_leaders
+                for f in body._pose_handed:
+                    pose_leaders.stop(f, why="녹화를 시작하지 못했다")
+            raise
+    return wrapper
+
+
 @router.post("/start")
+@_end_pose_on_failure
 async def start_recording(body: RecordStartRequest):
     """녹화 시작."""
-    # 웹 리더(키보드·마우스) — 릴레이가 팔로워를 쥐고 있으면 **먼저 놓는다**: 녹화 프로세스가
-    # 팔을 움직인다(feature/web-leader.md §6). 세그먼트 발행은 계속되고 창은 입력만 보낸다.
-    # require_idle 보다 앞이어야 한다 — 릴레이가 수동 조작 잠금을 쥐고 있기 때문이다.
-    web_leader_rec = not (len(body.robot_ports) >= 2) and body.teleop_port == WEB_LEADER
-    if web_leader_rec:
-        from app.services.web_leader import web_leader
-        await asyncio.to_thread(web_leader.release_follower)
-    require_idle(Activity.RECORDING)
     # LeRobot 은 `repo_id.split("/")` 를 2개로 언패킹한다 — 슬래시가 없으면
     # 팔·카메라를 다 잡은 뒤 ValueError 로 죽어서 원인을 알기 어렵다. 시작 전에 막는다.
     if err := repo_id_error(body.repo_id):
@@ -219,6 +264,19 @@ async def start_recording(body: RecordStartRequest):
             raise HTTPException(400, "Follower 포트가 필요합니다.")
         if not body.teleop_port:
             raise HTTPException(400, "Leader 포트가 필요합니다.")
+
+    # 게이트웨이가 내는 리더(웹 리더·자세 조종) — 릴레이가 팔로워를 쥐고 있으면 **먼저 놓는다**: 녹화
+    # 프로세스가 팔을 움직인다(feature/web-leader.md §6). 세그먼트 발행은 계속된다.
+    # require_idle 보다 앞이어야 한다 — 릴레이가 수동 조작 잠금을 쥐고 있기 때문이다. 입력 검사보다는
+    # 뒤다 — 이름 오타로 거절할 때 팔을 놓아 버리지 않게.
+    web_leader_rec = not bimanual and body.teleop_port == WEB_LEADER
+    if web_leader_rec:
+        from app.services.web_leader import web_leader
+        await asyncio.to_thread(web_leader.release_follower)
+    pose_pairs = _pose_pairs(body)
+    if pose_pairs:
+        await asyncio.to_thread(_hand_over_pose, body, pose_pairs)
+    require_idle(Activity.RECORDING)
 
     # 전송 방식에 맞게 카메라 준비. `direct` 는 해제하고 `shm` 은 붙잡는다 —
     # 두 방식이 정반대라 한 곳(`camera_config`)에서 판단한다.
@@ -264,8 +322,10 @@ async def start_recording(body: RecordStartRequest):
     from app.services.robot_config import ArmPrepareError, prepare_arms
     from app.services.robot_manager import robot_manager
 
-    arm_ports = (body.robot_ports + body.teleop_ports) if bimanual \
-        else [body.robot_port, body.teleop_port]
+    # 가상 리더(자세 조종)는 팔이 아니다 — robotd 등록부에 없다. 팔로워만 준비한다
+    virtual = {ld for _f, ld in pose_pairs}
+    arm_ports = [p for p in ((body.robot_ports + body.teleop_ports) if bimanual
+                             else [body.robot_port, body.teleop_port]) if p not in virtual]
     so101_leader = not bimanual and body.teleop_type.startswith("so101")
     leader_flipped = False
     if web_leader_rec:

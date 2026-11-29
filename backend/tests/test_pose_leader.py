@@ -2,7 +2,8 @@
 
 지키는 것: 정합 순간 점프 0, 손의 움직임이 정합 순간 손 좌표계로 재어져 팔 끝 좌표계로 간다(축 정렬),
 추적을 잃으면 그 자리에 붙잡는다, 소스가 튀면 해제한다, 빠른 손은 직선으로 따라잡는다, 못 가는 곳·바닥은
-붙잡는다, 그리퍼는 mm → 그 팔의 mm, 두 번 쥐기는 정합 토글, 릴레이가 끝나면 같이 끝난다.
+붙잡는다, 그리퍼는 mm → 그 팔의 mm, 두 번 쥐기는 정합 토글, 릴레이가 끝나면 같이 끝난다. 녹화에 팔을 넘기면
+발행만 하고, 녹화가 끝나면 팔을 다시 쥐지 않고 끝난다.
 
 IK 는 진짜 PIPER 모델이다 — 축 정렬은 모델의 끝단 축과 맞아야 뜻이 있다.
 """
@@ -417,6 +418,154 @@ def test_estop_stops_pose_sessions_too(monkeypatch):
     monkeypatch.setattr(teleop.teleop_session, "kill", _kill)
     asyncio.run(ex._stop_teleop())
     assert "pose" in seen and "relay" in seen
+
+
+# ── 녹화 — 팔을 넘겨준다 (feature/pika.md §5-녹화) ──
+
+@pytest.fixture
+def recording(monkeypatch):
+    """녹화가 도는가 — 세션은 이것 하나로 끝을 안다."""
+    state = {"on": False}
+    monkeypatch.setattr(P, "_recording_running", lambda: state["on"])
+    return state
+
+
+def test_handing_over_drops_the_relay_but_keeps_publishing_and_the_clutch(rig, recording):
+    rig.pool.start(rig.src, rig.follower)
+    s = rig.pool.get(rig.follower)
+    assert _wait(lambda: s.trigger_seq == 5)
+    s.hand_over()
+    assert rig.relays.by_leader(s.name) is None, "녹화 프로세스가 팔을 움직인다 — 릴레이가 같이 쥐면 안 된다"
+    recording["on"] = True
+    for _ in range(35):                              # 릴레이 검사 한 바퀴 — 사라진 릴레이로 끝나면 안 된다
+        rig.pw.publish(SRC, (0, 0, 0, 1), opening_mm=30.0, encoder_ok=True, trigger_seq=5)   # 손은 계속 보인다
+        time.sleep(0.02)
+    assert rig.pool.sessions() and rig.pool.status()["sessions"][0]["recording"] is True
+    # 두 번 쥐기도 그대로 — 녹화는 가상 리더가 움직이는 것을 읽는다
+    rig.pw.publish(SRC, (0, 0, 0, 1), opening_mm=30.0, encoder_ok=True, trigger_seq=6)
+    assert _wait(lambda: s.mapper.engaged)
+    j2 = _leader(rig)["joint2"]
+    rig.pw.publish((SRC[0] + 0.05, SRC[1], SRC[2]), (0, 0, 0, 1), opening_mm=30.0, encoder_ok=True, trigger_seq=6)
+    assert _wait(lambda: abs(_leader(rig)["joint2"] - j2) > 5)
+
+
+def test_when_the_recording_ends_the_session_ends_instead_of_taking_the_arm_back(rig, recording):
+    """다시 쥐면 릴레이가 토크를 켠다 — E-stop 으로 끝난 녹화 뒤에 그걸 저절로 하면 안 된다."""
+    from piper_shm import arm as shm_arm
+
+    rig.pool.start(rig.src, rig.follower)
+    s = rig.pool.get(rig.follower)
+    s.hand_over()
+    recording["on"] = True
+    assert _wait(lambda: s._rec_seen)
+    n = len(rig.relays.started)
+    recording["on"] = False                          # 정지 · E-stop · estopd 의 kill — 어느 쪽이든
+    assert _wait(lambda: not rig.pool.sessions())
+    assert len(rig.relays.started) == n, "팔을 다시 쥐지 않는다"
+    assert f"pose_{rig.follower}.state" not in shm_arm.list_segments()
+    assert rig.pool.status()["ended"][0]["ended"] == "녹화가 끝났다"
+
+
+def test_a_late_stop_from_a_leaving_screen_keeps_the_reason_it_ended(rig, recording):
+    """녹화가 끝나 화면이 바뀌면 떠나는 패널이 [정지]를 보낸다 — 세션이 먼저 끝났으면 그 이유가 남아야 한다."""
+    rig.pool.start(rig.src, rig.follower)
+    s = rig.pool.get(rig.follower)
+    s.hand_over()
+    recording["on"] = True
+    assert _wait(lambda: s._rec_seen)
+    recording["on"] = False
+    assert _wait(lambda: not rig.pool.sessions())
+    assert rig.pool.stop(rig.follower, keep_recording=True) == []
+    assert rig.pool.status()["ended"][0]["ended"] == "녹화가 끝났다"
+
+
+def test_a_recording_that_never_starts_ends_the_handed_over_session(rig, recording, monkeypatch):
+    monkeypatch.setattr(P, "HANDOVER_GRACE_S", 0.2)
+    rig.pool.start(rig.src, rig.follower)
+    rig.pool.get(rig.follower).hand_over()
+    assert _wait(lambda: not rig.pool.sessions())
+    assert rig.pool.status()["ended"][0]["ended"] == "녹화가 시작되지 않았다"
+
+
+def test_the_screen_cannot_stop_or_retune_a_session_the_recording_reads(rig, recording):
+    rig.pool.start(rig.src, rig.follower)
+    rig.pool.get(rig.follower).hand_over()
+    recording["on"] = True
+    assert rig.pool.stop(rig.follower, keep_recording=True) == [] and rig.pool.sessions()
+    with pytest.raises(RuntimeError, match="녹화 중"):
+        rig.pool.set_params(min_cutoff=1.0)
+    assert rig.pool.stop() == [rig.follower], "E-stop 은 녹화에 넘긴 세션도 닫는다"
+
+
+def test_the_stop_route_refuses_a_recording_session(rig, recording, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.routers import pose_leader as R
+
+    monkeypatch.setattr(R, "pose_leaders", rig.pool)
+    rig.pool.start(rig.src, rig.follower)
+    rig.pool.get(rig.follower).hand_over()
+    recording["on"] = True
+    r = TestClient(app).post("/api/leader/pose/stop", json={"follower": rig.follower})
+    assert r.status_code == 409 and "녹화" in r.json()["detail"]
+    assert rig.pool.sessions()
+
+
+def test_recording_hands_over_only_the_arms_that_picked_their_own_pose_leader(rig, recording, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.routers import recording as rec
+
+    monkeypatch.setattr(P, "pose_leaders", rig.pool)
+    f = rig.follower
+    body = rec.RecordStartRequest(robot_port=f, teleop_port=f"pose_{f}")
+    assert rec._pose_pairs(body) == [(f, f"pose_{f}")]
+    bi = rec.RecordStartRequest(robot_ports=["can_l", f], teleop_ports=["can_ll", f"pose_{f}"])
+    assert rec._pose_pairs(bi) == [(f, f"pose_{f}")], "양팔의 한쪽만 자세 조종이어도 된다"
+    assert rec._pose_pairs(rec.RecordStartRequest(robot_port=f, teleop_port="can_leader")) == []
+
+    with pytest.raises(HTTPException, match="돌고 있지 않습니다"):
+        rec._hand_over_pose(body, rec._pose_pairs(body))
+    rig.pool.start(rig.src, f)
+    wrong = rec.RecordStartRequest(robot_port="can_other", teleop_port=f"pose_{f}")
+    with pytest.raises(HTTPException, match="다른 팔"):
+        rec._hand_over_pose(wrong, rec._pose_pairs(wrong))
+    assert not rig.pool.get(f).recording, "확인이 끝나기 전엔 아무것도 넘기지 않는다"
+    rec._hand_over_pose(body, rec._pose_pairs(body))
+    assert rig.pool.get(f).recording and body._pose_handed == [f]
+    assert rig.relays.by_leader(f"pose_{f}") is None
+
+
+def test_a_recording_start_that_fails_after_the_hand_over_ends_that_session(rig, recording, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.routers import recording as rec
+
+    monkeypatch.setattr(P, "pose_leaders", rig.pool)
+    rig.pool.start(rig.src, rig.follower)
+    body = rec.RecordStartRequest(robot_port=rig.follower, teleop_port=f"pose_{rig.follower}")
+
+    @rec._end_pose_on_failure
+    async def start(b):
+        rec._hand_over_pose(b, rec._pose_pairs(b))
+        raise HTTPException(400, "카메라 준비 실패")
+
+    with pytest.raises(HTTPException):
+        asyncio.run(start(body))
+    assert not rig.pool.sessions()
+
+
+def test_recording_start_hands_over_after_the_input_checks_and_before_the_idle_check():
+    import inspect
+
+    from app.routers import recording as rec
+
+    src = inspect.getsource(rec.start_recording)
+    assert "@_end_pose_on_failure" in src
+    assert src.index("repo_id_error") < src.index("_hand_over_pose") < src.index("require_idle(Activity.RECORDING)"), \
+        "이름 오타로 거절할 때 팔을 놓지 않고, 릴레이가 쥔 수동 조작 잠금은 idle 검사 전에 푼다"
+    assert "if p not in virtual" in src, "가상 리더는 팔이 아니다 — prepare_arms 에 넘기지 않는다"
 
 
 # ── 확장에 조명·진동 ──

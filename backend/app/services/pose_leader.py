@@ -29,6 +29,17 @@
 - 도달 불가·관절 튐·바닥: 붙잡고 이유를 남긴다. 손이 닿는 곳으로 돌아오면 거기서 이어진다.
 
 막힌 동안은 확장에 `feedback` 을 보내 손잡이가 떨린다 — 사람은 화면이 아니라 팔을 보고 있다.
+
+## 녹화 — 팔을 넘겨준다
+
+녹화가 이 가상 리더를 고르면(`teleop_port = pose_<팔로워>`) 수집 시작이 `hand_over` 로 릴레이를 놓고, 세션은
+**발행만** 한다 — 녹화 프로세스가 `piper_leader_shm` 으로 세그먼트를 읽어 팔을 움직인다(웹 리더와 같은 길).
+정합·두 번 쥐기는 그대로 된다(해제하면 에피소드에 멈춘 리더가 찍힌다). 필터·배율은 녹화 중에 못 바꾼다 —
+한 데이터셋 안에서 움직임의 성질이 달라지고 그 차이는 프레임 어디에도 남지 않는다.
+
+**녹화가 끝나면 세션도 끝난다.** 팔을 다시 쥐려면 릴레이가 토크를 다시 켜야 하는데, E-stop(estopd 가 녹화를
+직접 죽이는 heartbeat 끊김 포함)으로 끝난 녹화 뒤에 그걸 저절로 하면 안 된다. 끝을 알아채는 길이 녹화 상태 하나라
+게이트웨이 E-stop 과 estopd 의 kill 을 따로 다룰 필요가 없다.
 """
 
 from __future__ import annotations
@@ -57,6 +68,9 @@ MAX_JOINT_STEP_DEG = 25.0
 ACCEPT_MM, ACCEPT_DEG = 5.0, 3.0
 #: 진동 — 막힌 순간 한 번, 계속 막혀 있으면 이 간격으로
 BUZZ_EVERY_S = 2.0
+#: 팔을 넘겨준 뒤 이 안에 녹화가 안 뜨면 끝낸다 — 수집 시작이 도중에 실패한 경우의 뒷문
+#: (라우터가 실패를 잡아 바로 끝내는 것이 앞문이다). 카메라 준비가 몇 초 걸린다
+HANDOVER_GRACE_S = 30.0
 
 #: OneEuro 기본 = PR #18 `--smooth 2 2`. 녹화 161건 오프라인: 거칠기 0.38→0.23, 지연 ~42ms
 DEFAULT_MIN_CUTOFF, DEFAULT_BETA, DEFAULT_SCALE = 2.0, 2.0, 1.0
@@ -76,9 +90,13 @@ def _ry(deg: float) -> np.ndarray:
 AXES = {"piper": _ry(-90.0)}
 
 
+#: 가상 리더 이름의 머리 — 녹화가 리더 포트를 보고 자세 조종인지 가린다
+LEADER_PREFIX = "pose_"
+
+
 def leader_name(follower: str) -> str:
     """가상 리더 세그먼트 이름. 팔로워마다 하나 — 양팔이면 둘이다."""
-    return f"pose_{follower}"
+    return f"{LEADER_PREFIX}{follower}"
 
 
 # ── 자세 수학 ────────────────────────────────────────────────────────────────
@@ -396,6 +414,10 @@ class PoseLeaderSession:
         self.trigger_seq: int | None = None
         self.toggles = 0
         self.ended = ""                    # 스스로 끝났으면 그 이유
+        #: 녹화에 팔을 넘겨줬다 — 릴레이 없이 발행만 한다
+        self.recording = False
+        self._handed_at = 0.0
+        self._rec_seen = False
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._writer = None
@@ -473,6 +495,23 @@ class PoseLeaderSession:
             if self.mapper is not None:
                 self.mapper.disengage()
 
+    def hand_over(self) -> None:
+        """녹화가 팔을 넘겨받는다 — 릴레이를 놓고 발행만 한다. 이미 넘겼으면 그대로다.
+
+        ⚠ 플래그를 **먼저** 세운다 — 루프가 릴레이가 사라진 것을 보고 세션을 끝내지 않게."""
+        from app.services.relay import relays
+
+        with self._lock:
+            if self._writer is None:
+                raise RuntimeError(f"{self.follower} 를 자세로 조종하고 있지 않습니다")
+            if self.recording:
+                return
+            self.recording, self._rec_seen, self._handed_at = True, False, time.monotonic()
+        mine = relays.by_leader(self.name)
+        if mine is not None:
+            relays.stop(mine.follower)
+        logger.info("PoseLeader: %s 를 녹화에 넘김 (발행은 계속)", self.follower)
+
     def set_params(self, **kw) -> None:
         with self._lock:
             self.params.update({k: v for k, v in kw.items() if v is not None})
@@ -547,11 +586,28 @@ class PoseLeaderSession:
             m.engage(m.last_src)
             logger.info("PoseLeader 두 번 쥐기 → 정합 (%s)", self.follower)
 
-    def _loop(self) -> None:
+    def _why_end(self, now: float) -> str:
+        """세션이 스스로 끝날 이유 — 없으면 빈 문자열."""
         from app.services.relay import relays
 
+        if self.recording:
+            if _recording_running():
+                self._rec_seen = True
+                return ""
+            if self._rec_seen:
+                return "녹화가 끝났다"
+            if now - self._handed_at > HANDOVER_GRACE_S:
+                return "녹화가 시작되지 않았다"
+            return ""
+        # 릴레이가 사라졌다 = E-stop 이나 다른 화면이 팔로워를 놓았다. 발행만 남으면 아무도 안 읽는
+        # 리더가 되고, 화면은 조종 중이라고 말한다 — 같이 끝낸다
+        if relays.by_leader(self.name) is None:
+            return "릴레이가 끝났다 (E-stop · 다른 조작)"
+        return ""
+
+    def _loop(self) -> None:
         period = 1.0 / HZ
-        last_relay_check = 0.0
+        last_check = 0.0
         while not self._stop.is_set():
             t0 = time.monotonic()
             try:
@@ -567,13 +623,11 @@ class PoseLeaderSession:
                     engaged, blocked = m.engaged, bool(m.engaged and m.blocked)
                 if self._feedback is not None:
                     self._feedback.set(engaged, blocked)
-                # 릴레이가 사라졌다 = E-stop 이나 다른 화면이 팔로워를 놓았다. 발행만 남으면 아무도 안 읽는
-                # 리더가 되고, 화면은 조종 중이라고 말한다 — 같이 끝낸다
-                if t0 - last_relay_check > 0.5:
-                    last_relay_check = t0
-                    if relays.by_leader(self.name) is None:
-                        threading.Thread(target=self.stop, args=("릴레이가 끝났다 (E-stop · 다른 조작)",),
-                                         daemon=True).start()
+                if t0 - last_check > 0.5:
+                    last_check = t0
+                    why = self._why_end(t0)
+                    if why:
+                        threading.Thread(target=self.stop, args=(why,), daemon=True).start()
                         return
             except Exception as exc:
                 logger.warning("PoseLeader 틱 실패 (%s): %s", self.follower, exc)
@@ -585,7 +639,7 @@ class PoseLeaderSession:
         m = self.mapper
         out = {"source": self.source, "follower": self.follower, "leader": self.name,
                "running": self.running, "started": self.started, "params": dict(self.params),
-               "toggles": self.toggles, "ended": self.ended,
+               "toggles": self.toggles, "ended": self.ended, "recording": self.recording,
                "extension": self._ext, "feedback": self._feedback is not None}
         if m is None:
             return out
@@ -624,6 +678,10 @@ class PoseLeaderPool:
             raise RuntimeError(f"{follower} 를 자세로 조종하고 있지 않습니다")
         return s
 
+    def by_leader(self, leader: str) -> PoseLeaderSession | None:
+        """가상 리더 이름(`pose_<팔로워>`)으로 — 녹화가 고른 리더가 도는 세션인가."""
+        return next((s for s in self.sessions() if s.name == leader), None)
+
     def start(self, source: str, follower: str) -> dict:
         from piper_shm.pose import PoseSegmentError, _check_id
 
@@ -643,16 +701,24 @@ class PoseLeaderPool:
             self._sessions[follower] = s
         return s.status()
 
-    def stop(self, follower: str | None = None) -> list[str]:
-        """팔로워를 안 주면 전부 — E-stop 경로."""
+    def stop(self, follower: str | None = None, *, keep_recording: bool = False, why: str = "") -> list[str]:
+        """팔로워를 안 주면 전부 — E-stop 경로.
+
+        `keep_recording` — 녹화에 넘겨준 세션은 건드리지 않는다(화면의 [정지]·떠날 때 정리). 녹화가 읽는 세그먼트를
+        지우면 그 에피소드에는 멈춘 리더가 찍힌다. 녹화가 끝나면 세션은 스스로 끝난다."""
         with self._lock:
             targets = list(self._sessions.items()) if follower is None else (
                 [(follower, self._sessions[follower])] if follower in self._sessions else [])
+            # 이미 스스로 끝난 세션은 두고 간다 — 끝난 이유(`ended`)를 화면이 보여 준다. 녹화가 끝나 화면이
+            # 바뀔 때 떠나는 패널의 정리가 세션보다 늦게 와 지우면 "녹화가 끝났다" 가 사라졌다(실측)
+            targets = [(f, s) for f, s in targets if s.running]
+            if keep_recording:
+                targets = [(f, s) for f, s in targets if not s.recording]
             for f, _ in targets:
                 self._sessions.pop(f, None)
         for _f, s in targets:
             try:
-                s.stop()
+                s.stop(why)
             except Exception as exc:
                 logger.error("PoseLeader 정지 실패 (%s): %s", _f, exc)
         return [f for f, _ in targets]
@@ -661,6 +727,8 @@ class PoseLeaderPool:
         self.stop()
 
     def set_params(self, **kw) -> dict:
+        if any(s.recording for s in self.sessions()):
+            raise RuntimeError("녹화 중에는 필터·배율을 바꾸지 않습니다 — 한 데이터셋 안에서 움직임의 성질이 달라집니다")
         for k, v in kw.items():
             if v is None:
                 continue
@@ -680,6 +748,12 @@ class PoseLeaderPool:
 
 
 pose_leaders = PoseLeaderPool()
+
+
+def _recording_running() -> bool:
+    from app.services import exclusivity as ex
+
+    return ex.is_running(ex.Activity.RECORDING)
 
 
 def list_sources() -> list[dict]:

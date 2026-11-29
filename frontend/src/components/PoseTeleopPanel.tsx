@@ -10,7 +10,9 @@ import { useT } from '../i18n'
  * 같은 방향으로 쥔 뒤 [정합] 또는 손잡이를 두 번 쥐면 그때부터 따라온다 — 몸체 좌표 상대 매핑이라 쥔 방향이
  * 다르면 "앞" 이 팔에서 다른 쪽이 된다. 그래서 정합 전에 둘의 기울기를 나란히 보여 준다.
  *
- * 닫거나 페이지를 떠나면 이 패널이 연 세션은 끝난다 — 양팔·단팔 패널과 같은 규칙.
+ * 닫거나 페이지를 떠나면 이 패널이 연 세션은 끝난다 — 양팔·단팔 패널과 같은 규칙. **녹화에 팔을 넘긴 세션은
+ * 예외다**(게이트웨이가 거절한다 — 낡은 상태로 부른 정리가 녹화를 망가뜨리지 않게). 그 세션은 녹화가 끝날 때
+ * 같이 끝난다. 수집 화면도 리더로 "자세 조종" 을 고르면 이 패널을 그대로 쓴다 (feature/pika.md §5-녹화).
  */
 
 type Source = {
@@ -25,6 +27,8 @@ type Session = {
   align: { arm: Tilt; hand: Tilt | null }
   relay: { holding: boolean; sent: number; stale: boolean; blocked: string }
   extension: { title: string } | null; feedback: boolean
+  /** 녹화에 팔을 넘겼다 — 녹화 프로세스가 이 가상 리더를 읽어 팔을 움직인다 */
+  recording: boolean
 }
 type Params = { min_cutoff: number; beta: number; scale: number }
 type Status = {
@@ -39,7 +43,8 @@ const ALIGN_OK_DEG = 15
 
 export default function PoseTeleopPanel({ followers, onClose }: {
   followers: Follower[]
-  onClose: () => void
+  /** 없으면 [닫기]를 안 그린다 — 수집 화면은 리더 선택이 이 패널을 연다 */
+  onClose?: () => void
 }) {
   const t = useT()
   const { notify } = useSystemMessage()
@@ -105,6 +110,11 @@ export default function PoseTeleopPanel({ followers, onClose }: {
     && Math.abs(a.arm.pitch - a.hand.pitch) <= ALIGN_OK_DEG && Math.abs(a.arm.roll - a.hand.roll) <= ALIGN_OK_DEG
 
   const stateOf = (s: Session): { text: string; cls: string } => {
+    if (s.recording) {
+      if (!s.engaged) return { text: t('○ 녹화 중 · 해제 — 팔이 서 있는 것이 찍힙니다. 두 번 쥐면 정합'), cls: 'text-amber-300' }
+      if (s.blocked) return { text: t('● 녹화 중 · 막힘: {why}', { why: s.blocked }), cls: 'text-amber-300' }
+      return { text: t('● 녹화 중 · 정합 — 녹화가 팔을 움직입니다'), cls: 'text-red-300' }
+    }
     if (!s.relay.holding) return { text: t('릴레이가 팔로워를 놓았습니다'), cls: 'text-amber-300' }
     if (!s.engaged) {
       if (s.note) return { text: s.note, cls: 'text-amber-300' }
@@ -123,6 +133,8 @@ export default function PoseTeleopPanel({ followers, onClose }: {
     return bits.join(' · ')
   }
 
+  // 필터는 세션 모두가 같이 쓴다 — 어느 팔이든 녹화 중이면 게이트웨이가 거절한다
+  const recordingAny = (st?.sessions ?? []).some((s) => s.recording)
   const ended = (st?.ended ?? []).filter((e) => followers.some((f) => f.iface === e.follower)
     && !mine.some((s) => s.follower === e.follower))
 
@@ -133,7 +145,7 @@ export default function PoseTeleopPanel({ followers, onClose }: {
           {t('자세 조종')}
           <span className="ml-2 font-normal text-neutral-500">{t('손잡이(PIKA Sense 등) → 팔 끝')}</span>
         </span>
-        <button onClick={onClose} className="text-xs text-neutral-400 hover:text-white">{t('닫기')}</button>
+        {onClose && <button onClick={onClose} className="text-xs text-neutral-400 hover:text-white">{t('닫기')}</button>}
       </div>
 
       {sources.length === 0 && (
@@ -197,14 +209,17 @@ export default function PoseTeleopPanel({ followers, onClose }: {
                   {t('정합')}
                 </button>
               )}
-              <button onClick={() => void call(f.iface, '/leader/pose/stop', { follower: f.iface }, t('멈추지 못했습니다'))}
-                disabled={!!busy}
-                className="px-3 py-1 rounded bg-red-600 hover:bg-red-500 text-white disabled:opacity-40">
-                {t('정지')}
-              </button>
+              {!s.recording && (
+                <button onClick={() => void call(f.iface, '/leader/pose/stop', { follower: f.iface }, t('멈추지 못했습니다'))}
+                  disabled={!!busy}
+                  className="px-3 py-1 rounded bg-red-600 hover:bg-red-500 text-white disabled:opacity-40">
+                  {t('정지')}
+                </button>
+              )}
               <span className="text-[10px] text-neutral-500">
                 {t('손잡이를 두 번 쥐어도 정합·해제됩니다')}
                 {s.feedback ? ` · ${t('막히면 손잡이가 떨립니다')}` : ''}
+                {s.recording ? ` · ${t('녹화를 멈추면 자세 조종도 같이 끝납니다')}` : ''}
               </span>
             </div>
           </div>
@@ -216,7 +231,8 @@ export default function PoseTeleopPanel({ followers, onClose }: {
       ))}
 
       {params && st && (
-        <div className="grid grid-cols-1 gap-1 pt-1 sm:grid-cols-3 sm:gap-3">
+        <fieldset disabled={recordingAny} title={recordingAny ? t('녹화 중에는 바꾸지 않습니다 — 한 데이터셋 안에서 움직임의 성질이 달라집니다') : undefined}
+          className="grid grid-cols-1 gap-1 pt-1 disabled:opacity-50 sm:grid-cols-3 sm:gap-3">
           {([['min_cutoff', t('정지 떨림 컷오프 (Hz)'), 0.1], ['beta', t('빠를 때 반응 (beta)'), 0.1],
              ['scale', t('위치 배율'), 0.05]] as const).map(([k, label, step]) => (
             <label key={k} className="block text-[11px] text-neutral-400">
@@ -225,10 +241,11 @@ export default function PoseTeleopPanel({ followers, onClose }: {
                 onChange={(e) => changeParam(k, Number(e.target.value))} className="w-full" />
             </label>
           ))}
-        </div>
+        </fieldset>
       )}
       <p className="text-[10px] leading-relaxed text-neutral-500">
-        {t('시작하면 팔은 그 자리에 서 있습니다. 손잡이를 팔 끝과 같은 방향으로 쥐고 정합하면 그때부터 손의 움직임이 팔 끝으로 갑니다. 해제하고 손을 옮겨 다시 정합하면 작업 공간을 이어 씁니다. 추적을 잃으면 팔은 마지막 자리에 서고, 자세가 크게 튀면 해제됩니다. 필터를 낮추면(컷오프↓) 정지 떨림이 줄고 반응이 느려집니다. 도는 동안 녹화·추론은 막히고, 닫거나 페이지를 떠나면 멈춥니다.')}
+        {t('시작하면 팔은 그 자리에 서 있습니다. 손잡이를 팔 끝과 같은 방향으로 쥐고 정합하면 그때부터 손의 움직임이 팔 끝으로 갑니다. 해제하고 손을 옮겨 다시 정합하면 작업 공간을 이어 씁니다. 추적을 잃으면 팔은 마지막 자리에 서고, 자세가 크게 튀면 해제됩니다. 필터를 낮추면(컷오프↓) 정지 떨림이 줄고 반응이 느려집니다. 도는 동안 추론은 막히고, 닫거나 페이지를 떠나면 멈춥니다.')}
+        {' '}{t('녹화 화면에서 리더로 "자세 조종" 을 고르면 녹화가 팔을 넘겨받고, 녹화가 끝나면 자세 조종도 같이 끝납니다.')}
       </p>
     </div>
   )
