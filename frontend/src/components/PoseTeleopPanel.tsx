@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSystemMessage } from './SystemMessages'
 import { api } from '../services/api'
 import { useT } from '../i18n'
+import { usePedalKey } from '../hooks/usePedalKey'
 
 /**
  * 자세 조종 — 손에 든 6자유도 자세 소스(PIKA Sense 등)로 팔로워를 끈다 (feature/pika.md §5).
@@ -87,6 +88,11 @@ export default function PoseTeleopPanel({ followers, onClose }: {
     try { await api.post(path, body, { timeoutMs: 30000 }); read(); readSources() } catch (e) { fail(e, fallback) }
     finally { setBusy('') }
   }
+
+  // 발판 한 번 = 이 화면의 팔 전부를 정합↔해제. 무엇을 할지는 게이트웨이가 정한다(화면의 상태는 0.5초 낡았다)
+  const pedal = usePedalKey(mine.length > 0, () => {
+    api.post('/leader/pose/toggle', { followers: mineRef.current }).then(read, (e) => fail(e, t('정합을 바꾸지 못했습니다')))
+  })
 
   // 파라미터 — 끌 때마다 보내지 않고 손을 뗀 뒤 한 번 (도는 세션에 바로 들어간다)
   const pushTimer = useRef<number | null>(null)
@@ -229,6 +235,28 @@ export default function PoseTeleopPanel({ followers, onClose }: {
       {ended.map((e) => (
         <p key={e.follower} className="text-xs text-amber-300">{t('{f}: 자세 조종이 끝났습니다 — {why}', { f: e.follower, why: e.ended })}</p>
       ))}
+
+      {sources.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-neutral-400">
+          <span>{t('발판 (정합·해제)')}</span>
+          {pedal.learning ? (
+            <span className="text-amber-300">
+              {pedal.refused ? t('{key} 는 다른 데 쓰는 키입니다 — 발판을 다른 키로 설정하세요', { key: pedal.refused })
+                : t('발판을 밟으세요…')}
+            </span>
+          ) : (
+            <span className="font-mono text-neutral-200">{pedal.pedal ? pedal.pedal.label : t('없음')}</span>
+          )}
+          <button onClick={(e) => { e.currentTarget.blur(); pedal.learn() }}
+            className="rounded bg-neutral-700 px-2 py-0.5 hover:bg-neutral-600">
+            {pedal.learning ? t('그만') : pedal.pedal ? t('바꾸기') : t('정하기')}
+          </button>
+          {pedal.pedal && !pedal.learning && (
+            <button onClick={pedal.clear} className="rounded bg-neutral-700 px-2 py-0.5 hover:bg-neutral-600">{t('지우기')}</button>
+          )}
+          {pedal.pedal && <span className="text-neutral-500">{t('이 창이 앞에 있을 때만 · 양팔은 같이')}</span>}
+        </div>
+      )}
 
       {params && st && (
         <fieldset disabled={recordingAny} title={recordingAny ? t('녹화 중에는 바꾸지 않습니다 — 한 데이터셋 안에서 움직임의 성질이 달라집니다') : undefined}

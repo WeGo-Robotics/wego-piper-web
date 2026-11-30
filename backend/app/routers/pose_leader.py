@@ -6,6 +6,7 @@
 | `GET /api/leader/pose/status` | 도는 세션(팔로워마다) + 필터 파라미터 |
 | `POST /api/leader/pose/start` | `{source, follower}` — 가상 리더 + 릴레이. **해제 상태로** 시작한다(팔은 그 자리) |
 | `POST /api/leader/pose/engage` · `/disengage` | 정합(클러치) — 손잡이 두 번 쥐기와 같다 |
+| `POST /api/leader/pose/toggle` | `{followers}` — 발판 한 번. 하나라도 정합이면 전부 해제, 아니면 전부 정합 |
 | `POST /api/leader/pose/stop` | 그 팔로워의 세션. 팔로워를 안 주면 전부. **녹화에 넘겨준 세션은 안 닫는다**(409) |
 | `POST /api/leader/pose/params` | OneEuro `min_cutoff`·`beta`, 위치 배율 `scale` — 도는 세션에도 바로. 녹화 중엔 409 |
 
@@ -34,6 +35,12 @@ class Target(BaseModel):
     model_config = {"extra": "forbid"}
 
     follower: str | None = None
+
+
+class Toggle(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    followers: list[str]
 
 
 class ParamsRequest(BaseModel):
@@ -96,6 +103,14 @@ async def disengage(body: Target | None = None):
     except RuntimeError as exc:
         raise HTTPException(409, str(exc))
     return s.status()
+
+
+@router.post("/toggle")
+async def toggle(body: Toggle):
+    try:
+        return {"engaged": await asyncio.to_thread(pose_leaders.toggle, body.followers)}
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
 
 
 @router.post("/stop")

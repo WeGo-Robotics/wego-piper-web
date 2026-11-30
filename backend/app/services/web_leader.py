@@ -292,12 +292,11 @@ class Integrator:
         if step_deg > MAX_JOINT_STEP_DEG:
             self.blocked = f"관절이 {step_deg:.0f}° — 막혀 있거나 특이점 근처, 목표를 실제에 붙잡음"
             return
-        if self.floor_cm is not None:
-            low_cm = float(self.model.lowest_z(sol.q)) * 100.0
-            if low_cm < self.floor_cm:
-                self.blocked = f"바닥 한계 아래 ({low_cm:.1f}cm < {self.floor_cm:.0f}cm)"
-                return
-        from app.services.relay import _norm_from_rad
+        from app.services.relay import _norm_from_rad, below_floor
+        low_cm = below_floor(self.model, sol.q, self.q_rad, self.floor_cm)
+        if low_cm is not None:
+            self.blocked = f"바닥 한계 아래 ({low_cm:.1f}cm < {self.floor_cm:.0f}cm)"
+            return
         self.T, self.q_rad = T, sol.q
         self.pose.update(_norm_from_rad(sol.q))
         self.blocked = ""

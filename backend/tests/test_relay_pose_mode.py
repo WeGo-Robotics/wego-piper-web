@@ -84,7 +84,7 @@ def test_every_guard_is_present():
     body = RELAY.read_text().split("def _send_pose", 1)[1].split("\n    def ", 1)[0]
     for guard, why in (
         ("near_gimbal_lock", "짐벌락"),
-        ("lowest_z", "바닥"),
+        ("below_floor", "바닥"),
         ("POSE_MAX_STEP_MM", "한 걸음 상한"),
         ("sol.ok", "IK 해 없음"),
     ):
@@ -99,6 +99,79 @@ def test_a_blocked_frame_sends_nothing():
     for chunk in body.split("self._block(")[1:]:
         head = chunk.split("\n\n", 1)[0]
         assert "return" in head, f"막고 나서 계속 보낸다: {head[:80]}"
+
+
+# ── 바닥: 한계 아래에서 시작해도 올라올 수 있다 ────────────────────────────────
+
+class _Height:
+    """자세 = 최저점(m) 하나인 모델."""
+    @staticmethod
+    def lowest_z(q):
+        return q
+
+
+@pytest.mark.parametrize("goal, now, stops", [
+    (0.00, 0.05, False),       # 한계 위
+    (-0.05, 0.00, True),       # 위에서 아래로
+    (-0.05, -0.06, False),     # 이미 아래 — 올라온다
+    (-0.05, -0.05, False),     # 이미 아래 — 그대로
+    (-0.0501, -0.05, True),    # 이미 아래 — 0.1mm 라도 더 내려간다 (여유를 두면 틱마다 쌓인다)
+    (-0.05, None, True),       # 지금을 모르면 한계만 본다
+])
+def test_only_going_deeper_below_the_floor_is_refused(goal, now, stops):
+    from app.services.relay import below_floor
+
+    got = below_floor(_Height, goal, now, -4.0)
+    assert (got is not None) is stops
+    if stops:
+        assert got == pytest.approx(goal * 100)
+    assert below_floor(_Height, goal, now, None) is None, "바닥 설정이 꺼져 있으면 안 막는다"
+
+
+def _pose_relay(monkeypatch, start_norm, min_z_cm):
+    from app.services import relay as R
+    from app.services import robot_manager
+
+    class Writer:
+        def __init__(self):
+            self.goals = []
+
+        def publish(self, goal):
+            self.goals.append(dict(goal))
+
+    model = ArmModel.load("piper")
+    s = R.RelaySession()
+    s._leader_model = s._follower_model = model
+    s._leader_arm, s._follower, s._cross, s._writer = "piper", "can_t", False, Writer()
+    q0 = K.norm_to_rad(np.array([[start_norm[j] for j in K.ARM_JOINTS]], float))[0]
+    monkeypatch.setattr(s, "_follower_seed", lambda: q0)
+    monkeypatch.setattr(robot_manager, "_call", lambda m, *a: {"enabled": True, "min_z_cm": min_z_cm})
+    return s, model
+
+
+# 그리퍼가 가장 낮은 점인 자세(최저점 -1.9cm) — joint2 를 앞으로 숙이면 더 내려간다
+REACH = {"joint1": 0.0, "joint2": 0.0, "joint3": 64.0, "joint4": 0.0, "joint5": 30.0, "joint6": 0.0}
+
+
+def _low_cm(model, v):
+    return float(model.lowest_z(K.norm_to_rad(np.array([[v[j] for j in K.ARM_JOINTS]], float))[0])) * 100
+
+
+def test_a_follower_already_below_the_floor_can_be_led_back_up(monkeypatch):
+    """실제 모델로. 예전에는 올라오는 첫걸음도 아직 한계 아래라 막혀, 릴레이로는 빠져나올 수 없었다."""
+    start = REACH
+    limit = _low_cm(ArmModel.load("piper"), start) + 2.0            # 지금 자세가 2cm 아래다
+    s, model = _pose_relay(monkeypatch, start, limit)
+
+    s._send_pose({**start, "joint2": start["joint2"] + 1.0})        # 더 숙인다
+    assert s._writer.goals == [] and "바닥" in s._blocked
+
+    lows = []
+    for i in range(1, 31):                                          # 천천히 든다
+        s._send_pose({**start, "joint2": start["joint2"] - 0.5 * i})
+        assert s._blocked == "", s._blocked
+        lows.append(_low_cm(model, s._writer.goals[-1]))
+    assert len(lows) == 30 and lows[0] < limit and lows == sorted(lows) and lows[-1] > lows[0] + 1.0
 
 
 def test_pose_mode_goes_through_the_safety_filter():

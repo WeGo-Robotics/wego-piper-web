@@ -56,7 +56,7 @@ def test_gripper_buttons_wheel_and_snap_clicks():
 class _FakeModel:
     """IK 를 흉내 낸다 — 목표 x 를 joint2 로 바꾼 것처럼. 실패 조건은 테스트가 정한다."""
     def __init__(self):
-        self.fail = False; self.jump = False; self.low = 1.0
+        self.fail = False; self.jump = False; self.low = 1.0; self.slope = 0.0
     def fk(self, q):
         T = np.eye(4); T[:3, 3] = [0.3 + q[1], q[0], 0.2]; return T        # 1 m / rad — 작은 걸음이 작은 각
     def ik(self, T, seed):
@@ -66,7 +66,7 @@ class _FakeModel:
         class S: ok = not self.fail; iters = 3; pos_mm = 40.0 if self.fail else 0.1; rot_deg = 0.1
         S.q = q; return S
     def lowest_z(self, q):
-        return self.low
+        return self.low + self.slope * q[1]          # slope≠0 이면 앞뒤 이동이 높이를 바꾼다
 
 
 def test_ee_mode_integrates_mouse_into_the_target_and_reverts_when_ik_refuses(monkeypatch):
@@ -89,9 +89,14 @@ def test_ee_mode_integrates_mouse_into_the_target_and_reverts_when_ik_refuses(mo
     fake.fail = False; fake.jump = True
     integ.feed(300.4, keys=["w"]); integ.step(300.4, 1 / 30)
     assert np.allclose(integ.T, T_before) and "막혀" in integ.blocked
-    fake.jump = False; fake.low = -0.05; integ.floor_cm = -4.0
+    fake.jump = False; fake.low = -0.05; fake.slope = -1.0; integ.floor_cm = -4.0
     integ.feed(300.5, keys=[], mouse={"dy": -30}); integ.step(300.5, 1 / 30)   # 이동으로 바닥 아래
     assert np.allclose(integ.T, T_before) and "바닥" in integ.blocked
+    # 이미 한계 아래여도 올라오는 쪽은 열려 있다 — 다 막으면 EE 모드로 빠져나올 길이 없다
+    integ.feed(300.55, keys=[], mouse={"dy": 30}); integ.step(300.55, 1 / 30)
+    assert integ.blocked == "" and fake.lowest_z(integ.q_rad) * 100 < -4.0
+    assert integ.T[0, 3] < T_before[0, 3]
+    T_before = integ.T.copy()
     integ.pose_lock = True; fake.low = 1.0
     integ.feed(300.6, keys=["e"]); integ.step(300.6, 1 / 30)                          # 자세 고정: 회전키 무시
     assert np.allclose(integ.T, T_before)

@@ -395,6 +395,16 @@ def test_when_the_relay_ends_the_session_ends_and_removes_its_leader(rig):
     assert "릴레이" in rig.pool.status()["ended"][0]["ended"]
 
 
+def test_a_session_looks_ended_only_after_its_leader_segment_is_gone(rig, monkeypatch):
+    """먼저 끝난 것으로 보이면 그 틈에 다시 시작한 세션의 새 세그먼트(같은 이름)를 옛 close 가 지운다."""
+    rig.pool.start(rig.src, rig.follower)
+    s = rig.pool.get(rig.follower)
+    close, seen = s._writer.close, []
+    monkeypatch.setattr(s._writer, "close", lambda: (seen.append(s.running), close()))
+    s.stop()
+    assert seen == [True] and not s.running
+
+
 def test_params_are_range_checked_and_reach_running_sessions(rig):
     rig.pool.start(rig.src, rig.follower)
     with pytest.raises(ValueError):
@@ -510,6 +520,82 @@ def test_the_stop_route_refuses_a_recording_session(rig, recording, monkeypatch)
     r = TestClient(app).post("/api/leader/pose/stop", json={"follower": rig.follower})
     assert r.status_code == 409 and "녹화" in r.json()["detail"]
     assert rig.pool.sessions()
+
+
+# ── 발판 (정합 뒤집기) ──
+
+class _Arm:
+    """세션 흉내 — 정합 상태와 '손이 보이나' 뿐."""
+    running = True
+
+    def __init__(self, follower, engaged=False, lost=False):
+        from types import SimpleNamespace
+        self.follower, self.lost = follower, lost
+        self.mapper = SimpleNamespace(engaged=engaged)
+
+    def engage(self):
+        if self.lost:
+            raise RuntimeError("추적이 안 되는 중엔 정합할 수 없습니다")
+        self.mapper.engaged = True
+
+    def disengage(self):
+        self.mapper.engaged = False
+
+
+def _pool_of(*arms):
+    pool = P.PoseLeaderPool()
+    pool._sessions = {a.follower: a for a in arms}
+    return pool
+
+
+def test_the_pedal_flips_both_arms_together():
+    left, right = _Arm("l"), _Arm("r")
+    pool = _pool_of(left, right)
+    assert pool.toggle(["l", "r"]) is True and left.mapper.engaged and right.mapper.engaged
+    assert pool.toggle(["l", "r"]) is False and not left.mapper.engaged and not right.mapper.engaged
+
+
+def test_the_pedal_lets_go_when_any_arm_is_engaged():
+    """놓으려고 밟은 것일 수 있다 — 하나라도 잡고 있으면 나머지를 마저 잡는 게 아니라 전부 놓는다."""
+    left, right = _Arm("l", engaged=True), _Arm("r")
+    assert _pool_of(left, right).toggle(["l", "r"]) is False
+    assert not left.mapper.engaged and not right.mapper.engaged
+
+
+def test_the_pedal_engages_all_arms_or_none():
+    left, right = _Arm("l"), _Arm("r", lost=True)
+    with pytest.raises(RuntimeError, match="추적"):
+        _pool_of(left, right).toggle(["l", "r"])
+    assert not left.mapper.engaged, "한 손만 안 보이는데 한 팔만 따라가기 시작하면 안 된다"
+
+
+def test_the_pedal_touches_only_the_arms_on_this_screen():
+    mine, other = _Arm("m"), _Arm("o", engaged=True)
+    pool = _pool_of(mine, other)
+    assert pool.toggle(["m"]) is True and other.mapper.engaged
+    with pytest.raises(RuntimeError, match="조종 중인 팔이 없습니다"):
+        pool.toggle(["x"])
+
+
+def test_the_pedal_route_flips_a_session_even_while_recording(rig, recording, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.routers import pose_leader as R
+
+    monkeypatch.setattr(R, "pose_leaders", rig.pool)
+    rig.pool.start(rig.src, rig.follower)
+    s = rig.pool.get(rig.follower)
+    assert _wait(lambda: s.mapper.last_src is not None)
+    s.hand_over()
+    recording["on"] = True
+    c = TestClient(app)
+    for want in (True, False):
+        rig.pw.publish(SRC, (0, 0, 0, 1), opening_mm=30.0, encoder_ok=True, trigger_seq=5)
+        r = c.post("/api/leader/pose/toggle", json={"followers": [rig.follower]})
+        assert r.status_code == 200 and r.json() == {"engaged": want} and s.mapper.engaged is want
+    r = c.post("/api/leader/pose/toggle", json={"followers": ["nobody"]})
+    assert r.status_code == 409
 
 
 def test_recording_hands_over_only_the_arms_that_picked_their_own_pose_leader(rig, recording, monkeypatch):

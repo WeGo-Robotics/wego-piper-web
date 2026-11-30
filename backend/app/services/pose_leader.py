@@ -284,12 +284,12 @@ class PoseMapper:
         if jump > MAX_JOINT_STEP_DEG:
             self.blocked = f"관절이 한 번에 {jump:.0f}° 튄다 — 특이점 근처, 손을 조금 물리세요"
             return
-        if self.floor_cm is not None:
-            low = self.model.lowest_z(sol.q) * 100.0
-            # 더 내려가는 것만 막는다 — 이미 한계 아래에서 시작했으면(바닥 설정을 나중에 켰다) 올라오는 길은 연다
-            if low < self.floor_cm and low < self.model.lowest_z(self.q) * 100.0 - 0.01:
-                self.blocked = f"바닥 한계 아래 ({low:.1f}cm < {self.floor_cm:.0f}cm)"
-                return
+        from app.services.relay import below_floor
+
+        low = below_floor(self.model, sol.q, self.q, self.floor_cm)
+        if low is not None:
+            self.blocked = f"바닥 한계 아래 ({low:.1f}cm < {self.floor_cm:.0f}cm)"
+            return
         self.q, self.T = sol.q, cmd
         self.blocked = ""
 
@@ -536,14 +536,16 @@ class PoseLeaderSession:
         logger.info("PoseLeader 끝: %s → %s%s", self.source, self.follower, f" ({why})" if why else "")
 
     def _close_io(self) -> None:
-        writer, self._writer = self._writer, None
-        reader, self._reader = self._reader, None
-        for obj in (reader, writer):     # 라이터 close 가 세그먼트를 지운다 — 남기면 낡은 리더가 된다
-            if obj is not None:
-                try:
-                    obj.close()
-                except Exception:
-                    pass
+        # ⚠ 세그먼트를 **지운 뒤에** running 이 꺼진다 — 먼저 끄면 그 틈에 다시 시작한 세션의 새 세그먼트
+        # (이름이 같다)를 이 close 가 지운다. 락은 발행 중인 루프가 닫힌 메모리에 쓰지 않게.
+        with self._lock:
+            for obj in (self._reader, self._writer):     # 남기면 낡은 리더가 된다
+                if obj is not None:
+                    try:
+                        obj.close()
+                    except Exception:
+                        pass
+            self._reader = self._writer = None
 
     def _read_source(self):
         """최신 자세와 나이. 소스가 다시 떠 세그먼트가 바뀌었으면 다시 연다."""
@@ -700,6 +702,30 @@ class PoseLeaderPool:
             s.start()
             self._sessions[follower] = s
         return s.status()
+
+    def toggle(self, followers: list[str]) -> bool:
+        """발판 한 번 = 그 팔들의 정합을 뒤집는다. 돌려주는 값은 "이제 정합인가".
+
+        하나라도 정합이면 **전부 해제**다 — 밟는 사람이 놓으려는 것일 수 있을 때 잡는 쪽으로 가지 않는다.
+        정합은 전부 아니면 아무것도: 양팔인데 한 손만 안 보이면 한 팔만 따라가기 시작하고, 사람은 둘 다인 줄 안다.
+        판단을 화면이 하지 않는 이유 — 화면의 상태는 0.5초 낡았다(그 사이 두 번 쥐기가 뒤집었을 수 있다)."""
+        mine = [s for s in self.sessions() if s.follower in followers]
+        if not mine:
+            raise RuntimeError("자세로 조종 중인 팔이 없습니다")
+        if any(s.mapper is not None and s.mapper.engaged for s in mine):
+            for s in mine:
+                s.disengage()
+            return False
+        done: list[PoseLeaderSession] = []
+        try:
+            for s in mine:
+                s.engage()
+                done.append(s)
+        except RuntimeError:
+            for s in done:
+                s.disengage()
+            raise
+        return True
 
     def stop(self, follower: str | None = None, *, keep_recording: bool = False, why: str = "") -> list[str]:
         """팔로워를 안 주면 전부 — E-stop 경로.
