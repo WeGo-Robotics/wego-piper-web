@@ -3262,6 +3262,7 @@
   "첫 에피소드 전에 준비 대기": "Wait for ready before the first episode",
   "첫 정책({type})과 종류가 다릅니다": "Different type from the first policy ({type})",
   "첫 정책에 없는 카메라를 씁니다: {cams}": "Uses cameras the first policy does not: {cams}",
+  "첫 프레임이 오지 않았습니다": "The first frame did not arrive",
   "청크 경계 크로스페이드 (스텝, 0=OFF)": "Chunk boundary crossfade (steps, 0=OFF)",
   "청크 스무딩 창 (스텝, 0=OFF)": "Chunk smoothing window (steps, 0=OFF)",
   "청크 안에서 팔 끝이 한 스텝에 너무 멀리 가는 곳(15Hz 에서 35mm 초과)을 매끈하게 이어 원래 계획에 합류시킨다. PIPER 만": "Where the arm tip moves too far in one step inside a chunk (over 35 mm at 15 Hz), smoothly bridge it and rejoin the original plan. PIPER only",

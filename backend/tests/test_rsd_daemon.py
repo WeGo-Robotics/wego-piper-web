@@ -297,6 +297,8 @@ def fake_rs(monkeypatch):
         context=context, pipeline=lambda ctx=None: SimpleNamespace(ctx=ctx)), raising=False)
     monkeypatch.setattr(hub, "_RS_AVAILABLE", True)
     monkeypatch.setattr(hub, "_CTX", None)
+    state.held = []                  # libusb 를 쥔 때의 context 수 — context 보다 먼저여야 한다
+    monkeypatch.setattr(hub, "_hold_libusb", lambda: state.held.append(state.contexts))
     return state
 
 
@@ -381,9 +383,9 @@ def test_macos_never_opens_a_streaming_device_from_another_context(fake_rs, monk
 
 
 def test_macos_scan_does_not_touch_devices_while_one_streams(fake_rs, monkeypatch):
-    """**회귀 (실측 2026-11-13, root, D435)** — 스트리밍 중 재스캔이 열거한 장치에 `get_info` 를 부르자 호출은
-    성공하고 컬러·깊이가 그 순간부터 0fps 가 됐다. 카메라는 굳어 다른 프로세스도 깊이 센서를 못 열었다(다시 꽂아야
-    풀림). macOS 에서 도는 장치가 있으면 열거도, 장치 정보 읽기도 하지 않고 지난 스캔이 본 것을 돌려준다."""
+    """**회귀 (실측 2026-11-13, root, D435)** — 스트리밍 중 재스캔이 열거한 장치를 열어 정보를 읽고 놓자 호출은
+    성공하고 컬러·깊이가 그 순간부터 0fps 가 됐다(놓을 때 장치 전체가 다시 열거된다). macOS 에서 도는 장치가 있으면
+    열거도, 장치 정보 읽기도 하지 않고 지난 스캔이 본 것을 돌려준다."""
     from types import SimpleNamespace
 
     from piper_rs import hub
@@ -535,4 +537,117 @@ def test_dropping_one_of_two_streams_removes_only_its_segment(fake_rs, monkeypat
     dev._active = {"color"}
     assert dev._ensure_streams({"color", "depth"})
     assert calls == [("rs:S:color", False)], "스트림을 더하는 재구성이 쓰던 세그먼트를 지웠다"
+
+
+@pytest.fixture
+def mac_device(fake_rs, monkeypatch):
+    """macOS 의 장치 하나 — 파이프라인을 여닫은 횟수와 발행을 닫은 것을 센다. 기다림은 없앤다."""
+    from types import SimpleNamespace
+
+    from piper_rs import hub, publish
+
+    log = SimpleNamespace(started=[], stopped=0, closed=[], script=[], sleeps=[])
+
+    class _Pipe:
+        def start(self, cfg):
+            log.started.append(cfg)
+            what = log.script.pop(0) if log.script else "frames"
+            self.frames = what == "frames"
+            if what == "power":
+                raise RuntimeError("failed to set power state")
+            if what == "gone":
+                raise RuntimeError("No device connected")
+
+        def try_wait_for_frames(self, ms):
+            return self.frames, None
+
+        def stop(self):
+            log.stopped += 1
+
+    monkeypatch.setattr(hub.sys, "platform", "darwin")
+    monkeypatch.setattr(hub, "_new_pipeline", _Pipe)
+    monkeypatch.setattr(publish, "stop", lambda cam_id, unlink_segment=True: log.closed.append((cam_id, unlink_segment)))
+    monkeypatch.setattr(hub.time, "sleep", lambda s: log.sleeps.append(s))
+    dev = hub._RSDevice("S", "D435", "", {"color", "depth", "infrared"}, "3.2")
+    for name, fn in (("usb_speed_mbps", lambda: 5000), ("_build_config", lambda st: frozenset(st)),
+                     ("resolve", lambda s, want: want), ("_read_depth_units", lambda p: 0.001),
+                     ("_read_active_profiles", lambda p, st: {"color": (640, 480, 30), "depth": (848, 480, 30)}),
+                     ("_start_thread", lambda: None)):
+        monkeypatch.setattr(dev, name, fn)
+    log.dev = dev
+    return log
+
+
+def test_macos_opens_every_stream_once_and_only_switches_publishing(mac_device):
+    """**회귀 (실측 2026-11-30, Mac D435)** — 화면이 스트림을 하나씩 더하고 빼고 컨트롤을 묻는 동안 rsd 가 2분에 네 번
+    죽었다. macOS 는 인터페이스를 놓을 때마다 USB 장치 전체를 다시 열거해, 안 열린 센서의 전원이 켜졌다 꺼지면 도는
+    스트림이 끊긴다. 전 스트림을 한 번 열고(센서가 다 열려 있다) 더하고 빼는 것은 발행만 바꾼다."""
+    dev = mac_device.dev
+    assert dev._ensure_streams({"color"})
+    assert mac_device.started == [frozenset({"color", "depth", "infrared"})], "안 열린 센서가 남는다"
+    assert dev._active == {"color"}, "요청하지 않은 스트림까지 발행한다"
+    assert dev._ensure_streams({"color", "depth"}) and dev._ensure_streams({"color", "depth", "infrared"})
+    assert len(mac_device.started) == 1 and mac_device.stopped == 0, "스트림을 더하느라 파이프라인을 접었다 폈다"
+
+    assert dev._ensure_streams({"depth"})
+    assert len(mac_device.started) == 1 and mac_device.stopped == 0
+    assert sorted(mac_device.closed) == [("rs:S:color", True), ("rs:S:infrared", True)], "빠진 것만 닫고 지운다"
+    assert dev._active == {"depth"}
+
+
+def test_macos_ignores_a_depth_size_it_never_applies(mac_device):
+    """깊이·IR 은 요청 크기를 안 걸고 연다(`_build_config`) — 비교하면 늘 "다르다" 라 연결할 때마다 접었다 편다."""
+    dev = mac_device.dev
+    dev._want["depth"] = (640, 480, 30)
+    dev._want["color"] = (640, 480, 30)
+    assert dev._ensure_streams({"color", "depth"}) and dev._ensure_streams({"color", "depth"})
+    assert len(mac_device.started) == 1
+    dev._want["color"] = (1280, 720, 30)
+    assert dev._ensure_streams({"color", "depth"})
+    assert len(mac_device.started) == 2, "컬러 크기가 바뀌면 다시 열어야 한다"
+
+
+@pytest.mark.parametrize("first", ["power", "nothing"])
+def test_macos_retries_a_start_that_fails_or_gives_no_frame(mac_device, first):
+    """다시 열거되는 중의 시작은 `failed to set power state` 이거나, 되는데 프레임이 0 이다 — 다음 시작은 됐다."""
+    mac_device.script = [first]
+    assert mac_device.dev._ensure_streams({"color"})
+    assert len(mac_device.started) == 2
+    assert any(s > 1 for s in mac_device.sleeps), "자리 잡기를 안 기다리고 다시 열었다"
+
+
+def test_macos_gives_up_after_a_few_tries(mac_device):
+    from piper_rs import hub
+
+    mac_device.script = ["power"] * 10
+    assert not mac_device.dev._ensure_streams({"color"})
+    assert len(mac_device.started) == hub._RSDevice._MAC_START_TRIES
+    assert mac_device.dev._pipeline is None
+
+
+def test_macos_keeps_the_scan_thumbnail_when_narrowing(mac_device):
+    dev = mac_device.dev
+    dev._ensure_streams({"color", "depth"})
+    dev._ensure_streams({"color"}, keep_segments=True)
+    assert mac_device.closed == [("rs:S:depth", False)], "스캔 썸네일을 지웠다"
+
+
+def test_macos_holds_libusb_before_the_first_context(fake_rs, monkeypatch):
+    """마지막 libusb 가 놓이면 다음 초기화가 거절되고 librealsense 가 빈 핸들로 죽는다(크래시 넷 중 셋)."""
+    from piper_rs import hub
+
+    hub._context()
+    assert fake_rs.held == [], "Linux 의 동작을 바꿨다"
+    before = fake_rs.contexts
+    monkeypatch.setattr(hub.sys, "platform", "darwin")
+    hub._context()
+    hub._context()
+    assert fake_rs.held == [before], "context 를 만들기 전에 한 번만 쥐어야 한다"
+
+
+def test_macos_does_not_retry_after_librealsense_already_waited(mac_device):
+    """"No device connected" 는 librealsense 가 15초를 기다린 답이다 — 세 번이면 rsd 의 RPC 가 1분 가까이 막힌다(실측)."""
+    mac_device.script = ["gone"] * 5
+    assert not mac_device.dev._ensure_streams({"color"})
+    assert len(mac_device.started) == 1
 

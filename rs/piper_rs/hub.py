@@ -70,8 +70,51 @@ def _context():
         return rs.context()
     with _CTX_LOCK:
         if _CTX is None:
+            try:
+                _hold_libusb()
+            except Exception as exc:
+                logger.warning("libusb 를 쥐지 못했습니다: %s", exc)
             _CTX = rs.context()
         return _CTX
+
+
+_LIBUSB = None
+
+
+def _hold_libusb() -> None:
+    """macOS — librealsense 가 쓰는 libusb 의 context 를 하나 열어 **프로세스 끝까지 쥔다.**
+
+    librealsense 는 열거할 때마다 libusb 를 초기화하고 놓는다. macOS 의 libusb(1.0.29)는 마지막 하나가 놓일 때 장치
+    참조가 남아 있으면 **다음 초기화를 거절하고**("libusb_device reference not released on last exit. will not
+    continue"), librealsense 2.56.5 는 그 실패를 무시한 채 빈 핸들로 `libusb_get_device_list` 를 불러 segfault 한다.
+    하나를 쥐고 있으면 "마지막" 이 오지 않는다. 실측 2026-11-30: rsd 크래시 넷 중 셋이 이 자리(주소 0x28)다.
+    """
+    global _LIBUSB
+    if _LIBUSB is not None:
+        return
+    import ctypes
+    from pathlib import Path
+
+    found = sorted((Path(rs.__file__).parent / ".dylibs").glob("libusb-1.0*.dylib"))
+    if not found:
+        logger.warning("pyrealsense2 의 libusb 를 못 찾았습니다 — 스트림을 되풀이해 여닫으면 죽을 수 있습니다")
+        return
+    lib = ctypes.CDLL(str(found[0]))          # 같은 파일이면 librealsense 가 이미 올린 그 이미지다
+    ctx = ctypes.c_void_p()
+    rc = lib.libusb_init(ctypes.byref(ctx))
+    if rc != 0:
+        logger.warning("libusb 를 쥐지 못했습니다 (rc=%s)", rc)
+        return
+    lib.libusb_handle_events_completed.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    _LIBUSB = (lib, ctx)
+
+    def drain() -> None:
+        # 장치가 다시 열거될 때마다 이 context 에도 알림이 쌓인다 — 안 비우면 그만큼 장치 참조가 남는다
+        while True:
+            if lib.libusb_handle_events_completed(ctx, None) != 0:
+                time.sleep(1.0)
+
+    threading.Thread(target=drain, daemon=True, name="libusb-hold").start()
 
 
 def _new_pipeline():
@@ -207,6 +250,11 @@ class _RSDevice:
         self.available = available  # 이 디바이스가 제공 가능한 스트림 종류
         self._pipeline = None
         self._active: set[str] = set()  # 현재 파이프라인이 스트리밍 중인 스트림
+        # macOS 전용 — 파이프라인이 **연** 스트림 전부(`_active` 는 그중 발행하는 것), 읽기 루프가 돈 횟수, 마지막으로
+        # 장치 전원을 놓은 시각 (`_ensure_streams_mac`)
+        self._opened: set[str] = set()
+        self._loop_seq = 0
+        self._released_at = 0.0
         self._refcount: dict[str, int] = {s: 0 for s in STREAM_TYPES}
         self._latest: dict[str, object] = {}  # stream -> numpy frame (BGR/grey)
         self._logged_color_fmt = None  # 열린 색 포맷을 한 번만 로그로
@@ -415,11 +463,15 @@ class _RSDevice:
                 logger.warning("enable_stream(%s) failed for %s: %s", s, self.serial, exc)
         return cfg
 
-    def _ensure_streams(self, streams: set[str]) -> bool:
-        """파이프라인이 주어진 스트림 집합을 스트리밍하도록 보장 (필요시 재시작)."""
+    def _ensure_streams(self, streams: set[str], keep_segments: bool = False) -> bool:
+        """파이프라인이 주어진 스트림 집합을 스트리밍하도록 보장 (필요시 재시작).
+
+        `keep_segments` 는 macOS 에서 빠지는 스트림의 세그먼트를 남긴다 — 스캔 썸네일(`probe_stream`)이다."""
         streams = {s for s in streams if s in self.available}
         if not streams:
             return False
+        if sys.platform == "darwin":
+            return self._ensure_streams_mac(streams, keep_segments)
         # 스트림 집합만이 아니라 **프로파일이 바뀌어도** 재시작해야 한다.
         # 안 그러면 UI 에서 해상도를 바꿔도 예전 파이프라인이 그대로 돈다.
         # ⚠ 요청이 없는(None) 스트림은 비교 대상이 아니다 — 장치 기본값과 비교하면
@@ -458,6 +510,77 @@ class _RSDevice:
             self.depth_units_m = self._read_depth_units(pipeline)
         self._start_thread()
         return True
+
+    # 전원을 놓은 뒤 장치가 다시 열거되어 자리 잡기까지, 시작 시도 횟수, 시작마다 첫 프레임을 기다리는 시간
+    _MAC_SETTLE_S = 2.0
+    _MAC_START_TRIES = 3
+    _MAC_FIRST_FRAME_MS = 4000
+
+    def _ensure_streams_mac(self, streams: set[str], keep_segments: bool) -> bool:
+        """macOS — 파이프라인을 **전 스트림으로 한 번** 열고, 더하고 빼는 것은 발행만 바꾼다.
+
+        ⚠ macOS 의 libusb 는 인터페이스를 놓는 순간 **USB 장치 전체를 다시 열거한다**(`darwin_reenumerate_device` —
+          커널 드라이버를 돌려주려고). librealsense 는 안 열린 센서에 무엇을 물을 때마다(컨트롤 범위, 100ms 마다의
+          시각 동기, 장치 정보) 그 센서의 전원을 켰다 끄므로, 한쪽 센서의 전원이 내려가면 **도는 다른 스트림이
+          끊기고** 여는 중이던 핸들은 깨져 segfault 한다(실측 2026-11-30: 컬러만 켠 채 컨트롤을 묻자 죽었다).
+          센서를 전부 열어 두면 전원이 0 으로 내려갈 일이 없다. 파이프라인을 접었다 펴는 것도 같은 이유로 피한다.
+        """
+        color = self.resolve("color", self._request("color")) if "color" in streams else None
+        if (self._pipeline is not None and streams <= self._opened
+                and (color is None or self._running_profile.get("color") == color)):
+            self._publish_only(streams, keep_segments)
+            return True
+        self._stop_pipeline(unlink_segments=False, unlink=set() if keep_segments else self._active - streams)
+        # USB 2 면 전 스트림이 대역폭에 안 들어간다 — 요청한 것만 연다(전원 문제는 남는다)
+        opened = set(self.available) if self.usb_speed_mbps() >= 5000 else set(streams)
+        for attempt in range(1, self._MAC_START_TRIES + 1):
+            left = self._MAC_SETTLE_S - (time.monotonic() - self._released_at)
+            if left > 0:
+                time.sleep(left)
+            pipeline, why = None, "첫 프레임이 오지 않았습니다"
+            try:
+                pipeline = _new_pipeline()
+                pipeline.start(self._build_config(opened))
+                if pipeline.try_wait_for_frames(self._MAC_FIRST_FRAME_MS)[0]:
+                    self._pipeline, self._active, self._opened = pipeline, set(streams), opened
+                    self._running_profile = self._read_active_profiles(pipeline, opened)
+                    if "depth" in opened:
+                        self.depth_units_m = self._read_depth_units(pipeline)
+                    self._start_thread()
+                    return True
+            except Exception as exc:
+                why = str(exc)
+            logger.warning("RealSense %s 시작 %d/%d 실패 (%s): %s", self.serial, attempt,
+                           self._MAC_START_TRIES, sorted(opened), why)
+            try:
+                if pipeline is not None:
+                    pipeline.stop()
+            except Exception:
+                pass
+            self._released_at = time.monotonic()
+            # librealsense 가 장치를 이미 15초 기다린 답이다 — 또 시도하면 rsd 의 RPC(한 줄)가 그만큼 더 막힌다
+            if "No device connected" in why:
+                break
+        logger.error("RealSense %s pipeline start failed (%s)", self.serial, sorted(opened))
+        return False
+
+    def _publish_only(self, streams: set[str], keep_segments: bool) -> None:
+        """도는 파이프라인은 그대로 두고 발행할 스트림만 바꾼다."""
+        from piper_rs.publish import stop as stop_publish
+
+        dropped, self._active = self._active - streams, set(streams)
+        if not dropped:
+            return
+        # ⚠ 읽기 루프가 바뀐 `_active` 를 **처음부터** 본 한 바퀴를 마친 뒤에 닫는다 — 먼저 닫으면 돌던 바퀴가 한 장 더
+        #   발행해 세그먼트를 되살린다(`_stop_pipeline` 의 순서 규칙과 같다)
+        seen, deadline = self._loop_seq, time.monotonic() + 1.5
+        while self._running and self._loop_seq < seen + 2 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        for stream in dropped:
+            stop_publish(f"rs:{self.serial}:{stream}", unlink_segment=not keep_segments)
+        with self._lock:
+            for stream in dropped:
+                self._latest.pop(stream, None)
 
     def _read_depth_units(self, pipeline) -> float:
         """raw 한 단위가 몇 미터인가. **장치에 묻는다.**
@@ -576,7 +699,9 @@ class _RSDevice:
                 except Exception:
                     pass
             self._pipeline = None
+            self._released_at = time.monotonic()
         self._active = set()
+        self._opened = set()
         self._running_profile = {}
 
     # ── 프레임 캡처 ──
@@ -660,6 +785,7 @@ class _RSDevice:
         empty = 0
         next_presence = 0.0
         while self._running and self._pipeline is not None:
+            self._loop_seq += 1
             now = time.monotonic()
             if now >= next_presence:
                 next_presence = now + self._PRESENCE_S
@@ -903,8 +1029,10 @@ class _RSDevice:
                     # 그 함수의 조기 반환이 `issubset` 이라 "이미 그 이상을 켜고
                     # 있으면 그대로"가 되기 때문이다. 늘릴 때만 재구성한다.
                     # 그래서 여기서는 명시적으로 접었다 편다 (세그먼트는 유지).
-                    self._stop_pipeline(unlink_segments=False)
-                    self._ensure_streams(held)
+                    # macOS 는 접지 않는다 — 발행만 줄인다(`_ensure_streams_mac`). 썸네일 세그먼트는 남긴다
+                    if sys.platform != "darwin":
+                        self._stop_pipeline(unlink_segments=False)
+                    self._ensure_streams(held, keep_segments=True)
                 else:
                     # 아무도 안 쥐면 통째로 정지.
                     # **세그먼트는 남긴다** — 스캔 썸네일이 그 한 장이다.
@@ -955,11 +1083,11 @@ class RealSenseHub:
         if not _RS_AVAILABLE:
             return []
         entries: list[dict] = []
-        # ⚠ macOS: 스트리밍 중인 장치가 있으면 **열거하지 않는다.** 열거 자체는 되지만, 그 목록의 장치에 `get_info`
-        #   를 부르는 순간 도는 스트림이 끊긴다 — 호출은 성공하고 컬러·깊이 프레임이 그 뒤로 0 이다(실측 2026-11-13,
-        #   root, D435: 30/30fps → 0/0). 카메라는 그대로 굳어 다음 프로세스도 깊이 센서를 못 열었다(하드웨어 리셋은
-        #   "cannot access depth sensor", USB 리셋으로도 안 풀림 — 다시 꽂아야 한다). 도는 장치는 지난 스캔이 본
-        #   그대로 돌려준다. 그동안 둘째 RealSense 는 못 찾는다(feature/mac-host.md §6).
+        # ⚠ macOS: 스트리밍 중인 장치가 있으면 **열거하지 않는다.** 열거한 목록의 장치를 열어 정보를 읽고 놓자 도는
+        #   스트림이 끊겼다 — 호출은 성공하고 컬러·깊이가 그 뒤로 0fps 다(실측 2026-11-13, root, D435). 놓는 순간
+        #   libusb 가 장치 전체를 다시 열거하기 때문으로 본다(`_ensure_streams_mac`). 카메라가 굳어 다시 꽂아야
+        #   풀린 적도 있다. 도는 장치는 지난 스캔이 본 그대로 돌려준다 — 그동안 둘째 RealSense 는 못 찾는다
+        #   (feature/mac-host.md §6).
         if sys.platform == "darwin":
             with self._lock:
                 streaming = [d for d in self._devices.values() if d._pipeline is not None]
@@ -1017,6 +1145,7 @@ class RealSenseHub:
                         logger.info("RealSense %s 가 다시 보입니다 — 잃어버림 해제", serial)
                         dev.lost_at = 0.0
                 dev._profiles.update(profiles)
+            dev._released_at = time.monotonic()      # 방금 열어 읽고 놓았다 — 바로 시작하면 다시 열거되는 중이다(macOS)
             entries += self._entries(dev)
         return entries
 
@@ -1489,6 +1618,8 @@ class RealSenseHub:
             except Exception as exc:
                 logger.warning("RealSense device lookup failed: %s", exc)
                 return None
+        if dev is not None:
+            dev._released_at = time.monotonic() + 1.0     # 부른 쪽이 곧 놓는다 — 그 뒤에 시작하게 여유를 둔다(macOS)
         try:
             for d in _context().query_devices():
                 if d.get_info(rs.camera_info.serial_number) == serial:
