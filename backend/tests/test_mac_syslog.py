@@ -68,3 +68,16 @@ def test_cpu_on_macos_comes_from_psutil(monkeypatch):
     monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(cpu_percent=lambda interval=None: 42.04))
     assert resources.cpu_pct() is None, "첫 호출은 기준점만 — /proc/stat 길과 같은 뜻"
     assert resources.cpu_pct() == 42.0
+
+
+def test_importing_the_log_parser_does_not_take_over_the_gateway_log_format():
+    """게이트웨이가 unitd 의 파서를 import 하자 게이트웨이 로그가 전부 "unitd:" 로 찍혔다(Mac 실측 2026-11-30)."""
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    code = "import logging; from daemons import unitd; print(len(logging.getLogger().handlers))"
+    out = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True,
+                         env={**__import__("os").environ, "PYTHONPATH": f"{root}:{root}/bus:{root}/shm"})
+    assert out.stdout.strip() == "0", out.stdout + out.stderr
+
