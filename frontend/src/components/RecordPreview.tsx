@@ -9,6 +9,16 @@ import { useT } from '../i18n'
 export default function RecordPreview() {
   const t = useT()
   const [cams, setCams] = useState<string[]>([])
+  // 숨긴 화면 — 기억하지 않는다(다음 녹화에서는 전부 다시 보인다). 되살리는 칩이 있어 새로고침이 필요 없다:
+  // 새로고침은 WS 를 끊어 E-stop heartbeat 가 2초를 넘기면 녹화가 중단될 수 있다.
+  const [hidden, setHidden] = useState<Set<string>>(new Set())
+  const setOne = (name: string, hide: boolean) => setHidden(prev => {
+    const next = new Set(prev)
+    if (hide) next.add(name); else next.delete(name)
+    return next
+  })
+  const shown = cams.filter(n => !hidden.has(n))
+  const hiddenNow = cams.filter(n => hidden.has(n))
 
   // 미리보기 가능한 카메라 목록 폴링 (1s)
   useEffect(() => {
@@ -33,18 +43,50 @@ export default function RecordPreview() {
         // ⚠ 2열 격자였다. 카메라가 셋이면 둘째 줄에 하나만 남고, 넷이면 아래 두 장이
         //   접혀 **동시에 볼 수 없었다** — 녹화 중 미리보기의 요점이 그건데.
         //   한 줄로 세우고, 좁아지면 늘어놓은 채로 옆으로 민다.
-        <div className="flex gap-2 overflow-x-auto pb-1">
-          {cams.map(name => (
-            <div key={name} className="space-y-1 flex-1 min-w-[7rem]">
-              <div className="text-[10px] text-neutral-400 font-mono truncate">{name}</div>
-              <img
-                src={`/api/recording/preview-stream/${encodeURIComponent(name)}`}
-                alt={name}
-                className="w-full aspect-[4/3] object-cover bg-neutral-900 rounded"
-              />
+        <>
+          {/* 숨긴 화면은 <img> 를 아예 그리지 않는다 — 영상 연결이 끊겨 서버·네트워크 부담도 준다 */}
+          {shown.length > 0 && (
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {shown.map(name => (
+                <div key={name} className="space-y-1 flex-1 min-w-[7rem]">
+                  <div className="text-[10px] text-neutral-400 font-mono truncate">{name}</div>
+                  <div className="relative">
+                    <img
+                      src={`/api/recording/preview-stream/${encodeURIComponent(name)}`}
+                      alt={name}
+                      className="w-full aspect-[4/3] object-cover bg-neutral-900 rounded"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setOne(name, true)}
+                      title={t('이 화면 숨기기')}
+                      aria-label={t('이 화면 숨기기')}
+                      className="absolute top-1 right-1 h-5 w-5 rounded bg-black/60 text-xs leading-5 text-neutral-200 hover:bg-black/80"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          )}
+          {hiddenNow.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-neutral-500">{t('숨긴 화면')}</span>
+              {hiddenNow.map(name => (
+                <button
+                  key={name}
+                  type="button"
+                  onClick={() => setOne(name, false)}
+                  title={t('다시 보기')}
+                  className="rounded-full border border-neutral-600 px-2 py-0.5 font-mono text-neutral-300 hover:bg-neutral-700"
+                >
+                  {name} +
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       )}
     </div>
   )
