@@ -45,6 +45,83 @@ def test_codes_payload_is_the_detection_contract():
     assert "PIPER-0042" in p["text"]
 
 
+def test_codebook_remembers_codes_and_names_across_restarts(tmp_path):
+    """읽으면 장부에 올라오고, 사람은 이름만 적는다 — 껐다 켜도 남는다."""
+    mod = _load()
+    path = tmp_path / "rt" / "codes.json"
+    book = mod.CodeBook(path)
+    assert book.observe("8809654340232", "EAN-13", now=100.0) is True       # 처음 본 코드
+    assert book.observe("8809654340232", "EAN-13", now=105.0) is False
+    assert book.names() == {} and book.rows()[0]["count"] == 2              # 이름 전에는 label 을 안 바꾼다
+    assert book.rename("8809654340232", "  과자A ") and book.name_of("8809654340232") == "과자A"
+    assert book.rename("없는코드", "x") is False
+    again = mod.CodeBook(path)                                               # 다시 켜기
+    assert again.names() == {"8809654340232": "과자A"}
+    book.observe("2222222222222", "EAN-13", now=200.0)
+    assert [r["code"] for r in book.rows()] == ["2222222222222", "8809654340232"], "최근에 읽은 것이 위"
+    assert book.delete("2222222222222") and not book.delete("2222222222222")
+
+
+def test_codebook_prunes_unnamed_junk_first_and_survives_a_broken_file(tmp_path):
+    mod = _load()
+    book = mod.CodeBook(tmp_path / "c.json")
+    book.observe("keep", "EAN-13", now=1.0)
+    book.rename("keep", "이름 있는 것")
+    for i in range(mod.CodeBook.MAX + 5):
+        book.observe(f"junk{i}", "EAN-13", now=10.0 + i)
+    assert len(book.rows()) == mod.CodeBook.MAX and book.name_of("keep") == "이름 있는 것", "이름 있는 줄은 안 버린다"
+    (tmp_path / "bad.json").write_text("{깨짐")
+    assert mod.CodeBook(tmp_path / "bad.json").rows() == []
+
+
+def test_the_page_lists_and_renames_codes(tmp_path):
+    from fastapi.testclient import TestClient
+
+    mod = _load()
+    book = mod.CodeBook(tmp_path / "c.json")
+    book.observe("https://x.y/a", "QR Code", now=1.0)                        # 코드에 `/` 가 있어도 된다
+    client = TestClient(mod.build_app(book))
+    assert "바코드 물품 등록" in client.get("/").text
+    assert client.get("/api/codes").json()["rows"][0]["code"] == "https://x.y/a"
+    assert client.post("/api/codes/rename", json={"code": "https://x.y/a", "name": "상자"}).status_code == 200
+    assert book.names() == {"https://x.y/a": "상자"}
+    assert client.post("/api/codes/rename", json={"code": "nope", "name": "x"}).status_code == 404
+    assert client.post("/api/codes/delete", json={"code": "https://x.y/a"}).json() == {"ok": True}
+
+
+def test_the_page_script_is_valid_javascript(tmp_path):
+    """⚠ 파이썬 문자열 안의 `\\n` 이 진짜 줄바꿈이 되어 스크립트 전체가 문법 오류였다 — 화면이 목록 없이 빈 채로 떴다.
+    서버 쪽 시험(TestClient)은 스크립트를 실행하지 않으므로 여기서 문법을 따로 본다."""
+    import re
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node 가 없다")
+    js = re.search(r"<script>(.*)</script>", _load().PAGE.replace("__PREFIX__", '"/p"'), re.S).group(1)
+    f = tmp_path / "page.js"
+    f.write_text(js)
+    r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_registered_code_is_published_under_its_name():
+    """이름 표에 있으면 label 이 이름이고 읽은 글자는 code 에 남는다. 없으면 이전과 같다."""
+    mod = _load()
+    codes = [
+        {"text": "8809654340232", "format": "EAN-13", "corners": [[10, 20], [110, 22], [108, 60], [9, 58]]},
+        {"text": "1111111111116", "format": "EAN-13", "corners": [[200, 10], [260, 10], [260, 70], [200, 70]]},
+    ]
+    p = mod.codes_payload("barcode", 1, 0, (480, 640), codes, names={"8809654340232": "과자A"})
+    by = {o["code"]: o for o in p["objects"]}
+    assert by["8809654340232"]["label"] == "과자A" and by["8809654340232"]["format"] == "EAN-13"
+    assert by["1111111111116"]["label"] == "1111111111116", "표에 없는 번호는 번호 그대로"
+    assert "과자A" in p["text"]
+    plain = mod.codes_payload("barcode", 1, 0, (480, 640), codes)
+    assert {o["label"] for o in plain["objects"]} == {"8809654340232", "1111111111116"}
+
+
 def test_empty_frame_still_publishes_an_empty_detection():
     """코드가 사라졌다는 것도 소식이다 — 소비자가 낡은 '보임' 을 붙잡지 않는다."""
     p = _load().codes_payload("barcode", 1, 0, (480, 640), [])
