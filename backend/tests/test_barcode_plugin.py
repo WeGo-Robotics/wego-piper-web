@@ -69,9 +69,57 @@ def test_codebook_prunes_unnamed_junk_first_and_survives_a_broken_file(tmp_path)
     book.rename("keep", "이름 있는 것")
     for i in range(mod.CodeBook.MAX + 5):
         book.observe(f"junk{i}", "EAN-13", now=10.0 + i)
-    assert len(book.rows()) == mod.CodeBook.MAX and book.name_of("keep") == "이름 있는 것", "이름 있는 줄은 안 버린다"
+    assert len(book.rows()) == mod.CodeBook.MAX + 1 and book.name_of("keep") == "이름 있는 것", "이름 있는 줄은 안 버린다"
     (tmp_path / "bad.json").write_text("{깨짐")
     assert mod.CodeBook(tmp_path / "bad.json").rows() == []
+
+
+def test_a_new_code_can_be_named_even_when_the_book_is_full_of_names(tmp_path):
+    mod = _load()
+    book = mod.CodeBook(tmp_path / "c.json")
+    for i in range(mod.CodeBook.MAX):
+        book.observe(f"n{i}", "EAN-13", now=float(i))
+        book.rename(f"n{i}", "이름")
+    book.observe("new", "EAN-13", now=-1.0)                                  # 시계가 뒤로 가도
+    assert book.rename("new", "새 물품") and book.name_of("n0") == "이름"
+
+
+@pytest.mark.parametrize("text", ["{깨짐", "[1]", '{"1": null, "2": {"name": "둘", "last_seen": 1}}'])
+def test_an_unreadable_book_is_set_aside_not_overwritten(tmp_path, text):
+    """⚠ 빈 장부로 시작해 다음 저장이 원본을 덮으면 사람이 적은 이름이 모두 사라진다."""
+    mod = _load()
+    path = tmp_path / "c.json"
+    path.write_text(text, encoding="utf-8")
+    book = mod.CodeBook(path)
+    book.observe("z", "EAN-13", now=2.0)
+    kept = list(tmp_path.glob("c.json.bad-*"))
+    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == text and kept[0].name in book.problem
+    assert mod.CodeBook(path).name_of("2") == ("둘" if "둘" in text else ""), "읽은 줄은 살린다"
+
+
+def test_a_row_with_missing_keys_does_not_stop_the_plugin(tmp_path):
+    mod = _load()
+    (tmp_path / "c.json").write_text('{"1": {"name": "하나"}}', encoding="utf-8")
+    book = mod.CodeBook(tmp_path / "c.json")
+    assert book.rows()[0]["name"] == "하나" and not book.problem
+
+
+def test_two_codes_with_the_same_name_keep_their_own_code():
+    """이름을 열쇠로 되찾으면 같은 이름을 붙인 두 코드가 한 코드로 뭉갠다."""
+    mod = _load()
+    codes = [{"text": "111", "format": "EAN-13", "corners": [[0, 0], [10, 0], [10, 10], [0, 10]]},
+             {"text": "222", "format": "QR Code", "corners": [[50, 0], [90, 0], [90, 40], [50, 40]]}]
+    p = mod.codes_payload("barcode", 1, 0, (480, 640), codes, names={"111": "과자", "222": "과자"})
+    assert [(o["label"], o["code"], o["format"], o["bbox"][0]) for o in p["objects"]] == [
+        ("과자", "222", "QR Code", 50.0), ("과자", "111", "EAN-13", 0.0)]
+    assert p["text"].count("과자") == 2
+
+
+def test_the_page_never_opens_a_blocking_dialog():
+    """⚠ 새 창의 `confirm` 은 메인 창의 heartbeat 타이머까지 세운다 — 2초를 넘기면 돌던 추론이 SIGKILL 된다."""
+    import re
+
+    assert not re.search(r"\b(confirm|alert|prompt)\s*\(", _load().PAGE)
 
 
 def test_the_page_lists_and_renames_codes(tmp_path):

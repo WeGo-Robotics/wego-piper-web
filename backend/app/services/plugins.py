@@ -143,6 +143,16 @@ def _idle(state: ProcessState) -> bool:
     return state in (ProcessState.IDLE, ProcessState.ERROR)
 
 
+def _inherit_gateway_step(gateway_python: str, venv: Path) -> str:
+    """플러그인 venv 에 게이트웨이의 site-packages 를 잇는 셸 한 단계. 어느 파이썬이든 실패하면 여기서 선다.
+
+    `echo "$(...)"` 로 감싸지 않는다 — 안쪽이 실패해도 echo 는 성공이라 빈 `.pth` 로 `.deps-ok` 까지 찍힌다.
+    """
+    gw, vp = shlex.quote(gateway_python), shlex.quote(f"{venv}/bin/python")
+    purelib = shlex.quote('import sysconfig;print(sysconfig.get_paths()["purelib"])')
+    return f'site=$({vp} -c {purelib}) && {gw} -c {purelib} > "$site/piper_gateway.pth"'
+
+
 class PluginRegistry:
     def __init__(self) -> None:
         self._owners: dict[str, object] = {}
@@ -470,10 +480,7 @@ class PluginRegistry:
             #   `/usr/local` 이라 게이트웨이의 cv2·numpy·piper_plugin·piper_shm 이 플러그인 venv 에 안 보인다
             #   (`No module named 'cv2'`). 게이트웨이 파이썬의 site-packages 를 `.pth` 로 이어 준다 —
             #   `.pth` 경로는 venv 자기 site-packages **뒤**에 붙으므로 플러그인이 깐 의존이 이긴다.
-            gw = shlex.quote(settings.grpc_python)
-            vp = shlex.quote(f"{venv}/bin/python")
-            purelib = "'import sysconfig;print(sysconfig.get_paths()[\"purelib\"])'"
-            steps.append(f'echo "$({gw} -c {purelib})" > "$({vp} -c {purelib})/piper_gateway.pth"')
+            steps.append(_inherit_gateway_step(settings.grpc_python, venv))
         steps.append(f"{venv}/bin/pip install -q -U pip")
         if req.is_file():
             steps.append(f"{venv}/bin/pip install -r {req}")

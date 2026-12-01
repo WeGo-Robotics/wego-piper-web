@@ -29,7 +29,7 @@ from pydantic import BaseModel
 
 from piper_plugin import Plugin
 from piper_plugin.ui import forwarded_prefix
-from piper_plugin.detections import payload
+from piper_plugin.detections import detections_text, payload
 
 try:
     import zxingcpp
@@ -58,17 +58,45 @@ class CodeBook:
     바뀔 때마다 파일(`codes.json`)에 원자적으로 써서 플러그인을 껐다 켜도 이름이 남는다.
     """
 
-    MAX = 200          # 오인식이 만든 쓰레기 줄이 끝없이 쌓이지 않게 — 넘치면 이름 없는 가장 오래된 것부터 버린다
+    MAX = 200          # **이름 없는** 줄의 상한 — 오인식 쓰레기가 끝없이 쌓이지 않게, 오래된 것부터 버린다.
+    #                    이름 있는 줄은 사람이 적은 것이라 세지 않는다(세면 200개를 채운 뒤 새 코드를 등록할 수 없다)
 
     def __init__(self, path: Path | None):
         self.path = Path(path) if path else None
         self._lock = threading.Lock()
         self._rows: dict[str, dict] = {}
+        self.problem = ""                         # 장부를 온전히 못 읽었으면 그 사연 — 플러그인이 로그에 남긴다
         if self.path and self.path.is_file():
+            self._load()
+
+    def _load(self) -> None:
+        """장부를 읽는다. 못 읽은 것이 있으면 **원본을 치워 두고** 시작한다 — 그냥 시작하면 다음 저장이 이름을 덮어쓴다."""
+        broken = False
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw, broken = {}, True
+        if not isinstance(raw, dict):
+            raw, broken = {}, True
+        for code, v in raw.items():
             try:
-                self._rows = {str(k): dict(v) for k, v in json.loads(self.path.read_text()).items()}
-            except (OSError, ValueError, AttributeError):
-                self._rows = {}                  # 깨진 장부는 새로 시작한다 — 읽기를 막지 않는다
+                self._rows[code] = {
+                    "name": str(v.get("name") or ""), "format": str(v.get("format") or ""),
+                    "count": int(v.get("count") or 0),
+                    "first_seen": float(v.get("first_seen") or 0), "last_seen": float(v.get("last_seen") or 0),
+                }
+            except (AttributeError, TypeError, ValueError):
+                broken = True
+        if not broken:
+            return
+        kept = self.path.with_name(f"{self.path.name}.bad-{time.time_ns()}")
+        try:
+            os.replace(self.path, kept)
+            self.problem = f"장부를 다 읽지 못해 원본을 {kept.name} 로 치워 두었다 (읽은 줄 {len(self._rows)}개)"
+            self._save()
+        except OSError as e:
+            self.problem = f"장부를 다 읽지 못했고 치워 두지도 못했다({e}) — 덮어쓰지 않게 이번에는 저장하지 않는다"
+            self.path = None
 
     def _save(self) -> None:
         if not self.path:
@@ -76,7 +104,7 @@ class CodeBook:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._rows, ensure_ascii=False, indent=1))
+            tmp.write_text(json.dumps(self._rows, ensure_ascii=False, indent=1), encoding="utf-8")
             os.replace(tmp, self.path)
         except OSError:
             pass                                  # 저장 실패가 읽기를 멈추지 않게 — 메모리에는 있다
@@ -89,19 +117,20 @@ class CodeBook:
             new = row is None
             if new:
                 row = self._rows[code] = {"name": "", "format": fmt, "count": 0, "first_seen": now, "last_seen": now}
-                self._prune()
+                self._prune(keep=code)
             row["count"] = int(row.get("count", 0)) + 1
             row["last_seen"] = now
             row["format"] = fmt
             self._save()
             return new
 
-    def _prune(self) -> None:
-        extra = len(self._rows) - self.MAX
+    def _prune(self, keep: str) -> None:
+        unnamed = [k for k, v in self._rows.items() if not v["name"]]
+        extra = len(unnamed) - self.MAX
         if extra <= 0:
             return
-        unnamed = sorted((k for k, v in self._rows.items() if not v.get("name")), key=lambda k: self._rows[k]["last_seen"])
-        for k in unnamed[:extra]:
+        # 방금 읽은 것은 안 버린다 — 시계가 뒤로 가면 그것이 "가장 오래된 것" 이 될 수 있다
+        for k in sorted((k for k in unnamed if k != keep), key=lambda k: self._rows[k]["last_seen"])[:extra]:
             del self._rows[k]
 
     def rename(self, code: str, name: str) -> bool:
@@ -171,22 +200,41 @@ async function call(path, body){
   if(!r.ok) throw new Error(r.status); return r.json()
 }
 function cell(text, cls){ const td = document.createElement('td'); if(cls) td.className = cls; td.textContent = text; return td }
+function button(text, fn){ const b = document.createElement('button'); b.textContent = text; b.addEventListener('click', fn); return b }
+let asking = null      // 지울지 묻는 중인 코드 — 목록을 다시 그려도 물음이 남는다
+let pressed = false    // 누르는 중에 다시 그리면 버튼이 바뀌어 클릭이 사라진다
+addEventListener('pointerdown', () => { pressed = true })
+for(const e of ['pointerup', 'pointercancel', 'blur']) addEventListener(e, () => { setTimeout(() => { pressed = false }) })
+// 쓰는 중·누르는 중에는 화면을 갈아엎지 않는다
+function busy(){ return pressed || (document.activeElement && document.activeElement.tagName === 'INPUT') }
+async function remove(code){
+  ask(null)
+  try { await call('/api/codes/delete', {code}); say('지웠습니다') } catch(e){ say('삭제 실패') }
+  load()
+}
+let rows = []
 async function load(){
-  if(document.activeElement && document.activeElement.tagName === 'INPUT') return   // 쓰는 중에는 화면을 갈아엎지 않는다
+  if(busy()) return
   let data; try { data = await call('/api/codes') } catch(e){ return }
+  if(busy()) return                                  // 받아 오는 사이에 쓰기·누르기를 시작했을 수 있다
+  rows = data.rows; render()
+}
+function ask(code){ asking = code; render() }        // 누른 자리에서 바로 그린다 — load() 는 누르는 중이라 건너뛴다
+function render(){
   const now = Date.now() / 1000, body = $('rows'); body.replaceChildren()
-  $('empty').style.display = data.rows.length ? 'none' : 'block'
-  for(const r of data.rows){
+  $('empty').style.display = rows.length ? 'none' : 'block'
+  for(const r of rows){
     const tr = document.createElement('tr'); if(now - r.last_seen < 3) tr.className = 'fresh'
     const code = cell(r.code, 'code'); if(now - r.last_seen < 3){ const b = document.createElement('span'); b.className = 'badge'; b.textContent = '방금 읽음'; code.appendChild(b) }
     const nameTd = document.createElement('td'), inp = document.createElement('input')
     inp.value = r.name; inp.placeholder = '물품 이름'; inp.maxLength = 60
-    inp.addEventListener('change', async () => { try { await call('/api/codes/rename', {code: r.code, name: inp.value}); say('저장됨') } catch(e){ say('저장 실패') } })
+    inp.addEventListener('change', async () => { try { await call('/api/codes/rename', {code: r.code, name: inp.value}); r.name = inp.value.trim(); say('저장됨') } catch(e){ say('저장 실패') } })
     inp.addEventListener('keydown', (e) => { if(e.key === 'Enter') inp.blur() })
     nameTd.appendChild(inp)
-    const del = document.createElement('button'); del.textContent = '삭제'
-    del.addEventListener('click', async () => { if(confirm('이 줄을 지울까요? ' + r.code)){ await call('/api/codes/delete', {code: r.code}); load() } })
-    const delTd = document.createElement('td'); delTd.appendChild(del)
+    // 브라우저 확인창을 쓰지 않는다 — 새 창이어도 메인 창과 스레드가 같아 E-stop heartbeat 가 멎는다
+    const delTd = document.createElement('td')
+    if(asking === r.code) delTd.append('지울까요? ', button('지우기', () => remove(r.code)), ' ', button('취소', () => ask(null)))
+    else delTd.append(button('삭제', () => ask(r.code)))
     tr.append(code, cell(r.format), nameTd, cell(r.count), delTd); body.appendChild(tr)
   }
 }
@@ -241,20 +289,21 @@ def codes_payload(cam: str, seq: int, wall_ns: int, shape: tuple[int, int], code
     그대로 본다. 표에 없으면 `label` 은 읽은 글자 그대로다(표를 안 쓰면 이전과 같다).
     """
     names = names or {}
-    label_of = {c["text"]: names.get(c["text"], c["text"]) for c in codes}
     xyxy = []
     for c in codes:
         xs = [x for x, _ in c["corners"]]
         ys = [y for _, y in c["corners"]]
         xyxy.append([float(min(xs)), float(min(ys)), float(max(xs)), float(max(ys))])
-    out = payload(cam, seq, wall_ns, shape, {i: label_of[c["text"]] for i, c in enumerate(codes)},
+    out = payload(cam, seq, wall_ns, shape, {i: str(i) for i in range(len(codes))},
                   xyxy, [1.0] * len(codes), list(range(len(codes))),
                   det_seq=det_seq, publisher=publisher, model="zxing-cpp")
-    by_label = {label_of[c["text"]]: c for c in codes}
+    # `payload()` 가 큰 것부터 다시 줄 세우므로 **순번**으로 되찾는다 — 이름은 열쇠가 못 된다(두 코드의 이름이 같을 수 있다)
     for o in out["objects"]:
-        c = by_label[o["label"]]
+        c = codes[int(o["label"])]
+        o["label"] = names.get(c["text"], c["text"])
         o["format"] = c["format"]
         o["code"] = c["text"]
+    out["text"] = detections_text(out)
     return out
 
 
@@ -284,6 +333,8 @@ class Barcode(Plugin):
         self.repeat_s = float(self.config["repeat_s"])
         self.preview = bool(self.config.get("preview", True))
         self.book = CodeBook(self.env.runtime_dir / "codes.json")
+        if self.book.problem:
+            self.log.warning("%s", self.book.problem)
         self.serve_ui(build_app(self.book))
         self.recent: dict[str, float] = {}       # 글자 → 마지막으로 본 시각 — 같은 코드를 프레임마다 알리지 않는다
         self.reads = 0
