@@ -38,11 +38,11 @@ def _dataset(root: Path, starts, names=NAMES) -> Path:
 HOME = [0, -100, 100, 0, 30, 0, 71]
 
 
-def test_the_pose_is_the_median_of_first_frames(tmp_path):
-    ds = _dataset(tmp_path / "d", [HOME, [2, -98, 98, 2, 32, 2, 73], [60, -20, 20, 0, 0, 0, 0]])
+def test_the_pose_is_the_median_of_the_group_of_first_frames(tmp_path):
+    ds = _dataset(tmp_path / "d", [HOME, [2, -98, 98, 2, 32, 2, 73], [4, -96, 96, 4, 34, 4, 75], [60, -20, 20, 0, 0, 0, 0]])
     got = S.of_dataset(ds)
-    assert got["pose"]["gripper.pos"] == 71 and got["pose"]["joint2.pos"] == -98
-    assert got["usable"] and got["agree"] == pytest.approx(0.667, abs=1e-3)
+    assert got["pose"]["gripper.pos"] == 73 and got["pose"]["joint2.pos"] == -98
+    assert got["usable"] and got["agree"] == 0.75
     assert json.loads((ds / "meta" / S.FILE).read_text())["pose"] == got["pose"]
 
 
@@ -64,6 +64,19 @@ def test_scattered_starts_are_not_a_pose(tmp_path):
     ds = _dataset(tmp_path / "d", [[a, -a, a, 0, 0, 0, 0] for a in (-90, -45, 45, 90)])
     pose, note = S.for_robot(S.of_dataset(ds), bimanual=False)
     assert pose is None and note
+
+
+def test_two_start_places_pick_one_of_them(tmp_path):
+    """⚠ 두 자리의 한가운데는 아무도 선 적 없는 자세다 — 더 많이 모인 쪽을 고른다."""
+    a, b = [[-60 + i, -90, 90, 0, 0, 0, 0] for i in range(3)], [[60 + i, -90, 90, 0, 0, 0, 98] for i in range(4)]
+    got = S.of_dataset(_dataset(tmp_path / "d", [*a, *b]))
+    assert got["usable"] and 60 <= got["pose"]["joint1.pos"] <= 63 and got["pose"]["gripper.pos"] == 98
+
+
+def test_the_value_is_one_that_was_recorded(tmp_path):
+    """그리퍼가 열림·닫힘 반반이어도 반쯤 열린 값을 만들지 않는다."""
+    got = S.of_dataset(_dataset(tmp_path / "d", [[*HOME[:6], g] for g in (0, 98)]))
+    assert got["pose"]["gripper.pos"] in (0, 98)
 
 
 def test_a_broken_dataset_does_not_block(tmp_path):
@@ -371,42 +384,6 @@ def test_apple_sort_measures_from_the_reset_pose():
     assert a._home_dist() == 30
 
 
-# ── 이어 찍기: 리더를 기다린다 ──
-
-def _hold(monkeypatch, leader, events, deadline=1e12):
-    tree = ast.parse((WRAPPER / "start_record.py").read_text())
-    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_hold_start_pose")
-    clock = types.SimpleNamespace(monotonic=time.monotonic, sleep=lambda s: None)
-    ns = {"time": clock, "_START_POSE": POSE, "LEADER_MATCH_TOL": 10.0}
-    exec(compile(ast.Module([fn], []), "x", "exec"), ns)
-    sent = []
-    it = iter(leader)
-    robot = types.SimpleNamespace(send_action=sent.append)
-    ns["_hold_start_pose"]({"robot": robot, "teleop": types.SimpleNamespace(get_action=lambda: next(it)),
-                            "events": events}, deadline)
-    return sent
-
-
-def test_the_follower_is_held_until_the_leader_comes(wrapper, monkeypatch):
-    far = {k: v + 40 for k, v in POSE.items()}
-    sent = _hold(monkeypatch, [far, far, POSE], {})
-    assert sent == [POSE, POSE]
-
-
-def test_the_gripper_of_the_leader_does_not_count(wrapper, monkeypatch):
-    assert _hold(monkeypatch, [{**POSE, "gripper.pos": 0.0}], {}) == []
-
-
-def test_next_skips_the_hold_without_starting_the_episode(wrapper, monkeypatch):
-    ev = {"exit_early": True}
-    assert _hold(monkeypatch, [], ev) == []
-    assert ev["exit_early"] is False
-
-
-def test_the_deadline_ends_the_hold(wrapper, monkeypatch):
-    assert _hold(monkeypatch, [], {}, deadline=0.0) == []
-
-
 # ── 게이트웨이 ──
 
 def test_inference_args_carry_the_pose_in_both_modes():
@@ -427,26 +404,57 @@ def test_the_request_can_turn_it_off(tmp_path):
     assert M._start_pose_for(body.model_copy(update={"start_pose": False})) == (None, "")
 
 
-def test_the_pose_leader_moves_and_lets_go():
-    from app.services.pose_leader import PoseMapper
-    from piper_robot.armmodel import ArmModel
+def test_recording_does_not_move_the_arms():
+    """녹화는 리더를 따라간다 — 리더 팔을 거기 옮겨 줄 수 없으니 팔로워만 보내면 되돌아온다."""
+    from app.routers.recording import RecordStartRequest
 
-    m = PoseMapper(ArmModel.load("piper"), np.zeros(6), 0.0)
-    m.engaged = True
-    m.place({k.removesuffix(".pos"): v for k, v in POSE.items()})
-    out = m.step(None, None, time.monotonic())
-    assert not m.engaged
-    assert all(abs(out[k.removesuffix(".pos")] - v) < 0.5 for k, v in POSE.items())
+    assert "start_pose" not in RecordStartRequest.model_fields
+    src = (WRAPPER / "start_record.py").read_text()
+    assert "import start_pose" not in src and "PIPER_RECORD_START_POSE" not in src
 
 
-def test_the_web_leader_moves_only_when_it_holds_nothing(monkeypatch):
-    from app.services.web_leader import Integrator, WebLeader
+# ── 수집이 끝날 때 ──
 
-    w = WebLeader()
-    w.integ = Integrator({k.removesuffix(".pos"): 0.0 for k in POSE}, "joint")
-    monkeypatch.setattr(w, "relaying", lambda: True)
-    w.place({"joint1": 20.0})
-    assert w.integ.pose["joint1"] == 0.0
-    monkeypatch.setattr(w, "relaying", lambda: False)
-    w.place({"joint1": 20.0})
-    assert w.integ.pose["joint1"] == 20.0
+def _finalize_hook(monkeypatch, finalize):
+    """wrapper 의 훅을 가짜 LeRobotDataset 에 건다 (start_record 는 import 하면 녹화를 시작한다)."""
+    cls = type("LeRobotDataset", (), {"finalize": finalize})
+    mod = types.ModuleType("lerobot.datasets.lerobot_dataset")
+    mod.LeRobotDataset = cls
+    for n in ("lerobot", "lerobot.datasets"):
+        monkeypatch.setitem(sys.modules, n, types.ModuleType(n))
+    monkeypatch.setitem(sys.modules, mod.__name__, mod)
+    f = WRAPPER / "start_record.py"
+    tree = ast.parse(f.read_text())
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_install_start_pose_sidecar")
+    ns = {"__file__": str(f)}
+    exec(compile(ast.Module([fn], []), "x", "exec"), ns)
+    ns["_install_start_pose_sidecar"]()
+    return cls
+
+
+def test_closing_the_dataset_leaves_the_pose(tmp_path, monkeypatch):
+    """스스로 끝난 녹화도 남긴다. 파일은 `finalize()` **뒤에야** 읽힌다."""
+    root = tmp_path / "d"
+    cls = _finalize_hook(monkeypatch, lambda self: _dataset(root, [HOME]))
+    ds = cls()
+    ds.root, ds.meta = str(root), types.SimpleNamespace(total_episodes=1)
+    ds.finalize()
+    ds.finalize()                                # LeRobot 은 두 번 부른다
+    assert json.loads((root / "meta" / S.FILE).read_text())["pose"]["gripper.pos"] == 71
+
+
+def test_a_failed_measurement_does_not_break_the_recording(tmp_path, monkeypatch):
+    cls = _finalize_hook(monkeypatch, lambda self: "closed")
+    ds = cls()
+    ds.root, ds.meta = tmp_path / "none", types.SimpleNamespace(total_episodes=1)
+    assert ds.finalize() == "closed"
+    ds.meta = None
+    assert ds.finalize() == "closed"
+
+
+def test_the_measuring_code_loads_without_the_gateway():
+    """녹화 프로세스의 경로에는 `app` 이 없다."""
+    tree = ast.parse(Path(S.__file__).read_text())
+    for n in tree.body:
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            assert not any(a.startswith("app") for a in [getattr(n, "module", None) or "", *(x.name for x in n.names)])

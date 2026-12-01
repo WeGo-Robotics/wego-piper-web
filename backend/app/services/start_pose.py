@@ -1,13 +1,16 @@
 """데이터셋·체크포인트의 초기 자세 — 에피소드가 시작하던 관절 위치 (feature/start-pose.md).
 
-추론과 이어 찍기는 팔을 이 자세로 보내고 시작한다. 값은 **데이터에서 잰다**: 에피소드 첫 프레임
-`observation.state` 의 관절별 중앙값. 명령한 값이 아니라 기록된 값이라 이 기능 전에 찍은 데이터셋에도 있다.
+추론은 팔을 이 자세로 보내고 시작한다(수집은 남기기만 한다). 값은 **데이터에서 잰다**: 에피소드 첫 프레임
+`observation.state` 들이 **가장 많이 모인 무리**의 관절별 중앙값. 명령한 값이 아니라 기록된 값이라 이 기능 전에 찍은 데이터셋에도 있다.
 
 - 데이터셋: `meta/piper_start_pose.json`. 에피소드가 늘거나 줄면(수·프레임 수가 다르면) 다시 잰다.
 - 체크포인트: `piper_start_pose.json`. 학습이 끝날 때·추론을 시작할 때·허브에 올릴 때 남긴다. 한 번 남으면
   데이터셋이 없어져도 안다. 찾는 순서는 체크포인트 → 학습 폴더(run 루트) → `train_config.json` 의 데이터셋.
 
-에피소드마다 시작 자세가 제각각이면(`usable` 이 거짓) 중앙값은 아무도 선 적 없는 자세다 — 보내지 않는다.
+무리를 먼저 고르는 것은, 시작 자리가 두 군데면 전체 중앙값이 아무도 선 적 없는 중간이기 때문이다. 모인 자리가
+없으면(`usable` 이 거짓) 보내지 않는다.
+
+⚠ 녹화 프로세스(`wrapper/start_record.py`)가 이 파일을 **경로로** 읽어 쓴다 — 맨 위에서 `app` 을 import 하지 않는다.
 """
 
 from __future__ import annotations
@@ -26,10 +29,10 @@ logger = logging.getLogger(__name__)
 
 FILE = "piper_start_pose.json"
 VERSION = 1
-#: 중앙값에서 이만큼(정규화 눈금) 안이면 "같은 자리에서 시작했다" — 관절만 보고 그리퍼는 안 본다
+#: 이만큼(정규화 눈금) 안이면 "같은 자리에서 시작했다" — 관절만 보고 그리퍼는 안 본다
 AGREE_TOL = 20.0
-#: 이 비율보다 적게 모이면 초기 자세가 없는 데이터셋으로 본다
-AGREE_MIN = 0.5
+#: 가장 큰 무리가 이 비율보다 작으면 초기 자세가 없는 데이터셋으로 본다
+AGREE_MIN = 0.3
 
 _MOTOR = re.compile(r"^(left_|right_)?(joint[1-6]|gripper)\.pos$")
 _ARM = [*(f"joint{i}.pos" for i in range(1, 7)), "gripper.pos"]
@@ -94,10 +97,17 @@ def measure(root: Path) -> dict | None:
     if not rows:
         return None
     a = np.stack(rows)
-    med = np.median(a, axis=0)
     joint = [k for k, i in enumerate(cols) if "gripper" not in names[i]]
-    far = np.abs(a - med)[:, joint].max(axis=1) if joint else np.zeros(len(a))
-    agree = float((far <= AGREE_TOL).mean())
+
+    def far_from(p: np.ndarray) -> np.ndarray:
+        return np.abs(a - p)[:, joint].max(axis=1) if joint else np.zeros(len(a))
+
+    seed = max(range(len(a)), key=lambda k: int((far_from(a[k]) <= AGREE_TOL).sum()))
+    near = far_from(a[seed]) <= AGREE_TOL
+    agree = float(near.mean())
+    # lower — 짝수 개여도 두 값의 중간이 아니라 **기록된 값**이다 (그리퍼가 열림·닫힘으로 갈려도)
+    med = np.percentile(a[near], 50, axis=0, method="lower")
+    far = far_from(med)[near]
     return {
         "version": VERSION,
         "pose": {names[i]: round(float(v), 3) for i, v in zip(cols, med)},

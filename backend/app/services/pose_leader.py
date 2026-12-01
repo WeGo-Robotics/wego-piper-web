@@ -220,14 +220,6 @@ class PoseMapper:
         self.blocked = ""
         self.note = note
 
-    def place(self, pose: dict[str, float]) -> None:
-        """정규화 자세로 옮겨 앉는다 (이어 찍기의 초기 자세, feature/start-pose.md)."""
-        from piper_robot import kinematics as K
-
-        self.out_q = K.norm_to_rad(np.array([[pose[j] for j in K.ARM_JOINTS]], float))[0]
-        self.gripper = float(pose.get("gripper", self.gripper))
-        self.disengage("초기 자세로 옮겼다 — 다시 정합하세요")
-
     def _hold_here(self) -> None:
         self.q = self.out_q.copy()
         self.T = self.model.fk(self.q)
@@ -519,12 +511,6 @@ class PoseLeaderSession:
         if mine is not None:
             relays.stop(mine.follower)
         logger.info("PoseLeader: %s 를 녹화에 넘김 (발행은 계속)", self.follower)
-
-    def place(self, pose: dict[str, float]) -> None:
-        """내는 자세를 여기로 옮긴다. 녹화에 넘긴 뒤에만. 정합은 풀린다 — 손이 잡던 앵커가 무효다."""
-        with self._lock:
-            if self.mapper is not None and self.recording:
-                self.mapper.place(pose)
 
     def set_params(self, **kw) -> None:
         with self._lock:

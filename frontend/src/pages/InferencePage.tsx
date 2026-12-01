@@ -756,7 +756,7 @@ export default function InferencePage() {
                     {t('델타로 학습한 것으로 보이는데 학습 데이터셋이 없어 확인할 수 없습니다 — 시작하지 않습니다')}
                   </p>
                 )}
-                <StartPoseToggle kind="models" id={selectedModel} bimanual={robotMode === 'bimanual'}
+                <StartPoseToggle id={selectedModel} bimanual={robotMode === 'bimanual'}
                   checked={startPose} onChange={setStartPose} />
                 <div className="flex items-center gap-2 text-xs">
                   <span className="text-neutral-400">{t('관절:')}</span>

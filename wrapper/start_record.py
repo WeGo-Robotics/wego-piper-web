@@ -114,39 +114,6 @@ if os.environ.get("PIPER_PREVIEW") == "1":
         print(f"[start_record] preview tap install failed: {_e}", flush=True)
 
 
-# ── 이어 찍기의 초기 자세 (PIPER_RECORD_START_POSE, feature/start-pose.md) ──
-# 로봇 연결 **직후** · 리더 연결 전에 보낸다 — SO-101 은 리더를 연결하는 순간의 팔로워 자세가 정합 앵커라,
-# 먼저 가 있어야 첫 액션이 초기 자세다. 자세가 로봇과 안 맞으면 연결하기 전에 죽는다.
-def _install_start_pose():
-    import start_pose
-
-    pose = start_pose.parse(os.environ.get("PIPER_RECORD_START_POSE"))
-    if pose is None:
-        return None
-    import lerobot.scripts.lerobot_record as LR
-
-    _orig_make = LR.make_robot_from_config
-
-    def _make(cfg):
-        robot = _orig_make(cfg)
-        start_pose.split(robot, pose)
-        _orig_connect = robot.connect
-
-        def _connect(*args, **kwargs):
-            _orig_connect(*args, **kwargs)
-            reached = start_pose.go(robot, pose)
-            print(f"[start_record] start pose {'reached' if reached else 'NOT reached'}", flush=True)
-
-        robot.connect = _connect
-        return robot
-
-    LR.make_robot_from_config = _make
-    return pose
-
-
-_START_POSE = _install_start_pose()
-
-
 # ── 헤드리스 에피소드 제어 ──
 # 헤드리스라 LeRobot 의 키보드 리스너가 꺼져 에피소드 제어가 동작하지 않는다.
 # init_keyboard_listener 를 가로채, 백엔드가 PUSH 하는 명령으로 events dict 를
@@ -349,36 +316,6 @@ def _install_control() -> None:
 
     LR.log_say = _log_say
 
-    def _hold_start_pose(kwargs, deadline: float) -> None:
-        """리더가 초기 자세에 올 때까지 팔로워를 거기 세워 둔다.
-
-        리더 팔은 우리가 못 움직인다(마스터는 외부 명령을 무시한다). 바로 따라가기 시작하면 방금 맞춘 팔로워가
-        리더 자리로 끌려간다. 가까워지면 저절로, → 를 누르면 멀어도 따라가기 시작한다."""
-        from start_pose import gap
-
-        robot, teleop, events = kwargs.get("robot"), kwargs.get("teleop"), kwargs.get("events") or {}
-        if robot is None or teleop is None or isinstance(teleop, list):
-            return
-        said = 0.0
-        while not events.get("stop_recording"):
-            now = time.monotonic()
-            if events.get("exit_early"):
-                events["exit_early"] = events["rerecord_episode"] = False
-                print("[start_record] start pose hold skipped (→) — following the leader", flush=True)
-                return
-            if now >= deadline:
-                return
-            far = gap(_START_POSE, teleop.get_action())
-            if far <= LEADER_MATCH_TOL:
-                print("[start_record] leader is at the start pose — following", flush=True)
-                return
-            robot.send_action(dict(_START_POSE))
-            if now - said > 2.0:
-                said = now
-                print(f"[start_record] holding the start pose — bring the leader there "
-                      f"(max joint gap {far:.0f}, → to follow now)", flush=True)
-            time.sleep(0.05)
-
     def _prepare(args, kwargs) -> bool:
         """준비 대기. 녹화를 이어 가면 True, 기다리는 중에 정지했으면 False."""
         print("[start_record] Reset the environment before the first episode — waiting for ready (→)", flush=True)
@@ -386,8 +323,6 @@ def _install_control() -> None:
         limit_s = float(os.environ.get("PIPER_RECORD_WAIT_FIRST_S") or 0) or WAIT_FIRST_MAX_S
         deadline = time.monotonic() + limit_s
         gaps: list[float] = []
-        if _START_POSE is not None:
-            _hold_start_pose(kwargs, deadline)
         while True:
             try:
                 _orig_record_loop(*args, **{**kwargs, "dataset": None,
@@ -448,8 +383,6 @@ WAIT_FIRST_MAX_S = 24 * 3600
 # 대기 중 카메라 지연을 몇 번까지 넘기나 — 10초 안에 5번이면 카메라가 멈춘 것으로 본다.
 WAIT_GAP_LIMIT = 5
 WAIT_GAP_WINDOW_S = 10.0
-# 리더가 초기 자세에 이만큼(정규화 눈금) 가까우면 따라가기 시작한다 (_hold_start_pose)
-LEADER_MATCH_TOL = 10.0
 
 
 def _install_dataset_guards() -> None:
@@ -489,6 +422,36 @@ def _install_dataset_guards() -> None:
     LeRobotDataset.push_to_hub = _push
 
 
+def _install_start_pose_sidecar() -> None:
+    """데이터셋을 닫을 때 초기 자세를 재서 `meta/piper_start_pose.json` 에 남긴다 (feature/start-pose.md).
+
+    여기서 하는 까닭: 정지 버튼이든 목표 개수를 채워 스스로 끝났든 `finalize()` 는 지나고, 허브 업로드는 그 뒤다 —
+    올라간 사본에도 들어간다. 팔은 움직이지 않는다. 재는 코드는 게이트웨이의 것을 그대로 쓴다.
+    """
+    import importlib.util
+    from pathlib import Path
+
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    src = Path(__file__).resolve().parents[1] / "backend" / "app" / "services" / "start_pose.py"
+    spec = importlib.util.spec_from_file_location("piper_start_pose_measure", src)
+    measure = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(measure)
+    _orig_finalize = LeRobotDataset.finalize
+
+    def _finalize(self, *args, **kwargs):
+        out = _orig_finalize(self, *args, **kwargs)
+        try:
+            if self.meta.total_episodes:
+                got = measure.of_dataset(Path(self.root))
+                print(f"[start_record] start pose {'saved' if got else 'not found'}", flush=True)
+        except Exception as e:      # 초기 자세 때문에 녹화의 마무리·업로드를 잃지 않는다
+            print(f"[start_record] start pose failed: {e}", flush=True)
+        return out
+
+    LeRobotDataset.finalize = _finalize
+
+
 # 주소는 `PIPER_REDIS_URL` 에서 온다. 헤드리스에서 유일한 에피소드 제어 경로다.
 try:
     _install_control()
@@ -500,6 +463,11 @@ try:
     _install_dataset_guards()
 except Exception as _e:
     print(f"[start_record] dataset guard install failed: {_e}", flush=True)
+
+try:
+    _install_start_pose_sidecar()
+except Exception as _e:
+    print(f"[start_record] start pose install failed: {_e}", flush=True)
 
 # ── 레코딩 실행 ──
 from lerobot.scripts.lerobot_record import record

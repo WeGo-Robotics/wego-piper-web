@@ -8,7 +8,6 @@ import { useWebSocket, type WsMessage } from '../hooks/useWebSocket'
 import type { ProcessState } from '../types/ws'
 import { useActivity, isStateMessage } from '../hooks/useActivity'
 import LogViewer from '../components/LogViewer'
-import StartPoseToggle from '../components/StartPoseToggle'
 import CameraProfilePicker from '../components/CameraProfilePicker'
 import LightStrip from '../components/LightStrip'
 import RecordPreview from '../components/RecordPreview'
@@ -135,8 +134,6 @@ export default function RecordingPage() {
   // 서버(컨테이너)엔 스피커가 없어 음성 안내를 브라우저에서 대신 재생한다
   const [voiceEnabled, setVoiceEnabled] = useState(_saved.voiceEnabled ?? true)
   const [resume, setResume] = useState(false)
-  // 이어 찍을 때만 뜻이 있다 — 데이터셋에 남은 초기 자세로 팔을 보내고 시작한다
-  const [startPose, setStartPose] = useState(true)
   const [cliArgs, setCliArgs] = useState('')
   const [cliEdited, setCliEdited] = useState(false)
   const [datasetExists, setDatasetExists] = useState<{ exists: boolean; size_mb: number } | null>(null)
@@ -393,7 +390,6 @@ export default function RecordingPage() {
       const r = await api.post<{
         camera_profile?: { warnings?: string[] } | null
         arm_reset?: { warnings?: string[] } | null
-        start_pose?: { pose: Record<string, number> | null; warnings?: string[] }
         scenario?: { remaining: number; done: number; total: number } | null
       }>('/recording/start', {
         ...armPayload,
@@ -404,7 +400,6 @@ export default function RecordingPage() {
         title, description,
         num_episodes: numEpisodes, fps, episode_time_s: episodeTime, reset_time_s: resetTime,
         streaming_encoding: streamingEncoding, vcodec, encoder_threads: encoderThreads, encoder_queue_maxsize: encoderQueue, push_to_hub: pushToHub, resume,
-        start_pose: startPose,
         web_preview: webPreview,
         wait_first: waitFirst, wait_first_s: waitFirstS,
         scenario: scenarioOn && scenarioDesign ? designRequest(scenarioDesign) : undefined,
@@ -417,12 +412,6 @@ export default function RecordingPage() {
       // 프로파일이 못 덮은 카메라, 리셋이 드러낸 관절 슬립 — 막을 일은 아니지만
       // 시작 전에 알아야 한다. 문구는 백엔드가 만든다.
       for (const w of r.camera_profile?.warnings ?? [])
-        notify({ level: 'warn', text: w, source: t('녹화') })
-      if (r.start_pose?.pose)
-        notify({ level: 'info', source: t('녹화'), text: waitFirst
-          ? t('팔을 초기 자세로 보냅니다 — 리더를 그 자세 가까이 가져가면 따라가기 시작합니다 (→ 를 누르면 바로)')
-          : t('팔을 초기 자세로 보냅니다') })
-      for (const w of r.start_pose?.warnings ?? [])
         notify({ level: 'warn', text: w, source: t('녹화') })
       for (const w of r.arm_reset?.warnings ?? [])
         notify({ level: 'warn', text: w, source: t('녹화') })
@@ -891,10 +880,6 @@ export default function RecordingPage() {
                   <input type="checkbox" checked={resume} onChange={e => { setResume(e.target.checked); setCliEdited(false) }} className="accent-blue-500" />
                   <span className="text-neutral-400">{t('이어서 녹화 (Resume)')}</span>
                 </label>
-                {resume && (
-                  <StartPoseToggle kind="datasets" id={repoId} bimanual={armMode === 'bimanual'}
-                    checked={startPose} onChange={setStartPose} />
-                )}
                 <label className="flex items-center gap-1.5 text-xs cursor-pointer">
                   <input type="checkbox" checked={webPreview} onChange={e => setWebPreview(e.target.checked)} className="accent-blue-500" />
                   <span className="text-neutral-400">{t('녹화 중 웹 미리보기')}</span>

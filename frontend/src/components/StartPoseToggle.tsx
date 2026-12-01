@@ -9,11 +9,10 @@ type StartPose = {
 }
 
 /**
- * 초기 자세로 이동하고 시작 — 데이터셋(이어 찍기)이나 체크포인트(추론)에 남은 값을 보여 주고 켜고 끈다
+ * 초기 자세로 이동하고 추론 시작 — 체크포인트에 남은 값을 보여 주고 켜고 끈다
  * (feature/start-pose.md). 값은 데이터에서 재므로 여기서 고치지 않는다.
  */
-export default function StartPoseToggle({ kind, id, bimanual, checked, onChange }: {
-  kind: 'datasets' | 'models'
+export default function StartPoseToggle({ id, bimanual, checked, onChange }: {
   id: string
   bimanual: boolean
   checked: boolean
@@ -26,14 +25,11 @@ export default function StartPoseToggle({ kind, id, bimanual, checked, onChange 
     setData(null)
     if (!id) return
     let live = true
-    // 이름을 치는 동안 글자마다 묻지 않는다
-    const timer = setTimeout(() => {
-      api.get<StartPose>(`/${kind}/${id}/start-pose?bimanual=${bimanual}`)
-        .then((r) => { if (live) setData(r) })
-        .catch(() => { if (live) setData(null) })
-    }, 400)
-    return () => { live = false; clearTimeout(timer) }
-  }, [kind, id, bimanual])
+    api.get<StartPose>(`/models/${id}/start-pose?bimanual=${bimanual}`)
+      .then((r) => { if (live) setData(r) })
+      .catch(() => { if (live) setData(null) })
+    return () => { live = false }
+  }, [id, bimanual])
 
   const pose = data?.pose
   return (

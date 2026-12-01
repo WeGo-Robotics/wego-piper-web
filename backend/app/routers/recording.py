@@ -2,7 +2,6 @@
 
 import asyncio
 import functools
-import json
 import logging
 
 from fastapi import APIRouter, HTTPException
@@ -72,8 +71,6 @@ class RecordStartRequest(BaseModel):
     push_to_hub: bool = True
     private: bool = False
     resume: bool = False
-    # 이어 찍을 때 데이터셋의 초기 자세로 팔을 보내고 시작한다 (feature/start-pose.md)
-    start_pose: bool = True
     web_preview: bool = True  # 녹화 중 웹 카메라 미리보기 (log_rerun_data 탭)
     # 첫 에피소드 전에 [준비 완료](→)를 기다린다 — 판을 놓을 틈. API 기본은 예전처럼 바로 찍기
     # (화면 밖에서 녹화를 거는 쪽이 기다리느라 멈추면 안 된다). 수집 화면은 켜서 보낸다.
@@ -419,7 +416,6 @@ async def start_recording(body: RecordStartRequest):
 
     params = body.model_dump()
     params.pop("web_preview", None)
-    params.pop("start_pose", None)
     params.pop("scenario", None)
     params.pop("wait_first", None)
     params.pop("wait_first_s", None)
@@ -444,28 +440,6 @@ async def start_recording(body: RecordStartRequest):
         env_extra["PIPER_RECORD_WAIT_FIRST"] = "1"
         if body.wait_first_s > 0:
             env_extra["PIPER_RECORD_WAIT_FIRST_S"] = str(body.wait_first_s)
-    pose, pose_note = None, ""
-    if body.resume and body.start_pose:
-        from app.services import start_pose
-
-        pose, pose_note = start_pose.for_robot(
-            await asyncio.to_thread(start_pose.of_dataset, settings.lerobot_dir / body.repo_id),
-            bimanual=bimanual)
-    if pose:
-        env_extra["PIPER_RECORD_START_POSE"] = json.dumps(pose)
-        # 게이트웨이가 내는 리더는 자세를 우리가 쥐고 있다 — 같은 자리로 옮겨 둔다. 안 옮기면 녹화가
-        # 리더를 따라 원래 자리로 되돌아간다. 이 순간 팔로워를 쥔 쪽이 없어 팔은 안 움직인다.
-        if web_leader_rec:
-            web_leader.place({k.removesuffix(".pos"): v for k, v in pose.items()})
-        if pose_pairs:
-            from app.services.pose_leader import pose_leaders
-            ports = body.robot_ports if bimanual else [body.robot_port]
-            for f, ld in pose_pairs:
-                side = ("left_", "right_")[ports.index(f)] if bimanual else ""
-                session = pose_leaders.by_leader(ld)
-                if session is not None:
-                    session.place({k.removeprefix(side).removesuffix(".pos"): v
-                                   for k, v in pose.items() if k.startswith(side)})
     control_bridge.start()
     if scenario:
         try:
@@ -513,7 +487,6 @@ async def start_recording(body: RecordStartRequest):
     return {"status": "started", "pid": record_manager.pm.pid, "args": args,
             "camera_profile": profile_report,
             "arm_reset": {"warnings": slip_warns},
-            "start_pose": {"pose": pose, "warnings": [pose_note] if pose_note else []},
             "scenario": {"plan_id": scenario["plan_id"], "remaining": len(remaining),
                          "done": done_before, "total": total_episodes} if scenario else None}
 
@@ -604,8 +577,8 @@ async def stop_recording():
         except Exception as exc:
             logger.warning("제목·설명 사이드카 기록 실패 (%s): %s", repo_id, exc)
 
-    # 초기 자세 — 방금 찍은 에피소드까지 넣어 다시 잰다. 업로드 중이면 파일은 이미 다 닫혔다.
-    # 정지가 아니라 스스로 끝난 녹화는 다음에 읽는 쪽이 잰다 (수가 안 맞으면 다시 잰다).
+    # 초기 자세 — 보통은 wrapper 가 데이터셋을 닫으며 남긴다(`_install_start_pose_sidecar`). 여기는 그것이
+    # 실패했을 때의 몫이다. 업로드 중이면 파일은 이미 다 닫혔다.
     if repo_id:
         from app.services import start_pose
         await asyncio.to_thread(start_pose.of_dataset, settings.lerobot_dir / repo_id)
