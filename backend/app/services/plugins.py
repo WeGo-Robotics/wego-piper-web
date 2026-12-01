@@ -22,6 +22,7 @@ import io
 import json
 import logging
 import secrets
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -460,8 +461,20 @@ class PluginRegistry:
         venv = self.venv_dir(name)
         (venv / ".deps-ok").unlink(missing_ok=True)
         req = info.dir / "requirements.txt"
-        flag = "" if m.python == "venv-isolated" else "--system-site-packages"
-        steps = [f"{settings.grpc_python} -m venv {flag} {venv}", f"{venv}/bin/pip install -q -U pip"]
+        isolated = m.python == "venv-isolated"
+        flag = "" if isolated else "--system-site-packages"
+        steps = [f"{settings.grpc_python} -m venv {flag} {venv}"]
+        if not isolated:
+            # ⚠ `--system-site-packages` 는 venv 를 만든 인터프리터의 **기준 파이썬**(`pyvenv.cfg` 의 home)
+            #   site-packages 만 상속한다. 게이트웨이가 자기 venv(컨테이너의 `/opt/venv`)에서 돌면 기준은
+            #   `/usr/local` 이라 게이트웨이의 cv2·numpy·piper_plugin·piper_shm 이 플러그인 venv 에 안 보인다
+            #   (`No module named 'cv2'`). 게이트웨이 파이썬의 site-packages 를 `.pth` 로 이어 준다 —
+            #   `.pth` 경로는 venv 자기 site-packages **뒤**에 붙으므로 플러그인이 깐 의존이 이긴다.
+            gw = shlex.quote(settings.grpc_python)
+            vp = shlex.quote(f"{venv}/bin/python")
+            purelib = "'import sysconfig;print(sysconfig.get_paths()[\"purelib\"])'"
+            steps.append(f'echo "$({gw} -c {purelib})" > "$({vp} -c {purelib})/piper_gateway.pth"')
+        steps.append(f"{venv}/bin/pip install -q -U pip")
         if req.is_file():
             steps.append(f"{venv}/bin/pip install -r {req}")
         else:

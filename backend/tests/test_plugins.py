@@ -389,6 +389,10 @@ def test_venv_plugin_refuses_to_start_until_deps_are_installed(reg):
     script = dpm.cmd[-1]
     assert dpm.cmd[:2] == ["bash", "-c"]
     assert "-m venv --system-site-packages" in script and "requirements.txt" in script and ".deps-ok" in script
+    # 게이트웨이가 자기 venv 에서 돌면 `--system-site-packages` 는 기준 파이썬만 상속한다 —
+    # 게이트웨이의 site-packages(cv2·piper_plugin…)를 `.pth` 로 이어야 플러그인이 import 한다
+    assert "piper_gateway.pth" in script
+    assert script.index("piper_gateway.pth") < script.index("pip install -q -U pip"), "pip 가 상속분을 보기 전에 깔면 중복 설치한다"
     # 설치 로그는 플러그인 로그 채널에도 흐른다 (화면의 로그 탭)
     dpm._log_cb("Collecting somepkg")
     assert "[deps] Collecting somepkg" in reg.recent_logs("v")
@@ -410,6 +414,7 @@ def test_isolated_venv_does_not_inherit_site_packages(reg):
     _make(settings.plugins_dir, "iso", body=body)
     asyncio.run(reg.install_deps("iso"))
     assert "--system-site-packages" not in reg._fakes["piper-plugin-deps-iso"].cmd[-1]
+    assert "piper_gateway.pth" not in reg._fakes["piper-plugin-deps-iso"].cmd[-1], "isolated 는 아무것도 상속하지 않는다"
 
 
 def test_system_python_has_no_deps_step(reg):
