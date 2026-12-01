@@ -2,7 +2,7 @@
 #   robotd 관절 부하(GET /api/robots/load) → 관절별 임계·지속 → 리셋(원위치) → 도착 확인 → 다시 감시
 #   못 돌아오거나 같은 일이 반복되면 일시정지하고 사람을 부른다 (main.py 머리말)
 name: grasp-guard
-version: 0.1.1
+version: 0.1.2
 title: "파지 감시 (누름·과부하 복귀)"
 description: "파지 위치가 어긋나 팔이 물체를 누르면 관절 토크로 알아채고, 드라이버가 끊기 전에 원위치로 돌린다. 못 돌아오거나 반복되면 일시정지하고 사람을 부른다"
 entry: main.py
@@ -48,6 +48,7 @@ config:
 
 permissions:
   - robot.read        # GET /api/robots/load — 관절 토크
+  - inference.read    # 리셋이 가는 자리 (reset_pose)
   - activity.read     # 추론이 도는가 — 안 돌면 기록만 한다
   - params.write      # reset · pause
 

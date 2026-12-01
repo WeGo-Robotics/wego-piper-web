@@ -88,6 +88,8 @@ INFERENCE_ARGS_MAP: dict[str, str] = {
     "delta_spec": "--delta-spec",
     # 목표 입력 체크포인트일 때만 실린다 (routers/models._target_for) — 위와 같은 규칙
     "target_spec": "--target-spec",
+    # 체크포인트에 초기 자세가 있을 때만 (routers/models._start_pose_for, feature/start-pose.md)
+    "start_pose": "--start-pose",
 }
 
 # 데이터셋 편집 operation 매핑
@@ -172,6 +174,7 @@ GRPC_CLIENT_ARGS_MAP: dict[str, str] = {
     "task": "--task",
     "fps": "--fps",
     "debug": "--debug",
+    "start_pose": "--start-pose",
 }
 
 

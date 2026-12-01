@@ -29,7 +29,7 @@ ACTION_SPACES = ("absolute", "delta_v1")
 
 
 def parse_extra(raw: str, first: str) -> list[dict]:
-    """`--extra-policies` → `[{name, path, action_space, delta_spec, target_spec, cameras}]`. 틀리면 ValueError.
+    """`--extra-policies` → `[{name, path, action_space, delta_spec, target_spec, start_pose, cameras}]`. 틀리면 ValueError.
 
     `first` 는 첫 정책(`--policy-name`)의 이름이다 — 겹치면 어느 쪽으로 바꾸라는 것인지 모른다.
     `cameras` 는 `{그 정책이 학습 때 부른 카메라 이름: --cameras 의 이름}` — 같은 카메라를 다른 이름으로 학습한
@@ -61,7 +61,7 @@ def parse_extra(raw: str, first: str) -> list[dict]:
         seen.add(name)
         out.append({"name": name, "path": path, "action_space": space,
                     "delta_spec": it.get("delta_spec") or {}, "target_spec": it.get("target_spec") or None,
-                    "cameras": {k: v for k, v in cams.items() if k != v}})
+                    "start_pose": it.get("start_pose") or None, "cameras": {k: v for k, v in cams.items() if k != v}})
     return out
 
 

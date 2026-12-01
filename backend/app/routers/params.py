@@ -76,7 +76,7 @@ async def resume_inference():
 
 @router.post("/reset")
 async def reset_inference():
-    """로봇을 원위치로 복귀시키고 액션 버퍼/필터 상태를 초기화한 뒤 새로 시작."""
+    """로봇을 초기 자세(없으면 기본 파킹 자세)로 복귀시키고 액션 버퍼/필터 상태를 초기화한 뒤 새로 시작."""
     await param_bridge.send_params({"reset": True})
     return {"status": "reset"}
 

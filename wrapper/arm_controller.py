@@ -139,11 +139,13 @@ class ArmController:
         threshold: float = 0.5,
         stable_count: int = 3,
         poll_interval: float = 0.1,
+        stop: Any = None,
     ) -> bool:
         """관절 위치 델타가 threshold 미만인 상태가 stable_count회 연속되면 정지로 판정(True).
 
         timeout(초) 초과 시 False. resend_action이 주어지면 매 폴링마다 같은 고정
         목표를 재전송한다(도달 보장; 기존 parking() 재전송 패턴).
+        stop() 이 참이 되면 지금 자리를 목표로 바꾸고 False.
         """
         prev = self.read_joints()
         stable = 0
@@ -151,6 +153,9 @@ class ArmController:
         while elapsed < timeout:
             time.sleep(poll_interval)
             elapsed += poll_interval
+            if stop is not None and stop():
+                self.move_to({}, hold_current=True)
+                return False
             if resend_action is not None:
                 try:
                     self.bus.set_action(resend_action, is_conv=True)

@@ -262,6 +262,19 @@ async def get_notes(dataset_id: str):
     return read_notes(ds_path, kind="dataset")
 
 
+@router.get("/{dataset_id:path}/start-pose")
+def get_start_pose(dataset_id: str, bimanual: bool = False):
+    """이 데이터셋의 초기 자세와, 지금 로봇에 못 쓰면 그 이유 (feature/start-pose.md)."""
+    from app.services import start_pose
+
+    ds_path = find_dataset_path(dataset_id)
+    if not ds_path:
+        raise HTTPException(404, "Dataset not found")
+    got = start_pose.of_dataset(ds_path)
+    pose, note = start_pose.for_robot(got, bimanual=bimanual)
+    return {"record": got, "pose": pose, "note": note}
+
+
 @router.get("/{dataset_id:path}/scenario")
 async def get_scenario(dataset_id: str):
     """시나리오 계획과 에피소드별 결과 — 에피소드 화면의 실패·미결 표시 (scenario-designer §8-3).

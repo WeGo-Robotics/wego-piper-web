@@ -175,6 +175,7 @@ def main() -> None:
     parser.add_argument("--fps", type=int, default=20)
     parser.add_argument("--config-overrides", default="{}",
                         help="UI 슬라이더 시작값 JSON (필터·청크·fps). 실시간 변경과 같은 경로로 적용된다")
+    parser.add_argument("--start-pose", default="", help="시작 전에 팔을 보낼 초기 자세 JSON (feature/start-pose.md)")
     parser.add_argument("--debug", action="store_true", help="주고받은 모든 데이터를 별도 폴더에 기록")
     args = parser.parse_args()
 
@@ -229,6 +230,11 @@ def main() -> None:
     robot_cfg, effective_type = build_robot_config(
         args.robot_type, args.robot_port, args.robot_ports, cameras_cfg)
     robot = make_robot_from_config(robot_cfg)
+    import start_pose
+
+    _start_pose = start_pose.parse(args.start_pose)
+    if _start_pose is not None:
+        start_pose.split(robot, _start_pose)      # 이름이 안 맞으면 연결하기 전에 죽는다
     robot.connect()
     logger.info("Robot connected: %s (%d motors)", effective_type, len(robot.action_features))
     lerobot_features = map_robot_keys_to_lerobot_features(robot)
@@ -495,6 +501,10 @@ def main() -> None:
     _interp_to: dict[str, float] | None = None  # 보간: 목표점
     _interp_progress: int = 0  # 보간: 현재 진행
 
+    # 초기 자세 — 액션 수신 스레드를 풀기 전이라 낡은 청크가 쌓이지 않는다
+    if _start_pose is not None:
+        start_pose.go(robot, _start_pose, stop=lambda: not running or shutdown_event.is_set())
+
     start_barrier.wait()
     logger.info("Control loop starting (fps=%d)", args.fps)
 
@@ -522,7 +532,7 @@ def main() -> None:
         while running and not shutdown_event.is_set():
             loop_start = time.perf_counter()
 
-            # 원위치+리셋: 원점 복귀 + 액션 큐/필터 상태 초기화 후 새로 시작.
+            # 원위치+리셋: 초기 자세(없으면 원점) 복귀 + 액션 큐/필터 상태 초기화 후 새로 시작.
             # (pause 상태와 무관하게 최상단에서 처리하고, 리셋 후 자동 재개)
             if _reset_requested:
                 _reset_requested = False
@@ -543,10 +553,9 @@ def main() -> None:
                     "joints": [], "action": [], "task": _current_task,
                     "paused": False, "resetting": True,
                 }), flush=True)
-                # 원점 복귀 (단계별 파킹, 블로킹 ~수초) — bi 로봇은 양팔 병렬
+                # 복귀 (단계별 파킹, 블로킹 ~수초) — bi 로봇은 양팔 병렬
                 try:
-                    from parking_controller import ParkingController
-                    ParkingController(robot).run()
+                    start_pose.home(robot, _start_pose, stop=lambda: not running or shutdown_event.is_set())
                 except Exception as e:
                     logger.warning("Reset homing failed: %s", e)
                 _paused = False

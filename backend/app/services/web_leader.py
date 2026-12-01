@@ -446,6 +446,16 @@ class WebLeader:
             self.integ.start_homing(dict(PARKING))
         return True
 
+    def place(self, pose: dict[str, float]) -> None:
+        """내는 자세를 **즉시** 여기로. 팔로워를 놓은 뒤(발행만)에만 — 릴레이 중이면 팔이 튄다."""
+        with self._lock:
+            if self.integ is None or self.relaying():
+                return
+            self.integ.homing = self.integ.gripper_snap = self.integ.gripper_ramp_to = None
+            self.integ.pose.update(pose)
+            if self.integ.mode == "ee":
+                self.integ._ensure_ee()
+
     def release_follower(self) -> bool:
         """릴레이만 끝낸다 — 세그먼트는 계속 발행한다. 수집이 팔을 넘겨받을 때."""
         from app.services.relay import relays

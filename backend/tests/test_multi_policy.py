@@ -85,7 +85,7 @@ def test_extra_policy_argument():
     assert parse_extra("", "main") == []
     got = parse_extra(json.dumps([{"name": "place_a", "path": "/ck"}]), "pick")
     assert got == [{"name": "place_a", "path": "/ck", "action_space": "absolute", "delta_spec": {},
-                    "target_spec": None, "cameras": {}}]
+                    "target_spec": None, "start_pose": None, "cameras": {}}]
     linked = parse_extra(json.dumps([{"name": "a", "path": "/x", "cameras": {"hand": "left_hand", "top": "top"}}]), "p")
     assert linked[0]["cameras"] == {"hand": "left_hand"}, "이름이 같은 것은 잇기가 아니다"
     for bad in ([{"name": "pick", "path": "/x"}],                         # 첫 정책과 겹친다
@@ -247,7 +247,7 @@ def test_extra_policies_carry_their_specs_in_the_wrappers_shape(tmp_path, lerobo
     args = _args(pick, [("place_a", place)], name="pick")
     raw = args[args.index("--extra-policies") + 1]
     assert parse_extra(raw, "pick") == [{"name": "place_a", "path": str(place), "action_space": "absolute",
-                                         "delta_spec": {}, "target_spec": None, "cameras": {}}]
+                                         "delta_spec": {}, "target_spec": None, "start_pose": None, "cameras": {}}]
 
 
 def test_a_delta_extra_carries_its_delta_spec(tmp_path, lerobot_home):

@@ -14,6 +14,7 @@ import ParamSlider from '../components/ParamSlider'
 import PresetBar from '../components/PresetBar'
 import LogViewer from '../components/LogViewer'
 import EvalPanel from '../components/EvalPanel'
+import StartPoseToggle from '../components/StartPoseToggle'
 import CameraProfilePicker from '../components/CameraProfilePicker'
 import { useSystemMessage } from '../components/SystemMessages'
 import LightStrip from '../components/LightStrip'
@@ -231,6 +232,7 @@ export default function InferencePage() {
   const [policyType, setPolicyType] = useState('smolvla')
   const [actionsPerChunk, setActionsPerChunk] = useState(100)
   const [debugMode, setDebugMode] = useState(false)
+  const [startPose, setStartPose] = useState(true)
   const [processState, setProcessState] = useState<ProcessState>('idle')
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null)
   const [paused, setPaused] = useState(false)
@@ -490,13 +492,13 @@ export default function InferencePage() {
             inference_mode: inferenceMode, device, server_address: serverAddress,
             policy_type: policyType, actions_per_chunk: actionsPerChunk,
             aggregate_fn: aggregateFn, offset_correction: offsetCorrection,
-            smoothing, smoothing_window: smoothingWindow, debug_mode: debugMode,
+            smoothing, smoothing_window: smoothingWindow, debug_mode: debugMode, start_pose: startPose,
             ...slotRequest(policyName, extraPolicies, models, selectedModelData),
           }).then((r) => { if (!cliEdited) setCliArgs(r.command) }).catch(() => {})
         }
       }
     }).catch(() => {})
-  }, [selectedModel, selectedFollower, robotMode, leftFollower, rightFollower, cameraMapping, mappedDims, inferenceMode, device, serverAddress, policyType, actionsPerChunk, aggregateFn, offsetCorrection, smoothing, smoothingWindow, debugMode, policyName, extraPolicies, models, cameraKey])
+  }, [selectedModel, selectedFollower, robotMode, leftFollower, rightFollower, cameraMapping, mappedDims, inferenceMode, device, serverAddress, policyType, actionsPerChunk, aggregateFn, offsetCorrection, smoothing, smoothingWindow, debugMode, startPose, policyName, extraPolicies, models, cameraKey])
 
   const saveSelectionRef = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => {
@@ -517,6 +519,7 @@ export default function InferencePage() {
       const r = await api.post<{
         camera_profile?: { warnings?: string[] } | null
         arm_reset?: { warnings?: string[] } | null
+        start_pose?: { warnings?: string[] }
         cameras?: { warnings?: string[] } | null
       }>('/models/inference/start', {
         checkpoint_path: ckpt,
@@ -535,10 +538,13 @@ export default function InferencePage() {
         smoothing,
         smoothing_window: smoothingWindow,
         debug_mode: debugMode,
+        start_pose: startPose,
         ...slotRequest(policyName, extraPolicies, models, selectedModelData),
       })
       // 프로파일이 못 덮은 카메라, 리셋이 드러낸 관절 슬립 — 문구는 백엔드가 만든다
       for (const w of r.camera_profile?.warnings ?? [])
+        notify({ level: 'warn', text: w, source: t('추론') })
+      for (const w of r.start_pose?.warnings ?? [])
         notify({ level: 'warn', text: w, source: t('추론') })
       for (const w of r.arm_reset?.warnings ?? [])
         notify({ level: 'warn', text: w, source: t('추론') })
@@ -559,7 +565,7 @@ export default function InferencePage() {
         inference_mode: inferenceMode, device, server_address: serverAddress,
         policy_type: policyType, actions_per_chunk: actionsPerChunk,
         aggregate_fn: aggregateFn, offset_correction: offsetCorrection,
-        smoothing, smoothing_window: smoothingWindow,
+        smoothing, smoothing_window: smoothingWindow, start_pose: startPose,
         ...slotRequest(policyName, extraPolicies, models, selectedModelData),
       }).then((r) => setCliArgs(r.command)).catch(() => {})
     }
@@ -750,6 +756,8 @@ export default function InferencePage() {
                     {t('델타로 학습한 것으로 보이는데 학습 데이터셋이 없어 확인할 수 없습니다 — 시작하지 않습니다')}
                   </p>
                 )}
+                <StartPoseToggle kind="models" id={selectedModel} bimanual={robotMode === 'bimanual'}
+                  checked={startPose} onChange={setStartPose} />
                 <div className="flex items-center gap-2 text-xs">
                   <span className="text-neutral-400">{t('관절:')}</span>
                   <span>{t('{state_dim}개', { state_dim: reqs.state_dim })}</span>
@@ -979,7 +987,7 @@ export default function InferencePage() {
             onClick={(e) => e.stopPropagation()}>
             <h3 className="text-lg font-semibold">{t('원위치 + 리셋')}</h3>
             <p className="text-sm text-neutral-300">
-              {t('로봇을 원위치로 되돌리고 액션 버퍼를 비운 뒤 추론을 새로 시작합니다. 팔이 크게 움직입니다. 진행할까요?')}
+              {t('로봇을 기록된 초기 자세(없으면 기본 파킹 자세)로 되돌리고 액션 버퍼를 비운 뒤 추론을 새로 시작합니다. 팔이 크게 움직이고, 초기 자세의 그리퍼가 열려 있으면 쥐고 있던 물건을 놓칩니다. 진행할까요?')}
             </p>
             <div className="flex justify-end gap-2">
               <button onClick={() => setShowResetConfirm(false)}

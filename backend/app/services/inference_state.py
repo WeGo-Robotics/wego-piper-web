@@ -30,16 +30,24 @@ class RunningPolicy:
     policies: dict[str, str] = field(default_factory=dict)   # 이름 → 체크포인트. 직접 편집한 인자면 비어 있다
     active: str = ""                                          # 지금 정책 이름
     holding: bool = False                                     # 마지막 액션 유지 중
+    #: 정책 이름 → 원위치+리셋이 가는 자리 {iface: {joint1..6, gripper}}. 없는 이름은 기본 파킹 자세다
+    homes: dict[str, dict] = field(default_factory=dict)
+
+    @property
+    def home(self) -> dict[str, dict[str, float]] | None:
+        return self.homes.get(self.active)
 
 
 _running: RunningPolicy | None = None
 
 
 def set_running(policy_type: str, checkpoint_path: str,
-                policies: dict[str, str] | None = None, active: str = "") -> None:
+                policies: dict[str, str] | None = None, active: str = "",
+                homes: dict[str, dict] | None = None) -> None:
     global _running
     _running = RunningPolicy(policy_type=policy_type, checkpoint_path=checkpoint_path,
-                             policies=dict(policies or {}), active=active)
+                             policies=dict(policies or {}), active=active,
+                             homes=dict(homes or {}))
     logger.info("추론 정책 기록: %s (%s)%s", policy_type, checkpoint_path,
                 f" — 정책 {', '.join(_running.policies)}" if len(_running.policies) > 1 else "")
 

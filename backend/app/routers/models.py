@@ -13,7 +13,7 @@ from app.core.cli_mapping import (
 )
 from app.core.config import settings
 from app.core.inference_params import PARAM_SPEC, foreign_to
-from app.services import action_space, slot_cameras, target_input, train_cameras
+from app.services import action_space, slot_cameras, start_pose, target_input, train_cameras
 from app.core.policies import takes_language
 from app.services.exclusivity import Activity, require_idle
 from app.services.camera_config import (
@@ -98,15 +98,19 @@ async def inference_policy():
 
     정책을 여럿 올렸으면(feature/multi-policy.md) `policies`(이름 → 체크포인트)·`active`·`holding` 이 같이
     나가고 `checkpoint_path` 는 지금 정책의 것이다. `active` 는 wrapper 가 갈아끼운 뒤에 바뀐다.
+
+    `reset_pose` 는 원위치+리셋이 가는 자리 `{iface: {joint1..6, gripper}}` — null 이면 기본 파킹 자세다
+    (feature/start-pose.md).
     """
     cur = inference_state.get()
     if cur is None:
         return {"running": False, "type": None, "takes_language": None, "checkpoint_path": None,
-                "policies": {}, "active": None, "holding": False}
+                "policies": {}, "active": None, "holding": False, "reset_pose": None}
     return {"running": True, "type": cur.policy_type or None,
             "takes_language": takes_language(cur.policy_type) if cur.policy_type else None,
             "checkpoint_path": cur.policies.get(cur.active, cur.checkpoint_path) or None,
-            "policies": dict(cur.policies), "active": cur.active or None, "holding": cur.holding}
+            "policies": dict(cur.policies), "active": cur.active or None, "holding": cur.holding,
+            "reset_pose": cur.home}
 
 
 def _get_first_ready_follower_port() -> str | None:
@@ -182,6 +186,17 @@ def _target_for(body) -> dict:
     return info
 
 
+def _start_pose_for(body) -> tuple[dict | None, str]:
+    """(보낼 초기 자세, 못 보내는 이유) — services/start_pose.py. 막지 않는다: 없으면 예전처럼 기본 자세다."""
+    return _start_pose_of(body, body.checkpoint_path)
+
+
+def _start_pose_of(body, checkpoint: str) -> tuple[dict | None, str]:
+    if not getattr(body, "start_pose", True) or not checkpoint:
+        return None, ""
+    return start_pose.for_robot(start_pose.of_checkpoint(Path(checkpoint)), bimanual=len(body.robot_ports) >= 2)
+
+
 def _build_args_for(body, robot_type: str, robot_port: str | None) -> list[str]:
     """추론 CLI 인자 생성 — `/inference/preview` 와 `/inference/start` 가 함께 쓴다.
 
@@ -201,6 +216,7 @@ def _build_args_for(body, robot_type: str, robot_port: str | None) -> list[str]:
     space = _action_space_for(body)
     target = _target_for(body)
     is_bimanual = len(body.robot_ports) >= 2
+    pose, _ = _start_pose_for(body)
 
     # ⚠ **언어를 안 받는 정책에는 `task` 를 아예 안 싣는다.**
     # 화면은 ACT 일 때 입력란을 감추지만 값은 localStorage 에 남아 계속 실려 왔다.
@@ -249,6 +265,8 @@ def _build_args_for(body, robot_type: str, robot_port: str | None) -> list[str]:
             params["cameras"] = cameras
         if is_bimanual:
             params["robot_ports"] = body.robot_ports
+        if pose:
+            params["start_pose"] = pose
         return build_grpc_client_args(params)
 
     params = {
@@ -268,6 +286,8 @@ def _build_args_for(body, robot_type: str, robot_port: str | None) -> list[str]:
     # 목표 입력이면 사양을 싣는다. 아니면 아무것도 안 붙어 기존 명령이 한 글자도 안 바뀐다
     if target["input"] == target_input.TARGET_V1:
         params["target_spec"] = target["spec"]
+    if pose:
+        params["start_pose"] = pose
     if cameras:
         params["cameras"] = cameras
     if is_bimanual:
@@ -370,7 +390,8 @@ def _extra_policies_for(body) -> list[dict]:
         target = target_input.resolve(Path(x.checkpoint_path))
         if target["input"] == target_input.UNKNOWN:
             raise HTTPException(400, target_input.unknown_message(target))
-        out.append({"name": x.name, "path": x.checkpoint_path, "space": space, "target": target, "reads": reads})
+        out.append({"name": x.name, "path": x.checkpoint_path, "space": space, "target": target, "reads": reads,
+                    "start_pose": _start_pose_of(body, x.checkpoint_path)[0]})
     return out
 
 
@@ -381,6 +402,7 @@ def _extra_policies_arg(extras: list[dict]) -> str:
         "action_space": x["space"]["action_space"],
         "delta_spec": x["space"]["spec"] if x["space"]["action_space"] == action_space.DELTA_V1 else {},
         "target_spec": x["target"]["spec"] if x["target"]["input"] == target_input.TARGET_V1 else None,
+        "start_pose": x["start_pose"],
         "cameras": slot_cameras.aliases(x["reads"]),
     } for x in extras], ensure_ascii=False, separators=(",", ":"))
 
@@ -455,6 +477,17 @@ async def get_model_notes(model_id: str):
     return read_notes(Path(model["path"]), kind="model")
 
 
+@router.get("/{model_id:path}/start-pose")
+def get_model_start_pose(model_id: str, bimanual: bool = False):
+    """이 체크포인트의 초기 자세와, 지금 로봇에 못 쓰면 그 이유 (feature/start-pose.md)."""
+    model = get_model(model_id)
+    if not model:
+        raise HTTPException(404, "Model not found")
+    got = start_pose.of_checkpoint(Path(model["path"])) if model.get("path") else None
+    pose, note = start_pose.for_robot(got, bimanual=bimanual)
+    return {"record": got, "pose": pose, "note": note}
+
+
 @router.put("/{model_id:path}/notes")
 async def put_model_notes(model_id: str, body: ModelNotesRequest):
     from pathlib import Path
@@ -513,6 +546,7 @@ async def upload_model_to_hub(model_id: str, body: ModelUploadRequest):
     #   허브에서 받은 모델의 폴더는 HF 캐시 스냅샷이라 거기 쓰면 공유 캐시를 고친다
     if model_dir.name == "pretrained_model":
         ensure_readme(model_dir, repo_id, model.get("notes") or {})
+        start_pose.remember(model_dir, start_pose.of_checkpoint(model_dir))
     args = [hf_cli, "upload", repo_id, str(model_dir), ".", "--repo-type=model",
             f"--commit-message=Upload {model_id}"]
     if body.private:
@@ -558,6 +592,8 @@ class InferenceStartRequest(BaseModel):
     smoothing: str = "none"
     smoothing_window: int = 5
     debug_mode: bool = False
+    # 체크포인트의 초기 자세로 팔을 보내고 시작한다 (feature/start-pose.md). 기록이 없으면 아무 일도 없다
+    start_pose: bool = True
     # 정책 여럿 (feature/multi-policy.md) — 같은 프로세스에 올려 두고 `POST /api/params/policy` 로 바꿔 쓴다.
     # 첫 정책은 `checkpoint_path` 이고 이름이 `policy_name`. 로컬 모드만
     policy_name: str = DEFAULT_POLICY_NAME
@@ -581,6 +617,8 @@ class InferencePreviewRequest(BaseModel):
     actions_per_chunk: int = 100
     params: dict = {}
     debug_mode: bool = False
+    # 체크포인트의 초기 자세로 팔을 보내고 시작한다 (feature/start-pose.md). 기록이 없으면 아무 일도 없다
+    start_pose: bool = True
     # 미리보기가 실제 실행과 같은 명령을 보이게 — 시작 요청과 같은 필드
     policy_name: str = DEFAULT_POLICY_NAME
     extra_policies: list[ExtraPolicy] = []
@@ -689,6 +727,7 @@ async def start_inference(body: InferenceStartRequest):
         action_space.remember(Path(x["path"]), x["space"])
         target_input.remember(Path(x["path"]), x["target"])
         train_cameras.remember(Path(x["path"]), x["trained"])
+        start_pose.remember(Path(x["path"]), start_pose.of_checkpoint(Path(x["path"])))
 
     slip_warns = _clear_arm_errors("inference-start", follower_ifaces)
 
@@ -705,6 +744,8 @@ async def start_inference(body: InferenceStartRequest):
         target_input.remember(Path(body.checkpoint_path), target)
         # 학습 카메라도 같은 이유로 — 데이터셋을 지운 뒤에도 해상도 대조가 된다
         train_cameras.remember(Path(body.checkpoint_path), trained)
+        start_pose.remember(Path(body.checkpoint_path), start_pose.of_checkpoint(Path(body.checkpoint_path)))
+    pose, pose_note = _start_pose_for(body)
 
     env_extra = {"PIPER_DEBUG_DIR": settings.debug_dir} if body.debug_mode else None
     try:
@@ -716,11 +757,12 @@ async def start_inference(body: InferenceStartRequest):
     inference_state.set_running(
         body.policy_type, body.checkpoint_path,
         policies={body.policy_name: body.checkpoint_path, **{x["name"]: x["path"] for x in extras}},
-        active=body.policy_name)
+        active=body.policy_name, homes=start_pose.homes_of_args(args))
     return {"status": "started", "pid": process_manager.pid, "args": args,
             "mode": body.inference_mode, "camera_profile": profile_report,
             "arm_reset": {"warnings": slip_warns},
-            "cameras": {"warnings": cam_warnings}}
+            "cameras": {"warnings": cam_warnings},
+            "start_pose": {"pose": pose, "warnings": [pose_note] if pose_note else []}}
 
 
 @router.post("/inference/start-custom")
@@ -791,7 +833,10 @@ async def start_inference_custom(body: InferenceStartCustomRequest):
     # ⚠ 손으로 편집한 인자라 **정책을 확실히 알 수 없다.** 추측해서 적으면
     #   오케스트레이터가 그 추측 위에서 판단하게 된다 — 모른다고 남기는 편이
     #   낫다. `policy_type=""` 이면 아래 가드가 "확인 불가" 로 막는다.
-    inference_state.set_running("", "")
+    # 초기 자세만은 인자에 그대로 적혀 있다. 지금 정책 이름을 모르므로 첫 정책의 것을 빈 이름에 둔다.
+    homes = start_pose.homes_of_args(body.args)
+    first = next((body.args[i + 1] for i, a in enumerate(body.args[:-1]) if a == "--policy-name"), "main")
+    inference_state.set_running("", "", homes={"": homes[first]} if first in homes else None)
     return {"status": "started", "pid": process_manager.pid, "args": body.args}
 
 
