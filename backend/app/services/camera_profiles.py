@@ -112,31 +112,233 @@ def capture(cameras: list) -> dict:
     return {"cameras": out}
 
 
-def match(entries: list[dict], cameras: list) -> dict[str, dict]:
-    """프로파일 항목 ↔ 지금 보이는 카메라. 반환은 `{cam_id: entry}`.
+def bind(entries: list[dict], cameras: list) -> list[tuple]:
+    """항목마다 **어느 카메라에, 무엇으로** 붙는가 — `[(cam | None, how)]`, 항목 순서 그대로.
 
     키가 최우선이고, 못 맞추면 `last_dev` → 이름 순으로 내려간다.
-    **이름 폴백은 후보가 하나일 때만** — 같은 모델 두 대에 엉뚱하게 붙느니
-    안 붙는 게 낫다.
+    **이름 폴백은 후보가 하나일 때만**(카메라도, 그 이름의 항목도) — 같은 모델 두 대에
+    엉뚱하게 붙느니 안 붙는 게 낫다.
+
+    `how` 는 `"key"` · `"last_dev"` · `"name"` · `""`(못 붙음). 화면이 이걸 보여 주는
+    이유: 다른 기계에서 가져온 프로파일은 시리얼이 달라 **키로는 하나도 안 붙는다.**
+    안 붙은 것과 이름으로 겨우 붙은 것을 사람이 구별할 수 있어야 한다.
+
+    ⚠ **단서가 센 것부터, 항목 전체를 훑는다**(키 → `last_dev` → 이름). 항목 순서대로
+    한 번에 정하면 앞 항목의 이름 폴백이 뒤 항목의 키 짝을 가로챈다 — 같은 모델이 한 대뿐인
+    기계에 그 모델 항목이 둘(하나는 남의 기계 것) 있으면 [지금 적용]은 남의 값을, 연결 시
+    자동 적용(`controls_for`, 키만 본다)은 제 값을 넣는다.
     """
-    by_key = {c.profile_key: c for c in cameras}
-    by_id = {c.id: c for c in cameras}
-    out: dict[str, dict] = {}
+    out: list[tuple] = [(None, "")] * len(entries)
     used: set[str] = set()
 
-    for entry in entries:
-        m = entry.get("match") or {}
-        cam = by_key.get(entry.get("key", ""))
-        if cam is None:
-            cam = by_id.get(m.get("last_dev", ""))
-        if cam is None:
-            name = m.get("name", "")
-            hits = [c for c in cameras if c.name == name and c.id not in used]
-            cam = hits[0] if len(hits) == 1 else None
-        if cam is None or cam.id in used:
+    def take(i: int, cam, how: str) -> None:
+        if cam is not None and cam.id not in used and out[i][0] is None:
+            used.add(cam.id)
+            out[i] = (cam, how)
+
+    by_key = {c.profile_key: c for c in cameras}
+    for i, entry in enumerate(entries):
+        take(i, by_key.get(entry.get("key", "")), "key")
+    by_id = {c.id: c for c in cameras}
+    for i, entry in enumerate(entries):
+        take(i, by_id.get((entry.get("match") or {}).get("last_dev", "")), "last_dev")
+    # 이름은 **양쪽 다 하나일 때만** — 남은 카메라가 하나여도 그 이름의 항목이 둘이면
+    # 어느 항목의 값인지 알 수 없다(양팔 기계의 프로파일을 한 팔 기계로 가져온 경우).
+    waiting: dict[str, list[int]] = {}
+    for i, entry in enumerate(entries):
+        if out[i][0] is None:
+            waiting.setdefault((entry.get("match") or {}).get("name") or "", []).append(i)
+    for name, idxs in waiting.items():
+        hits = [c for c in cameras if c.name == name and c.id not in used]
+        if name and len(idxs) == 1 and len(hits) == 1:
+            take(idxs[0], hits[0], "name")
+    return out
+
+
+def match(entries: list[dict], cameras: list) -> dict[str, dict]:
+    """프로파일 항목 ↔ 지금 보이는 카메라. 반환은 `{cam_id: entry}`. 규칙은 `bind` 한 벌."""
+    return {cam.id: entry
+            for entry, (cam, _) in zip(entries, bind(entries, cameras)) if cam is not None}
+
+
+def bindings(entries: list[dict], cameras: list) -> list[dict | None]:
+    """화면용 — 항목마다 이 기계의 어느 카메라에 붙는지. 못 붙으면 `None`.
+
+    `auto` 는 **연결 시 자동 적용이 되는가**다. `controls_for` 는 카메라 한 대만 보므로
+    이름으로 넘겨짚지 않는다(키·`last_dev` 만). 이름으로 붙은 항목은 [지금 적용]·작업
+    프로파일로는 들어가지만 카메라를 열 때는 안 들어간다 — 그 차이를 숨기면
+    "적용은 됐는데 다음 날 값이 다르다" 가 된다.
+    """
+    out: list[dict | None] = []
+    for cam, how in bind(entries, cameras):
+        out.append(None if cam is None else {
+            "cam_id": cam.id, "display_name": cam.label or cam.name,
+            "how": how, "auto": how in ("key", "last_dev"),
+        })
+    return out
+
+
+def identities(cameras: list) -> list[dict]:
+    """이 기계의 카메라마다 프로파일 항목이 가리킬 **신원**(`key`·`match`).
+
+    다른 기계에서 온 항목을 이 기계의 카메라로 옮겨 붙일 때 쓴다. 화면이 키를
+    조립하지 않게 하려는 것이다 — 키 규칙(`profile_key`)이 두 곳에 있으면 한쪽만 바뀐다.
+    """
+    out = []
+    for cam in cameras:
+        e = _entry_for(cam)
+        out.append({"cam_id": cam.id, "display_name": cam.label or cam.name,
+                    "key": e["key"], "match": e["match"]})
+    return out
+
+
+# ── 파일로 주고받기 ──
+#
+# 가상환경의 [환경 불러오기/내보내기]와 같은 모양이다 (사용자 요청 2026-12-01).
+# 프로파일은 이미 파일 하나(`presets/camera/<이름>.json`)라서, 그 내용을 그대로 내려받고
+# 그대로 올리면 기계 사이 이사·공유·백업이 한 가지 동작이 된다.
+
+MAX_FILE_BYTES = 256 * 1024
+
+_MATCH_FIELDS = ("cam_type", "usb_port", "name", "serial", "stream_type", "last_dev")
+
+
+class ProfileFileError(ValueError):
+    """받은 파일이 프로파일이 아니거나 깨졌다. 라우터가 400 으로 바꾼다."""
+
+
+class ProfileNotFound(ProfileFileError):
+    """내보낼 프로파일이 없다. 라우터가 404 로 바꾼다."""
+
+
+def export_text(name: str) -> str:
+    """**내보내기** — 파일로 내려받을 내용. 들여쓰기를 남겨 사람이 열어 고칠 수 있게.
+
+    디스크의 파일과 달리 `domain` 을 **싣는다.** 디스크에서는 경로가 도메인을 말하지만
+    내려받은 파일에는 경로가 없다 — 로봇·학습 프리셋 파일을 잘못 올렸을 때 알아볼 단서다.
+    """
+    try:
+        preset = presets.get(DOMAIN, name)
+    except presets.PresetError as exc:
+        raise ProfileFileError(str(exc))
+    if preset is None:
+        raise ProfileNotFound("프로파일을 찾을 수 없습니다")
+    return json.dumps(preset.to_dict(), ensure_ascii=False, indent=2)
+
+
+def _clean_entry(raw, index: int, dropped: list[str]) -> dict:
+    """파일의 항목 하나를 저장할 모양으로. 모르는 필드는 버리고 값은 숫자만 받는다."""
+    n = index + 1
+    if not isinstance(raw, dict):
+        raise ProfileFileError(f"{n}번째 카메라 항목이 객체가 아닙니다")
+
+    def shape(field: str, kind) -> None:
+        if not isinstance(raw.get(field) or kind(), kind):
+            raise ProfileFileError(f"{n}번째 카메라 항목의 {field} 모양이 올바르지 않습니다")
+
+    shape("key", str)
+    shape("match", dict)
+    shape("stream", dict)
+    shape("controls", dict)
+    key = raw.get("key") or ""
+
+    m = raw.get("match") or {}
+    match_out = {f: (None if m.get(f) is None else str(m.get(f))) for f in _MATCH_FIELDS}
+
+    s = raw.get("stream") or {}
+    stream_out: dict = {}
+    for f in ("width", "height", "fps"):
+        v = s.get(f)
+        if v is not None and not _is_number(v):
+            raise ProfileFileError(f"{n}번째 카메라 항목의 {f} 값이 숫자가 아닙니다")
+        stream_out[f] = None if v is None else int(v)
+    stream_out["fourcc"] = None if s.get("fourcc") is None else str(s.get("fourcc"))
+
+    controls_out: dict = {}
+    for cname, value in (raw.get("controls") or {}).items():
+        if cname in SKIP_CONTROLS:
+            # 캡처가 안 담는 값은 파일로도 안 받는다 — `depth_units` 가 손으로 고친
+            # 파일을 타고 들어오면 깊이 스케일(데이터셋 계약)이 조명 프로파일에 묶인다.
+            dropped.append(f"{key or n}: {cname}")
             continue
-        used.add(cam.id)
-        out[cam.id] = entry
+        if not _is_number(value):
+            raise ProfileFileError(f"{n}번째 카메라 항목의 {cname} 값이 숫자가 아닙니다")
+        controls_out[str(cname)] = _num(value)
+    return {"key": key, "match": match_out, "stream": stream_out, "controls": controls_out}
+
+
+def _is_number(value) -> bool:
+    """유한한 숫자인가. ⚠ **bool 은 뺀다** — int 의 하위형이라 그냥 두면 통과한다.
+
+    `true` 를 1 로 받으면 menu 컨트롤(`auto_exposure`: 1=수동, 3=자동)에서 뜻이 뒤집힌 채
+    조용히 들어간다. NaN·무한대는 장치로 가면 무슨 값이 될지 드라이버만 안다.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return value == value and value not in (float("inf"), float("-inf"))
+
+
+def _free_name(wanted: str) -> str:
+    """안 겹치는 이름 — **가져오기는 추가다.** 같은 이름이 있으면 `이름 (2)` 로 늘린다.
+
+    덮어쓰면 이 기계에서 다듬어 온 값이 다른 기계의 같은 이름 파일에 말없이 사라진다.
+    """
+    wanted = wanted.strip()
+    if not wanted:
+        raise ProfileFileError("프로파일 이름이 없습니다 — 파일에 name 을 적으세요")
+    try:
+        name, n = wanted, 2
+        while presets.get(DOMAIN, name) is not None:
+            suffix = f" ({n})"
+            name, n = wanted[:64 - len(suffix)].rstrip() + suffix, n + 1
+        return name
+    except presets.PresetError:
+        raise ProfileFileError(
+            f"프로파일 이름으로 쓸 수 없습니다: {wanted!r} — 파일의 name 을 고치세요")
+
+
+def import_text(text: str, fallback_name: str = "") -> dict:
+    """**불러오기** — 파일 내용을 받아 검사하고 새 프로파일로 저장한다.
+
+    ⚠ 검사를 통과해야 디스크에 닿는다. 다른 기계에서 왔거나 손으로 고친 파일이라
+    깨져 있을 수 있고, 여기 저장된 값은 **연결할 때 장치로 들어간다.**
+
+    **활성으로 지정하지 않는다** — 캡처와 다르다. 캡처는 방금 이 장치에서 읽은 값이지만
+    파일은 어느 카메라의 값인지 여기서 확인되지 않았다. 사람이 보고 고른다.
+
+    이름은 파일의 `name`, 없으면 `fallback_name`(올린 파일 이름). 디스크의
+    `presets/camera/*.json` 을 그대로 올려도 받는다(`domain` 이 없는 모양).
+    """
+    if len(text.encode("utf-8")) > MAX_FILE_BYTES:
+        raise ProfileFileError(f"프로파일 파일이 너무 큽니다 ({MAX_FILE_BYTES // 1024}KB 넘음)")
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ProfileFileError(f"JSON 을 읽을 수 없습니다 ({exc.lineno}번째 줄): {exc.msg}")
+    if not isinstance(raw, dict):
+        raise ProfileFileError("프로파일이 JSON 객체가 아닙니다")
+    domain = raw.get("domain")
+    if domain is not None and domain != DOMAIN:
+        raise ProfileFileError(f"카메라 프로파일 파일이 아닙니다 (domain: {domain})")
+    values = raw.get("values")
+    cams = values.get("cameras") if isinstance(values, dict) else None
+    if not isinstance(cams, list):
+        raise ProfileFileError("카메라 프로파일 파일이 아닙니다 (values.cameras 가 없음)")
+    if not cams:
+        raise ProfileFileError("프로파일에 카메라 항목이 없습니다")
+
+    dropped: list[str] = []
+    entries = [_clean_entry(e, i, dropped) for i, e in enumerate(cams)]
+    wanted = raw.get("name") if isinstance(raw.get("name"), str) else ""
+    name = _free_name(wanted or fallback_name)
+    note = raw.get("note") if isinstance(raw.get("note"), str) else ""
+    try:
+        preset = presets.save(DOMAIN, name, {"cameras": entries}, scope="device", note=note)
+    except presets.PresetError as exc:
+        raise ProfileFileError(str(exc))
+    out = preset.to_dict()
+    out["dropped"] = dropped
+    out["warnings"] = validate(entries)
     return out
 
 

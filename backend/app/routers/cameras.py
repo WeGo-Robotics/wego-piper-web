@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import Response
+from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel
 
 from app.services.camera_manager import camera_manager
@@ -478,10 +478,54 @@ class ProfileValidateRequest(BaseModel):
 
 @router.post("/profiles/validate")
 async def validate_profile(body: ProfileValidateRequest):
-    """프로파일 값의 재현성 검토 (저장 안 된 편집분도 받는다 — 순수 함수라 싸다)."""
+    """프로파일 값의 검토 (저장 안 된 편집분도 받는다 — 장치를 안 만져 싸다).
+
+    - `warnings` — 재현성 (자동인 채 저장됐나, 값이 빠졌나)
+    - `bindings` — 항목마다 **이 기계의 어느 카메라에 붙는가**. 다른 기계에서 불러온
+      프로파일은 시리얼이 달라 하나도 안 붙을 수 있다
+    - `cameras` — 항목을 옮겨 붙일 수 있는 이 기계의 카메라와 그 신원(`key`·`match`)
+    """
     from app.services import camera_profiles
 
-    return {"warnings": camera_profiles.validate(body.cameras)}
+    cams = _cams([])
+    return {
+        "warnings": camera_profiles.validate(body.cameras),
+        "bindings": camera_profiles.bindings(body.cameras, cams),
+        "cameras": camera_profiles.identities(cams),
+    }
+
+
+class ProfileImportRequest(BaseModel):
+    text: str
+    # 올린 파일의 이름(확장자 뺀 것). 파일 안에 name 이 없을 때만 쓴다
+    filename: str = ""
+
+
+@router.post("/profiles/import")
+async def import_profile(body: ProfileImportRequest):
+    """프로파일 불러오기 — 파일 내용을 받아 새 프로파일로. 겹치면 덮지 않고 이름을 늘린다.
+
+    장치를 안 만진다(저장만 한다) — 그래서 녹화·추론 중에도 받는다. 활성 지정도 안 한다.
+    """
+    from app.services import camera_profiles
+
+    try:
+        return await asyncio.to_thread(camera_profiles.import_text, body.text, body.filename)
+    except camera_profiles.ProfileFileError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/profiles/{name}/export", response_class=PlainTextResponse)
+async def export_profile(name: str):
+    """프로파일 내보내기 — 파일로 저장할 내용 그대로."""
+    from app.services import camera_profiles
+
+    try:
+        return await asyncio.to_thread(camera_profiles.export_text, name)
+    except camera_profiles.ProfileNotFound as e:
+        raise HTTPException(404, str(e))
+    except camera_profiles.ProfileFileError as e:
+        raise HTTPException(400, str(e))
 
 
 class ProfileApplyRequest(BaseModel):

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../services/api'
 import { useSystemMessage } from './SystemMessages'
 import { useT } from '../i18n'
@@ -14,7 +14,13 @@ import { useT } from '../i18n'
  *
  * 값의 뜻은 백엔드와 같다 (`camera_profiles.py`): 항목(entry)은 카메라 한 대,
  * `controls` 는 이름→숫자, `match` 는 어느 장치에 붙일지의 단서다. `match` 는
- * 여기서 안 고친다 — 손으로 고칠 물건이 아니라 재캡처로 다시 만드는 것이다.
+ * **손으로 안 고친다** — 재캡처로 다시 만들거나, 아래처럼 이 기계의 카메라를 골라 옮긴다.
+ *
+ * **파일로 주고받기** (불러오기/내보내기) — 가상환경과 같은 모양이다. 프로파일이 이미
+ * 파일 하나라서 그 내용을 그대로 내려받고 그대로 올린다. 다른 기계에서 온 프로파일은
+ * 시리얼이 달라 **키로는 하나도 안 붙는다** — 그래서 항목마다 "이 기계의 어느 카메라에
+ * 붙는가"를 보여 주고, 안 붙은 항목은 이 기계의 카메라를 골라 옮겨 붙인다. 키는 화면이
+ * 조립하지 않는다(백엔드가 준 `key`·`match` 를 그대로 덮어쓴다).
  */
 
 type CamApplyResult = {
@@ -68,6 +74,13 @@ type ProfileDetail = {
   scope: string; note: string; updated_at: string
 }
 
+/** 항목이 이 기계의 어느 카메라에 붙는가. `auto` 가 거짓이면 이름으로 맞춘 것이라
+ *  [지금 적용]·작업 프로파일로만 들어가고 **연결 시 자동 적용은 안 된다.** */
+type Binding = { cam_id: string; display_name: string; how: string; auto: boolean } | null
+
+/** 이 기계의 카메라와 그 신원 — 항목을 옮겨 붙일 때 `key`·`match` 를 통째로 쓴다. */
+type MachineCam = { cam_id: string; display_name: string; key: string; match: ProfileEntry['match'] }
+
 const when = (iso: string) => iso ? iso.slice(0, 16).replace('T', ' ') : ''
 
 export default function CameraProfilesPanel({ active, onActiveChange }: {
@@ -91,15 +104,25 @@ export default function CameraProfilesPanel({ active, onActiveChange }: {
   // 재현성 검토 (camera-profiles.md 검토 절) — 판정은 백엔드 순수 함수가 한다.
   // 편집 중인 값(미저장 포함)을 멈춘 뒤 보내 경고를 받아 온다.
   const [checkWarns, setCheckWarns] = useState<{ key: string; text: string }[]>([])
+  // 같은 응답에 실려 온다 — 항목 순서 그대로의 붙는 자리와, 옮겨 붙일 수 있는 이 기계의 카메라
+  const [bindings, setBindings] = useState<Binding[]>([])
+  const [machineCams, setMachineCams] = useState<MachineCam[]>([])
+  const fileRef = useRef<HTMLInputElement | null>(null)
   useEffect(() => {
-    if (!detail) { setCheckWarns([]); return }
-    const t = setTimeout(() => {
-      api.post<{ warnings: { key: string; text: string }[] }>(
-        '/cameras/profiles/validate', { cameras: entries })
-        .then((r) => setCheckWarns(r.warnings))
+    if (!detail) { setCheckWarns([]); setBindings([]); return }
+    const timer = setTimeout(() => {
+      api.post<{
+        warnings: { key: string; text: string }[]
+        bindings?: Binding[]; cameras?: MachineCam[]
+      }>('/cameras/profiles/validate', { cameras: entries })
+        .then((r) => {
+          setCheckWarns(r.warnings)
+          setBindings(r.bindings ?? [])
+          setMachineCams(r.cameras ?? [])
+        })
         .catch(() => {})
     }, 400)
-    return () => clearTimeout(t)
+    return () => clearTimeout(timer)
   }, [detail, entries])
 
   const refresh = useCallback(() => {
@@ -107,8 +130,11 @@ export default function CameraProfilesPanel({ active, onActiveChange }: {
   }, [])
   useEffect(() => { refresh() }, [refresh])
 
-  const select = async (name: string) => {
-    if (dirty && !(await askConfirm(
+  /** `saved` — 방금 저장했다(그래서 버릴 수정이 없다). ⚠ 이 함수가 보는 `dirty` 는 **버튼을 누른
+   *  순간**의 값이라, 저장 직후에 부르면 아직 참이다. 안 알려 주면 저장할 때마다 "저장 안 된
+   *  수정이 있습니다" 가 뜬다. */
+  const select = async (name: string, opts?: { saved?: boolean }) => {
+    if (dirty && !opts?.saved && !(await askConfirm(
       t('"{selected}" 에 저장 안 된 수정이 있습니다. 버리고 이동할까요?', { selected: String(selected) })))) return
     try {
       const d = await api.get<ProfileDetail>(`/presets/camera/${encodeURIComponent(name)}`)
@@ -152,7 +178,7 @@ export default function CameraProfilesPanel({ active, onActiveChange }: {
       say(t('"{name}" 저장됨', { name: detail.name }))
       setDirty(false)
       refresh()
-      await select(detail.name)
+      await select(detail.name, { saved: true })
     } catch (e) {
       sayError(e instanceof Error ? e.message : t('저장 실패'))
     } finally { setBusy(false) }
@@ -205,6 +231,59 @@ export default function CameraProfilesPanel({ active, onActiveChange }: {
     } catch (e) {
       sayError(e instanceof Error ? e.message : t('캡처 실패'))
     } finally { setBusy(false) }
+  }
+
+  /** 불러오기 — 파일 하나를 **새 프로파일로 더한다.** 같은 이름을 덮지 않고(백엔드가
+   *  이름을 늘린다) 활성도 안 바꾼다: 어느 카메라의 값인지는 사람이 보고 정한다. */
+  const importFile = async (f: File) => {
+    setBusy(true)
+    try {
+      const text = await f.text()
+      const r = await api.post<{
+        name: string; values: { cameras: unknown[] }
+        warnings?: { key: string; text: string }[]; dropped?: string[]
+      }>('/cameras/profiles/import', { text, filename: f.name.replace(/\.json$/i, '') })
+      say(t('"{name}" 불러옴 — 카메라 {length}대. 활성으로 지정하지는 않았습니다', {
+        name: r.name, length: r.values?.cameras?.length ?? 0 }))
+      if (r.dropped?.length)
+        notify({ level: 'warn', source: t('프로파일'),
+                 text: t('조명 설정이 아니라서 뺀 값: {list}', { list: r.dropped.join(', ') }) })
+      for (const w of r.warnings ?? [])
+        notify({ level: 'warn', text: `${w.key}: ${w.text}`, source: t('프로파일') })
+      refresh()
+      await select(r.name)
+    } catch (e) {
+      sayError(e instanceof Error ? e.message : t('불러오기 실패'))
+    } finally { setBusy(false) }
+  }
+
+  /** 내보내기 — 저장된 파일 내용 그대로. `api.get` 은 무조건 JSON 으로 풀고 문장을
+   *  옮기므로(`tbDeep`) 여기는 글자 그대로 받는다 — 메모(`note`)가 번역돼 내려가면 안 된다. */
+  const exportFile = async (name: string) => {
+    try {
+      const res = await fetch(`/api/cameras/profiles/${encodeURIComponent(name)}/export`)
+      if (!res.ok) throw new Error(t('내보내기 실패 ({status})', { status: res.status }))
+      const url = URL.createObjectURL(new Blob([await res.text()], { type: 'application/json' }))
+      const a = document.createElement('a')
+      a.href = url; a.download = `${name}.json`; a.click()
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      sayError(e instanceof Error ? e.message : t('내보내기 실패'))
+    }
+  }
+
+  /** 항목을 이 기계의 카메라로 옮겨 붙인다 — 값(`controls`)은 그대로, 신원만 바뀐다. */
+  const moveTo = (ei: number, cam: MachineCam) =>
+    edit((prev) => prev.map((x, i) => i === ei ? { ...x, key: cam.key, match: cam.match } : x))
+
+  /** 이 항목을 옮겨 붙일 수 있는 카메라 — 같은 종류·같은 스트림이고 다른 항목이 안 쓰는 것.
+   *  RealSense 의 값을 웹캠에 붙이면 컨트롤 이름부터 달라 하나도 안 들어간다. */
+  const targetsFor = (ei: number) => {
+    const m = entries[ei]?.match || {}
+    return machineCams.filter((c) =>
+      !entries.some((x, i) => i !== ei && x.key === c.key)
+      && (!m.cam_type || !c.match.cam_type || m.cam_type === c.match.cam_type)
+      && (!m.stream_type || !c.match.stream_type || m.stream_type === c.match.stream_type))
   }
 
   const remove = async (name: string) => {
@@ -272,6 +351,21 @@ export default function CameraProfilesPanel({ active, onActiveChange }: {
             {t.rich('화면 상태가 아니라 {b}을 읽어 담고, 활성으로 지정합니다.', { b: <b>{t('지금 장치에 들어 있는 값')}</b> })}
           </p>
         </div>
+
+        <div className="rounded-lg border border-neutral-700 bg-neutral-800 p-3 space-y-2">
+          <div className="flex items-center gap-2">
+            <p className="text-xs text-neutral-400">{t('파일에서')}</p>
+            <button onClick={() => fileRef.current?.click()} disabled={busy}
+              className="ml-auto px-3 py-1 text-sm rounded bg-neutral-700 hover:bg-neutral-600 disabled:opacity-50">
+              {t('프로파일 불러오기')}
+            </button>
+            <input ref={fileRef} type="file" accept="application/json,.json" className="hidden"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) void importFile(f); e.target.value = '' }} />
+          </div>
+          <p className="text-[10px] text-neutral-500">
+            {t('내보낸 프로파일 파일(.json)을 새 프로파일로 더합니다. 같은 이름이 있으면 덮지 않고 이름 뒤에 번호를 붙이며, 활성은 바꾸지 않습니다.')}
+          </p>
+        </div>
       </div>
 
       {/* ── 오른쪽: 상세 편집 ── */}
@@ -293,6 +387,11 @@ export default function CameraProfilesPanel({ active, onActiveChange }: {
               <button onClick={() => void makeActive(detail.name)} disabled={active === detail.name}
                 className="px-3 py-1 text-sm rounded bg-neutral-700 hover:bg-neutral-600 disabled:opacity-50">
                 {active === detail.name ? t('활성임') : t('활성으로 지정')}
+              </button>
+              <button onClick={() => void exportFile(detail.name)}
+                title={dirty ? t('내보내기는 저장된 값 기준입니다 — 먼저 저장하세요') : t('이 프로파일을 파일(.json)로 내려받습니다 — 다른 기계의 [프로파일 불러오기]로 올립니다')}
+                className="px-3 py-1 text-sm rounded bg-neutral-700 hover:bg-neutral-600">
+                {t('내보내기')}
               </button>
               <button onClick={() => void remove(detail.name)}
                 className="px-3 py-1 text-sm rounded bg-red-600/80 hover:bg-red-500 text-white">
@@ -330,6 +429,21 @@ export default function CameraProfilesPanel({ active, onActiveChange }: {
                 <span className="truncate text-[10px] text-neutral-500" title={matchSummary(entry)}>
                   {matchSummary(entry)}
                 </span>
+                <BindingBadge binding={bindings[ei]} known={ei < bindings.length} />
+                {ei < bindings.length && !bindings[ei]?.auto && targetsFor(ei).length > 0 && (
+                  <select value=""
+                    onChange={(e) => {
+                      const cam = machineCams.find((c) => c.cam_id === e.target.value)
+                      if (cam) moveTo(ei, cam)
+                    }}
+                    title={t('값은 그대로 두고 이 항목이 가리키는 장치만 이 기계의 카메라로 바꿉니다. 저장해야 반영됩니다.')}
+                    className="shrink-0 rounded bg-neutral-900 border border-neutral-700 px-1.5 py-0.5 text-[11px]">
+                    <option value="">{t('이 기계의 카메라로 옮기기…')}</option>
+                    {targetsFor(ei).map((c) => (
+                      <option key={c.cam_id} value={c.cam_id}>{c.display_name}</option>
+                    ))}
+                  </select>
+                )}
                 <button onClick={() => {
                   void (async () => {
                     if (await askConfirm(t('"{key}" 항목을 프로파일에서 뺄까요?\n이 카메라에는 더 이상 값이 적용되지 않습니다.', { key: entry.key })))
@@ -403,6 +517,31 @@ export default function CameraProfilesPanel({ active, onActiveChange }: {
         </div>
       )}
     </div>
+  )
+}
+
+/** 항목이 이 기계의 어느 카메라에 붙는가 — 판정은 백엔드(`camera_profiles.bind`)가 한다.
+ *  ⚠ 셋을 구별해 보여 준다: 키로 붙음 / 이름으로만 붙음 / 못 붙음. 뒤의 둘을 뭉개면
+ *  다른 기계에서 불러온 프로파일이 "적용은 되는데 다음 날 값이 다른" 이유를 알 수 없다. */
+function BindingBadge({ binding, known }: { binding: Binding | undefined; known: boolean }) {
+  const t = useT()
+  if (!known) return null                     // 아직 못 물어봤다 — 틀린 말을 하느니 비운다
+  if (!binding) return (
+    <span className="shrink-0 rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] text-red-400"
+          title={t('이 항목이 가리키는 카메라가 이 기계에 없습니다 — 값이 어디에도 적용되지 않습니다. 다른 기계에서 불러온 프로파일이면 옆에서 이 기계의 카메라를 골라 옮기세요.')}>
+      {t('이 기계에 없음')}
+    </span>
+  )
+  return binding.auto ? (
+    <span className="shrink-0 rounded bg-green-500/15 px-1.5 py-0.5 text-[10px] text-green-400"
+          title={t('이 기계의 이 카메라에 적용됩니다')}>
+      → {binding.display_name}
+    </span>
+  ) : (
+    <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300"
+          title={t('장치 이름이 같아서 맞춘 것입니다 — [지금 적용]과 수집·추론의 프로파일 지정으로는 들어가지만, 카메라를 열 때 자동 적용은 안 됩니다. 옆에서 이 기계의 카메라를 골라 옮기면 자동 적용까지 됩니다.')}>
+      {t('→ {display_name} (이름으로 맞춤)', { display_name: binding.display_name })}
+    </span>
   )
 }
 
