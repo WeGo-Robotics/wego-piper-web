@@ -9,7 +9,7 @@ from pydantic import BaseModel
 logger = logging.getLogger(__name__)
 
 from app.core.cli_mapping import (
-    build_grpc_client_args, build_inference_args, checkpoint_dim_problem,
+    SHM_ROBOT_TYPES, build_grpc_client_args, build_inference_args, checkpoint_dim_problem, robot_type_problem,
 )
 from app.core.config import settings
 from app.core.inference_params import PARAM_SPEC, foreign_to
@@ -641,14 +641,19 @@ class InferenceStartCustomRequest(BaseModel):
 
 
 def _flag_value(args: list[str], *flags: str) -> str:
-    """직접 편집한 추론 인자에서 값을 찾는다 (`--flag v` · `--flag=v` 둘 다). 없으면 빈 문자열."""
+    """직접 편집한 추론 인자에서 값을 찾는다 (`--flag v` · `--flag=v` 둘 다). 없으면 빈 문자열.
+
+    같은 플래그가 여럿이면 **마지막 것** — wrapper 의 argparse 가 그걸 쓴다. 다르게 읽으면 여기서
+    검사하고 준비한 것과 다른 것이 돈다.
+    """
+    found = ""
     for i, a in enumerate(args):
         for flag in flags:
             if a == flag and i + 1 < len(args):
-                return args[i + 1]
-            if a.startswith(flag + "="):
-                return a.split("=", 1)[1]
-    return ""
+                found = args[i + 1]
+            elif a.startswith(flag + "="):
+                found = a.split("=", 1)[1]
+    return found
 
 
 def _checkpoint_flag_value(args: list[str]) -> str:
@@ -663,6 +668,21 @@ def _cameras_flag_value(args: list[str]) -> dict:
     except ValueError:
         return {}
     return cameras if isinstance(cameras, dict) else {}
+
+
+def _arm_flag_values(args: list[str]) -> list[str] | None:
+    """직접 편집한 추론 인자의 팔(iface). PIPER 가 아니면 `None` — robotd 의 팔이 아니라 우리가 준비할 것이 없다.
+
+    나누는 규칙은 wrapper 와 같다(`robot_factory.build_robot_config`): `--robot-ports` 가 둘 이상이면
+    양팔, 아니면 `--robot-port` 다.
+    """
+    if _flag_value(args, "--robot-type") not in {*SHM_ROBOT_TYPES, *SHM_ROBOT_TYPES.values()}:
+        return None
+    ports = [p.strip() for p in _flag_value(args, "--robot-ports").split(",") if p.strip()]
+    if len(ports) >= 2:
+        return ports
+    port = _flag_value(args, "--robot-port")
+    return [port] if port else []
 
 
 @router.post("/inference/start")
@@ -829,6 +849,9 @@ async def start_inference_custom(body: InferenceStartCustomRequest):
     cameras = _cameras_flag_value(body.args)
     if err := check_camera_config(cameras):
         raise HTTPException(400, err)
+    # 팔도 같다 — 미리보기는 전송에 맞는 타입을 싣지만 손으로 바꿀 수 있다
+    if err := robot_type_problem(_flag_value(body.args, "--robot-type")):
+        raise HTTPException(400, err)
     try:
         prepare_cameras(mapping_from_config(cameras), purpose="inference")
     except CameraPrepareError as e:
@@ -842,8 +865,16 @@ async def start_inference_custom(body: InferenceStartCustomRequest):
         if cam_errors:
             raise HTTPException(400, cam_errors[0])
 
-    # 추론 기동 전 로봇팔 에러 플래그 조회 + 무조건 클리어 (연결된 모든 follower)
-    _clear_arm_errors("inference-start")
+    arms = _arm_flag_values(body.args)
+    try:
+        prepare_arms(arms, purpose="inference")
+    except ArmPrepareError as e:
+        raise HTTPException(400, str(e))
+
+    # 에러 클리어(0x150)는 **명령에 있는 follower 만**. 명령에 없는 팔을 건드릴 이유가 없고, 리더는
+    # 명령에 적혀 있어도 안 한다(마스터 모드가 흔들린다). PIPER 가 아니면 예전처럼 연결된 follower 전부.
+    slip_warns = _clear_arm_errors("inference-start", arms if arms is None else [
+        i for i in arms if (a := robot_manager.arms.get(i)) is not None and a.role == "follower"])
 
     await param_bridge.clear()   # 위와 같은 이유 — 세션 격리
 
@@ -859,7 +890,9 @@ async def start_inference_custom(body: InferenceStartCustomRequest):
     homes = start_pose.homes_of_args(body.args)
     first = next((body.args[i + 1] for i, a in enumerate(body.args[:-1]) if a == "--policy-name"), "main")
     inference_state.set_running("", "", homes={"": homes[first]} if first in homes else None)
-    return {"status": "started", "pid": process_manager.pid, "args": body.args}
+    # 슬립 경고는 여기 실어야 남는다 — 리셋이 간극을 지워서 다시 잴 수 없다
+    return {"status": "started", "pid": process_manager.pid, "args": body.args,
+            "arm_reset": {"warnings": slip_warns}}
 
 
 @router.post("/inference/stop")

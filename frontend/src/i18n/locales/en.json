@@ -1712,6 +1712,7 @@
   "로봇 베이스 중심까지 {mm} mm": "robot base center {mm} mm",
   "로봇 상태를 초기화했습니다 — 1단계부터 다시 시작하세요.": "Robot state reset — start over from step 1.",
   "로봇 위치 동기화": "Sync robot position",
+  "로봇 전송이 shm 인데 CAN 을 직접 여는 로봇 타입입니다: {robot_type}. --robot-type 을 {want} 로 바꾸세요.": "Robot transport is shm, but this robot type opens CAN directly: {robot_type}. Change --robot-type to {want}.",
   "로봇 쪽": "Robot side",
   "로봇 쪽은 {ROBOT_SIDES} 중 하나입니다": "Robot side must be one of {ROBOT_SIDES}",
   "로봇 페이지에서 등록하기": "Register on the Robots page",
