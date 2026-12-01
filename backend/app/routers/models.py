@@ -19,8 +19,9 @@ from app.services.exclusivity import Activity, require_idle
 from app.services.camera_config import (
     CameraPrepareError,
     build_cameras_json,
+    check_camera_config,
+    mapping_from_config,
     prepare_cameras,
-    release_all_cameras,
 )
 from app.services.model_scanner import (
     delete_checkpoints, delete_model, extract_model_requirements, get_model, run_dir_of, scan_models, scan_runs,
@@ -639,9 +640,8 @@ class InferenceStartCustomRequest(BaseModel):
     args: list[str]  # 직접 편집된 CLI 인자 리스트
 
 
-def _checkpoint_flag_value(args: list[str]) -> str:
-    """직접 편집한 추론 인자에서 체크포인트 경로를 찾는다 (`--flag v` · `--flag=v` 둘 다)."""
-    flags = ("--policy-path", "--pretrained-path")
+def _flag_value(args: list[str], *flags: str) -> str:
+    """직접 편집한 추론 인자에서 값을 찾는다 (`--flag v` · `--flag=v` 둘 다). 없으면 빈 문자열."""
     for i, a in enumerate(args):
         for flag in flags:
             if a == flag and i + 1 < len(args):
@@ -649,6 +649,20 @@ def _checkpoint_flag_value(args: list[str]) -> str:
             if a.startswith(flag + "="):
                 return a.split("=", 1)[1]
     return ""
+
+
+def _checkpoint_flag_value(args: list[str]) -> str:
+    """직접 편집한 추론 인자의 체크포인트 경로."""
+    return _flag_value(args, "--policy-path", "--pretrained-path")
+
+
+def _cameras_flag_value(args: list[str]) -> dict:
+    """직접 편집한 추론 인자의 카메라 설정. 못 읽으면 빈 것 — 틀린 JSON 은 wrapper 가 말한다."""
+    try:
+        cameras = json.loads(_flag_value(args, "--cameras") or "{}")
+    except ValueError:
+        return {}
+    return cameras if isinstance(cameras, dict) else {}
 
 
 @router.post("/inference/start")
@@ -768,7 +782,7 @@ async def start_inference(body: InferenceStartRequest):
 @router.post("/inference/start-custom")
 async def start_inference_custom(body: InferenceStartCustomRequest):
     """직접 편집한 CLI 인자로 추론 시작."""
-    # 카메라를 해제하기 전에 막는다 — 녹화 중이면 여기서 뺏으면 안 된다
+    # 카메라를 건드리기 전에 막는다 — 녹화 중이면 여기서 뺏으면 안 된다
     require_idle(Activity.INFERENCE)
     if not body.args:
         raise HTTPException(400, "CLI 인자가 비어있습니다")
@@ -809,16 +823,24 @@ async def start_inference_custom(body: InferenceStartCustomRequest):
             if not same:
                 raise HTTPException(400, "--target-spec 이 이 체크포인트의 학습 사양과 다릅니다. "
                                          "편집 전 명령의 --target-spec 을 그대로 두세요")
-        # 화면 비율도 같은 규칙 — 손으로 고친 `--cameras` 의 세그먼트를 직접 읽어 대조한다
-        if "--cameras" in body.args[:-1]:
-            live = train_cameras.live_from_cameras_arg(body.args[body.args.index("--cameras") + 1])
-            cam_errors, _ = train_cameras.messages(
-                train_cameras.compare(train_cameras.resolve(Path(ckpt))["cameras"], live))
-            if cam_errors:
-                raise HTTPException(400, cam_errors[0])
 
-    # 추론 전 연결된 모든 카메라 해제 (wrapper가 카메라를 직접 열므로)
-    release_all_cameras("inference")
+    # ⚠ **카메라는 `/inference/start` 와 같은 길로 준비한다.** 예전에는 전송 방식을 안 보고 전부 끊었다 —
+    # `shm` 에서는 추론이 읽을 카메라도, 추론과 상관없는 카메라(바코드·검출)도 같이 죽는다.
+    cameras = _cameras_flag_value(body.args)
+    if err := check_camera_config(cameras):
+        raise HTTPException(400, err)
+    try:
+        prepare_cameras(mapping_from_config(cameras), purpose="inference")
+    except CameraPrepareError as e:
+        raise HTTPException(400, str(e))
+
+    # 화면 비율도 같은 규칙 — 손으로 고친 `--cameras` 의 세그먼트를 직접 읽어 대조한다
+    if ckpt and cameras:
+        live = train_cameras.live_from_cameras_arg(json.dumps(cameras))
+        cam_errors, _ = train_cameras.messages(
+            train_cameras.compare(train_cameras.resolve(Path(ckpt))["cameras"], live))
+        if cam_errors:
+            raise HTTPException(400, cam_errors[0])
 
     # 추론 기동 전 로봇팔 에러 플래그 조회 + 무조건 클리어 (연결된 모든 follower)
     _clear_arm_errors("inference-start")
