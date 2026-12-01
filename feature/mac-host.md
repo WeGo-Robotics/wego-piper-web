@@ -318,10 +318,18 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
       여는 수정본은 2/2 `failed to set power state`, 컬러만 여는 변형은 3/3 이 30.5fps 로 붙었다가 **컨트롤을 묻는 순간
       0.5fps** 로 끊겼다(둘째 원인 그대로). 그 뒤 회차는 사람이 화면에서 연결을 누르던 것과 섞여 버렸다 — 전 스트림이 붙어
       컨트롤·재연결까지 30.5fps 를 지킨 한 회도 거기 있어 **근거로 못 쓴다.**
-    - 시작을 막는 것은 **깊이 인터페이스(0번)를 macOS 의 `UVCAssistant` 가 독점**하는 것으로 본다 — 실패하던 때 ioreg 에 장치는
-      rsd, 0번 인터페이스는 UVCAssistant 소유였다(17:57, 한 번 봄). 되던 11-13·16 에는 macOS 카메라 목록에 D435 가 없었고
-      지금은 있다. rsd 가 장치를 커널 드라이버에서 떼어 쥐어 봐도(`libusb_detach_kernel_driver` 성공) 프레임이 안 왔다(한 번).
-      다음: 사람이 화면에서 손을 뗀 채 회차를 섞어 다시 잰다 — 0번 소유자를 같이 적는다(`~/piper-spike/rs_owner.py`).
+    - **시작을 막는 것은 macOS 의 `UVCAssistant` 다 — 커널 로그로 확정(12-01, 화면 조작 0건인 회차).** 컬러·깊이를 다 여는 커밋된
+      코드로 rsd 를 새로 띄워 첫 연결을 7번 쟀다. 실패한 6번은 모두 커널이 rsd 의 0번(깊이 제어) 열기를 17번씩 `provider is already
+      opened for exclusive access by … UVCAssistant` 로 거절했고, 성공한 1번에는 그 거절이 없었다(ioreg 도 0~4 전부 rsd 소유).
+      macOS 는 장치가 다시 열거될 때마다 깊이 쪽(0·1·2번)을 카메라로 집어 간다 — librealsense 는 열 때마다 재열거를 일으키니
+      매번 선착순이다. 성공한 1번도 **컨트롤을 묻자 0.5fps** 로 끊겼다 — 전 스트림을 열어 두면 막힌다던 위 설명은 틀렸거나 모자라다.
+    - 안 듣는 것: `UVCAssistant` 재시작(뒤로 0/4 — 새 프로세스가 곧바로 다시 잡는다), 장치를 떼어 쥐기(oldcap, 한 번), 컬러만
+      열기(12번 중 3번 시작. 10초를 잰 두 번은 30.0fps 를 지켰으나 다시 연결 8번 중 1번만 됐다), 다시 꽂기·재부팅.
+    - **남은 길: 컬러 인터페이스(3·4번)만 우리가 직접 연다.** rsd 가 장치를 안 건드리면 macOS 는 0·1·2번만 쥐고 3·4번은
+      비워 둔다(22초 동안 확인). AVFoundation 은 깊이 모듈(`2vuy`)만 내놓아 camerad 로는 컬러를 못 받는다. 장치 열기는 root 라야
+      한다(`AppleUSBHostUserClient::start: privileged/entitled client rejected: admin 0`) — rsd 는 root 다. 스파이크는
+      `~/piper-spike/d435_uvc.py`(libusb, 떼기 없음) — **root 로는 아직 안 돌려 봤다.** 깊이·IR 은 이 길로 안 된다.
+      다만 `UVCAssistant` 재시작 직후처럼 3·4번까지 macOS 가 쥔 때가 있었다 — 되는지는 재 봐야 한다.
   - **launchd 의 root rsd(11-13).** `com.wego.piper.rsd` 를 `load-daemon.sh` 로 올리고(패키지는 Linux 처럼 `uv pip install -e`
     bus·shm·cam·rs + redis-py 8.1), wego 가 게이트웨이와 같은 길(버스 RPC `scan`·`connect`·`disconnect`)로 불렀다 —
     scan 0.08s, 세그먼트 0.5~0.9s, 컬러·깊이 30.0~30.2fps·간격 최대 34ms·발행→읽기 1.6~1.8ms, 스트리밍 중 scan 0.00s(지난
