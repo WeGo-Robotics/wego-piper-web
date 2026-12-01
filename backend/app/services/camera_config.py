@@ -150,6 +150,25 @@ def check_camera_config(cameras: dict) -> str | None:
     )
 
 
+def mapping_from_config(cameras: dict) -> dict[str, str]:
+    """이미 조립된 카메라 설정 → `prepare_cameras` 에 줄 `{키: 장치 id}`.
+
+    손으로 고친 명령(`/inference/start-custom`)에는 매핑이 없고 **세그먼트 이름**만 있다.
+    등록부에 없는 세그먼트는 뺀다 — 누가 발행하는지 모르니 준비할 것이 없고, 읽히는지는 wrapper 가 안다.
+
+    `camera_manager.resolve` 를 안 쓴다. 그건 옛 이름까지 받아 주는데, wrapper 는 **적힌 이름
+    그대로** 연다.
+    """
+    from piper_shm import segment_for_camera
+
+    by_segment = {segment_for_camera(cam_id): cam_id for cam_id in camera_manager.cameras}
+    return {
+        name: by_segment[cfg["segment"]]
+        for name, cfg in cameras.items()
+        if isinstance(cfg, dict) and cfg.get("segment") in by_segment
+    }
+
+
 def _shm_dims(cam_id: str, width: int | None, height: int | None,
               fps: int | None) -> dict:
     """세그먼트의 **실제** 해상도. 아직 없으면 요청값으로 채운다.
