@@ -1,0 +1,28 @@
+// 에디터·Claude Code 의 pyright 용. 실행에는 쓰이지 않는다.
+// 이 저장소는 패키지가 여럿(각자 pyproject.toml)이라 경로를 알려 주지 않으면 pyright 가
+// piper_* 를 못 찾고, 패키지를 넘는 참조 검색이 조용히 빠진다. 새 패키지를 만들면 여기에 더한다.
+{
+  "exclude": ["**/node_modules", "**/__pycache__", "**/.*", "dist"],
+  "extraPaths": [
+    "backend",
+    "bus",
+    "cam",
+    "custom_policies",
+    "phase",
+    "plugin",
+    "robot",
+    "rs",
+    "shm",
+    "sim",
+    "so101",
+    "vendor/lerobot_camera_pipershm",
+    "vendor/lerobot_robot_piper",
+    "vendor/lerobot_robot_pipershm",
+    "vendor/wego_piper",
+    // 패키지가 아니라 스크립트로 돌고 서로를 이름으로 import 한다
+    "wrapper",
+    "daemons",
+    "tools",
+    "backend/tests"
+  ]
+}
