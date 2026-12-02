@@ -150,7 +150,8 @@ def _save_preview(obs: dict) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="gRPC inference wrapper (lerobot 0.5+)")
+    # 줄여 쓴 플래그를 받지 않는다 — 게이트웨이의 검사(`/inference/start-custom`)는 온전한 이름만 본다
+    parser = argparse.ArgumentParser(description="gRPC inference wrapper (lerobot 0.5+)", allow_abbrev=False)
     parser.add_argument("--server-address", required=True)
     parser.add_argument("--robot-type", required=True)
     parser.add_argument("--robot-port", default="")

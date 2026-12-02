@@ -640,13 +640,13 @@ class InferenceStartCustomRequest(BaseModel):
     args: list[str]  # 직접 편집된 CLI 인자 리스트
 
 
-def _flag_value(args: list[str], *flags: str) -> str:
-    """직접 편집한 추론 인자에서 값을 찾는다 (`--flag v` · `--flag=v` 둘 다). 없으면 빈 문자열.
+def _flag_value(args: list[str], *flags: str, default: str = "") -> str:
+    """직접 편집한 추론 인자에서 값을 찾는다 (`--flag v` · `--flag=v` 둘 다). 없으면 `default`.
 
     같은 플래그가 여럿이면 **마지막 것** — wrapper 의 argparse 가 그걸 쓴다. 다르게 읽으면 여기서
-    검사하고 준비한 것과 다른 것이 돈다.
+    검사하고 준비한 것과 다른 것이 돈다. 줄여 쓴 이름(`--action`)은 wrapper 가 거절한다(`allow_abbrev=False`).
     """
-    found = ""
+    found = default
     for i, a in enumerate(args):
         for flag in flags:
             if a == flag and i + 1 < len(args):
@@ -816,8 +816,7 @@ async def start_inference_custom(body: InferenceStartCustomRequest):
         info = action_space.resolve(Path(ckpt))
         if info["action_space"] == action_space.UNKNOWN:
             raise HTTPException(400, action_space.unknown_message(info))
-        flagged = (body.args[body.args.index("--action-space") + 1]
-                   if "--action-space" in body.args[:-1] else action_space.ABSOLUTE)
+        flagged = _flag_value(body.args, "--action-space", default=action_space.ABSOLUTE)
         if flagged != info["action_space"]:
             raise HTTPException(400, f"액션 공간이 어긋납니다 — 체크포인트는 {info['action_space']}, 인자는 {flagged}. "
                                      f"편집 전 명령의 --action-space·--delta-spec 을 그대로 두세요")
@@ -825,19 +824,19 @@ async def start_inference_custom(body: InferenceStartCustomRequest):
         tinfo = target_input.resolve(Path(ckpt))
         if tinfo["input"] == target_input.UNKNOWN:
             raise HTTPException(400, target_input.unknown_message(tinfo))
-        has_flag = "--target-spec" in body.args[:-1]
+        raw_spec = _flag_value(body.args, "--target-spec")   # 빈 값은 wrapper 도 "사양 없음" 으로 읽는다
         wanted = tinfo["input"] == target_input.TARGET_V1
-        if wanted and not has_flag:
+        if wanted and not raw_spec:
             raise HTTPException(400, "이 체크포인트는 목표 위치를 입력으로 받는데 인자에 --target-spec 이 없습니다. "
                                      "편집 전 명령의 --target-spec 을 그대로 두세요")
-        if has_flag and not wanted:
+        if raw_spec and not wanted:
             raise HTTPException(400, "이 체크포인트는 목표 위치를 입력으로 받지 않는데 인자에 --target-spec 이 있습니다. "
                                      "--target-spec 을 지우세요")
-        if has_flag:
+        if raw_spec:
             try:
-                given = json.loads(body.args[body.args.index("--target-spec") + 1])
-                same = (given.get("names") == tinfo["spec"].get("names")
-                        and given.get("freqs") == tinfo["spec"].get("freqs"))
+                given = json.loads(raw_spec)
+                # wrapper 의 `same_spec` 과 같은 셋. 첫 실행에는 표식이 없어 wrapper 가 대조할 것이 없다
+                same = all(given.get(k) == tinfo["spec"].get(k) for k in ("names", "freqs", "aspect"))
             except (ValueError, AttributeError):
                 same = False
             if not same:

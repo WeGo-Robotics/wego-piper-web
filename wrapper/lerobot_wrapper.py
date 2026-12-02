@@ -423,7 +423,8 @@ def _target_input_for(spec: dict | None, policy_path: str, robot) -> "TargetInpu
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="LeRobot inference wrapper (v0.5+)")
+    # 줄여 쓴 플래그를 받지 않는다 — 게이트웨이의 검사(`/inference/start-custom`)는 온전한 이름만 본다
+    parser = argparse.ArgumentParser(description="LeRobot inference wrapper (v0.5+)", allow_abbrev=False)
     parser.add_argument("--policy-path", required=True)
     # 여러 정책 (feature/multi-policy.md) — 첫 정책의 이름과 더 올릴 정책들. 백엔드가 체크포인트마다 액션 공간·
     # 목표 입력 사양을 싣는다: [{"name", "path", "action_space", "delta_spec", "target_spec", "start_pose"}]
