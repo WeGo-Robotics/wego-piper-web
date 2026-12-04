@@ -212,6 +212,15 @@ def _build_args_for(body, robot_type: str, robot_port: str | None) -> list[str]:
     # 전송 방식에 맞는 드라이버로 바꾼다. **여기서 바꿔야** 미리보기와 실행이 같다 —
     # 한쪽에만 걸면 화면에 보이는 명령이 실제로 도는 것과 달라진다.
     robot_type = resolve_robot_type(robot_type)
+    # ⚠ **이 기계에 없는 MPS 로 로컬 wrapper 를 띄우지 않는다.** 화면은 선택지를 꺼 두지만 CLI 직접 편집·프리셋·
+    #   외부 API 는 화면을 안 거친다 — 미리보기와 실행이 이 함수를 같이 타니 여기 한 곳에서 막는다. 서버 모드는 정책
+    #   서버가 Mac 에 있을 수 있어(이 기계에선 모른다) 막지 않는다.
+    if body.device == "mps" and body.inference_mode != "server":
+        from app.services import resources
+
+        if not resources.mps_present():
+            raise HTTPException(400, "이 기계에는 MPS(Apple GPU)가 없습니다 — Apple 실리콘 Mac 에서 돌리거나, "
+                                     "서버 모드로 Mac 에 띄운 정책 서버를 쓰세요")
     cameras = build_cameras_json(body.camera_mapping)
     # 액션 공간 — 두 모드 모두 먼저 본다. 서버 모드에 델타를 걸면 미리보기에서부터 거절된다
     space = _action_space_for(body)

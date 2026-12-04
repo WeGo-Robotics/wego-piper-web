@@ -50,15 +50,41 @@ def test_server_mode_default_stays_cuda():
     assert _value(_args(mode="server"), "--policy-device") == "cuda"
 
 
-def test_mps_runs_the_local_wrapper_on_mps_without_amp():
+@pytest.fixture
+def apple_gpu(monkeypatch):
+    """이 기계가 Apple 실리콘 Mac 인가를 정한다 — 테스트 기계와 상관없이."""
+    from app.services import resources
+
+    def set_(present: bool) -> None:
+        monkeypatch.setattr(resources, "mps_present", lambda: present)
+    return set_
+
+
+def test_mps_runs_the_local_wrapper_on_mps_without_amp(apple_gpu):
     """Mac 은 fp32 가 제일 빠르다 — fp16·bf16 이 더 느렸다(실측, feature/mac-host.md §2)."""
+    apple_gpu(True)
     args = _args("mps")
     assert _value(args, "--device") == "mps"
     assert "--use-amp" not in args
 
 
-def test_mps_in_server_mode_goes_to_the_policy_device_flag():
-    assert _value(_args("mps", mode="server"), "--policy-device") == "mps"
+def test_mps_in_server_mode_goes_to_the_policy_device_flag(apple_gpu):
+    """정책 서버는 Mac 에 있을 수 있다 — 이 기계(Linux)에 MPS 가 없어도 막지 않는다."""
+    apple_gpu(False)
+    args = _args("mps", mode="server")
+    assert _value(args, "--policy-device") == "mps"
+    assert "--use-amp" not in args
+
+
+def test_local_mps_is_refused_where_there_is_no_apple_gpu(apple_gpu):
+    """화면은 선택지를 꺼 두지만 CLI 직접 편집·프리셋·외부 API 는 화면을 안 거친다. 미리보기와 실행이 같은
+    조립기를 타므로 여기서 한 번 막으면 둘 다 같은 400 이다."""
+    from fastapi import HTTPException
+
+    apple_gpu(False)
+    with pytest.raises(HTTPException) as e:
+        _args("mps")
+    assert e.value.status_code == 400 and "MPS" in e.value.detail
 
 
 def test_only_known_devices_are_accepted():

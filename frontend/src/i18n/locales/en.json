@@ -2877,6 +2877,7 @@
   "이 기계가 쓰는 HuggingFace 액세스 토큰의 이름 (HF 설정에서 붙인 것)": "Name of the HuggingFace access token this machine uses (the name set in HF settings)",
   "이 기계를 빌립니다": "Rent this machine",
   "이 기계에 없음": "Not on this machine",
+  "이 기계에는 MPS(Apple GPU)가 없습니다 — Apple 실리콘 Mac 에서 돌리거나, 서버 모드로 Mac 에 띄운 정책 서버를 쓰세요": "This machine has no MPS (Apple GPU) — run on an Apple silicon Mac, or use a policy server on a Mac in server mode",
   "이 기계의 이 카메라에 적용됩니다": "Applies to this camera on this machine",
   "이 기계의 카메라로 옮기기…": "Move to a camera here…",
   "이 데몬의 저널": "Journal for this daemon",
