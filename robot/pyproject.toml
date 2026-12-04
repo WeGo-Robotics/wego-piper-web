@@ -8,7 +8,13 @@ license = "Apache-2.0"
 #   호스트 venv 에 안 깔렸고, [연결] 이 `piper_sdk not installed` 로 끝났다 (NUC 2026-09-15).
 #   ⚠ 다만 `apply.sh` 는 wheel 을 `--no-deps` 로 깐다 — 실제 설치는 그쪽이 책임진다.
 #   여기 선언은 "이 패키지가 무엇을 필요로 하는가"의 정본이다.
-dependencies = ["piper-shm", "piper-bus", "numpy>=1.24", "piper-sdk>=0.6"]
+dependencies = [
+    "piper-shm", "piper-bus", "numpy>=1.24", "piper-sdk>=0.6",
+    # macOS — socketcan 이 없어 gs_usb 어댑터를 libusb 로 직접 연다(can_darwin.py). SDK 는 0.6.2 부터 Darwin 분기가 있다
+    "piper-sdk>=0.6.2; sys_platform == 'darwin'",
+    "gs-usb>=0.3; sys_platform == 'darwin'",
+    "libusb-package; sys_platform == 'darwin'",
+]
 
 [build-system]
 requires = ["setuptools>=68"]

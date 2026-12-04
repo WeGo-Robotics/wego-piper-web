@@ -332,6 +332,14 @@ def main() -> int:
                      os.environ.get("PIPER_REDIS_URL", "기본값"))
         return 1
 
+    # 세그먼트를 쓸 자리가 없으면 내려간다 — Mac 은 부팅 때 root 가 붙이는 RAM 디스크다 (piper_shm.dir_problem)
+    from piper_shm import dir_problem
+
+    bad = dir_problem()
+    if bad:
+        logger.error("세그먼트 디렉토리를 쓸 수 없습니다: %s", bad)
+        return 1
+
     hub = _Serving()
     # ⚠ 지난 프로세스가 죽으면 `/dev/shm` 세그먼트가 남는다. 치우지 않으면 소비자가
     # 발행자 없는 세그먼트를 열고 **멈춘 자세**를 관측으로 받는다 — 그건 그럴듯해 보인다.

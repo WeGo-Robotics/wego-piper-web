@@ -311,8 +311,14 @@ def test_daemon_loss_is_declared_on_node_removal():
                 if isinstance(n, ast.FunctionDef) and n.name == "_loop")
     calls = {n.func.attr for n in ast.walk(loop)
              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
-    assert "exists" in calls, "노드 존재를 안 본다 — 읽기 실패만으로는 늦다"
+    names = {n.func.id for n in ast.walk(loop) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    # 존재 확인은 `_present` 를 거친다 — Linux 는 노드(`os.path.exists`), macOS 는 AVFoundation 목록(avf.present)
+    assert "_present" in names, "노드 존재를 안 본다 — 읽기 실패만으로는 늦다"
     assert "_declare_lost" in calls, "결론을 안 내고 계속 돈다"
+    from piper_cam import hub
+
+    assert not hub._MAC
+    assert hub._present("/dev/null") and not hub._present("/dev/video999"), "Linux 의 존재 확인이 노드가 아니다"
 
 
 def test_a_scan_thumbnail_is_not_a_fault(world):

@@ -221,8 +221,17 @@ def _fake_arm(iface="pytest-can-safety", pose=None):
             self._lock = threading.Lock()
             self._pose = dict(pose)
 
+        #: 피드백이 마지막으로 온 뒤 지난 초 — 기본은 방금(살아 있는 팔로워)
+        feedback_age = 0.0
+
         def read_joints_normalized(self):
             return dict(self._pose)
+
+        def heard_joints(self):
+            return True
+
+        def feedback_age_s(self):
+            return self.feedback_age
 
         def read_error(self):
             return {"err_code": 0, "flags": []}
@@ -321,3 +330,107 @@ def test_a_narrow_calibration_is_reported_as_such():
     #   joint1 은 base 의 z 축 회전이라 어떤 값에서도 최저점이 그대로다.
     _, why = filter_goal(HOME, _pose(joint1=180.0), SafetyConfig(max_step=0.0))
     assert why is Reason.CLAMPED_RANGE
+
+
+# ── 조용해진 팔로워 (2026-11-11 Mac 실측) ──
+
+def test_a_follower_that_goes_silent_gets_no_more_commands_this_session():
+    """전원이 꺼진 팔에 보낸 지령은 버스에 남았다가 켜는 순간 들어간다 — 켜자마자 지난 목표로 움직이면 다친다.
+    피드백이 끊기면 그 세션의 명령을 멈추고, **다시 들려도 이어 보내지 않는다.**"""
+    from piper_robot import publish
+    from piper_robot.publish import ArmBridge
+
+    arm = _fake_arm()
+    bridge = ArmBridge(arm)
+    bridge._send(dict(HOME))
+    assert len(arm._piper.joint_cmds) == 1
+
+    arm.feedback_age = publish.FEEDBACK_STALE_S + 0.1      # 전원이 꺼졌다
+    bridge._send(dict(HOME))
+    bridge._hold(first=True, deadman_ms=300)               # 데드맨의 "그 자리에 서" 도 안 보낸다
+    assert len(arm._piper.joint_cmds) == 1, "조용한 팔로워에 지령을 보냈다"
+
+    arm.feedback_age = 0.0                                 # 다시 켜졌다
+    bridge._send(dict(HOME))
+    assert len(arm._piper.joint_cmds) == 1, "다시 들린다고 지난 세션의 목표로 이어 움직였다"
+
+    arm.feedback_age = None                                # 한 번도 못 들은 팔도 같다
+    fresh = ArmBridge(arm)
+    fresh._send(dict(HOME))
+    assert len(arm._piper.joint_cmds) == 1
+
+
+def test_only_a_new_consumer_clears_the_silence():
+    """풀리는 곳은 소비자가 새로 붙는 순간 하나다 — 조작을 다시 시작해야 한다."""
+    import ast
+    import inspect
+
+    from piper_robot.publish import ArmBridge
+
+    tree = ast.parse(inspect.getsource(ArmBridge).lstrip())
+    clears = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+              for n in ast.walk(fn) if isinstance(n, ast.Assign)
+              and any(ast.unparse(t) == "self._silent" for t in n.targets)
+              and ast.unparse(n.value) == "False"}
+    assert clears == {"__init__", "_command_loop"}, clears
+    loop = inspect.getsource(ArmBridge._command_loop)
+    assert loop.index("self._silent = False") > loop.index("ActionReader(self.iface)"), "붙은 뒤에 풀어야 한다"
+
+
+def test_an_arm_never_heard_publishes_nothing_and_is_not_lost(monkeypatch):
+    """가만히 있는 리더는 사람이 움직일 때까지 아무것도 안 보낸다. SDK 의 0 을 자세로 내지도, 실패로 세어 "사라졌다" 고도 안 한다."""
+    from piper_robot import can as C
+    from piper_robot import publish
+    from piper_robot.publish import ArmBridge
+
+    arm = _fake_arm()
+    calls = []
+
+    def unheard():
+        calls.append(1)
+        if len(calls) >= 8:
+            bridge._running = False
+        return None
+
+    arm.read_joints_normalized = unheard
+    arm.heard_joints = lambda: False
+    arm.read_load = lambda: None
+    published = []
+    bridge = ArmBridge(arm)
+    bridge._state = type("W", (), {"publish": lambda self, *a, **k: published.append(a), "close": lambda self: None})()
+    bridge._running = True
+    bridge.MAX_READ_FAILS = 3
+    monkeypatch.setattr(publish, "iface_exists", lambda iface: True)
+    monkeypatch.setattr(C, "error_counters", lambda iface: {})
+    bridge._publish_loop()
+    assert len(calls) >= 8 and published == [], "못 들은 팔의 자세를 발행했다"
+    assert bridge.lost_at == 0.0, "못 들은 것을 실패로 세어 팔을 잃었다고 했다"
+
+
+def test_the_arm_says_unknown_until_it_hears_a_joint():
+    """SDK 캐시의 0 은 자세가 아니다 — 정규화하면 J2 -100·J3 100 의 그럴듯한 자세가 된다."""
+    from types import SimpleNamespace as NS
+
+    from piper_robot.arm import Arm
+
+    def joints(ts):
+        return NS(time_stamp=ts, joint_state=NS(**{f"joint_{i}": 0 for i in range(1, 7)}),
+                  joint_ctrl=NS(**{f"joint_{i}": 0 for i in range(1, 7)}))
+
+    class Piper:
+        jm, jc = joints(0), joints(0)
+        GetArmJointMsgs = lambda self: self.jm
+        GetArmJointCtrl = lambda self: self.jc
+        GetArmGripperMsgs = lambda self: NS(time_stamp=0, gripper_state=NS(grippers_angle=0))
+        GetArmGripperCtrl = lambda self: NS(time_stamp=0, gripper_ctrl=NS(grippers_angle=0))
+
+    arm = Arm(iface="pytest-can-heard", bus_info="")
+    arm._piper = piper = Piper()
+    assert arm.heard_joints() is False
+    assert arm.read_joints_normalized() is None and arm.read_joints_raw() is None
+    assert arm.feedback_age_s() is None
+
+    piper.jc = joints(100.0)                       # 리더가 움직여 지령이 왔다
+    assert arm.heard_joints() is True
+    assert arm.read_joints_normalized() is not None and arm.read_joints_raw() is not None
+    assert arm.feedback_age_s() is None, "지령은 피드백이 아니다 — 리더에는 명령을 보내지 않는다"

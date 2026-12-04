@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- PiperCamera.app — camerad 실행기 (main.swift). 번들 ID 가 카메라 권한의 신분이다 — 바꾸면 [허용]을 다시 받는다. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>        <string>com.wego.piper.camera</string>
+  <key>CFBundleName</key>              <string>PiperCamera</string>
+  <key>CFBundleExecutable</key>        <string>PiperCamera</string>
+  <key>CFBundlePackageType</key>       <string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key>           <string>1</string>
+  <!-- 없으면 TCC 가 창을 띄우지 않고 프로세스를 죽인다 -->
+  <key>NSCameraUsageDescription</key>  <string>PIPER Studio 가 로봇 카메라 영상을 읽습니다.</string>
+  <!-- 독·메뉴 막대에 안 나온다 -->
+  <key>LSUIElement</key>               <true/>
+</dict>
+</plist>
