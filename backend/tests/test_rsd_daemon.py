@@ -297,6 +297,8 @@ def fake_rs(monkeypatch):
         context=context, pipeline=lambda ctx=None: SimpleNamespace(ctx=ctx)), raising=False)
     monkeypatch.setattr(hub, "_RS_AVAILABLE", True)
     monkeypatch.setattr(hub, "_CTX", None)
+    # librealsense 의 대역이다 — macOS 로 바꿔 보는 시험도 librealsense 길을 본다(기본 길은 test_rs_uvc_color.py)
+    monkeypatch.setenv("PIPER_RS_BACKEND", "librealsense")
     state.held = []                  # libusb 를 쥔 때의 context 수 — context 보다 먼저여야 한다
     monkeypatch.setattr(hub, "_hold_libusb", lambda: state.held.append(state.contexts))
     return state

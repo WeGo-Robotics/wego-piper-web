@@ -18,6 +18,9 @@
 > 11-13: RAM 디스크·버스(Valkey) LaunchDaemon 설치. root 허브 → wego 읽기 컬러·깊이 30fps — 스트리밍 중 재스캔의
 > `get_info` 가 스트림을 끊고 카메라를 굳히던 것을 찾아 고쳤다(§4-4). launchd 의 root rsd 를 버스 RPC 로 불러 같은 30fps,
 > 죽였다 다시 떠도 첫 연결이 된다. 남은 것: 재부팅 뒤 저절로 뜨는지, 게이트웨이 화면(7단계).
+> 12-04: **Mac 의 D435 는 컬러만, librealsense 없이 UVC 로 직접 받는다**(사용자 결정 — 깊이·IR 포기). macOS 가 깊이 쪽
+> 인터페이스를 집어 가 librealsense 의 시작이 선착순이었다(§4-4). 게이트웨이 API(스캔·연결·미리보기)로 1280×720 30.0fps,
+> 1080p·60fps 모드까지 목표 fps.
 > 작업 분기 `mac-port`.
 >
 > 요청(2026-11-03): "PIPER STUDIO 를 MAC 에서도 쓸 수 있게" → "최종으로는 C(실물 호스트)까지.
@@ -37,7 +40,7 @@ Mac 에서는 **도커 없이 전부 네이티브로** 돈다. 게이트웨이·
    piper-gateway   uvicorn :8000 + 프론트 dist ── Popen ──▶ wrapper (MPS 추론)
    piper-estopd
    piper-robotd    gs_usb ×2 (libusb, 비root)
-   PIPER Camera.app ─▶ camerad (AVFoundation — 카메라 권한)    piper-rsd  librealsense (root 필요)
+   PIPER Camera.app ─▶ camerad (AVFoundation — 카메라 권한)    piper-rsd  UVC 컬러만 (libusb, root 필요)
                           │                                         │
                           └──────▶ /Volumes/PiperShm/piper.* ◀───────┘
 ```
@@ -88,7 +91,7 @@ Mac 에서는 **도커 없이 전부 네이티브로** 돈다. 게이트웨이·
 | 카메라 세그먼트 권한 | 0600 (다 같은 사용자) | 0644 필요 — 쓰는 rsd 는 root, 읽는 게이트웨이는 wego | `segment.py` 의 생성 모드를 팔 세그먼트처럼 0644 + `fchmod` |
 | CAN | socketcan, `ip link`, sysfs | python-can `gs_usb`(libusb), piper_sdk **0.6.2** | `piper_robot/can.py`(열거·비트레이트), `arm.py connect()`(버스 만들기). 이름 `can0`·`can1` 은 그대로 둔다(§4-2) |
 | UVC 카메라 | V4L2 `/dev/video*` | AVFoundation(OpenCV `CAP_AVFOUNDATION`) | `piper_cam/v4l2.py` 옆에 백엔드 하나, camerad 는 `.app` 의 자식(§4-3) |
-| RealSense | pyrealsense2, 사용자 | `pyrealsense2-macosx`, **root** | 코드는 거의 그대로. 유닛이 root(§4-4) |
+| RealSense | pyrealsense2, 사용자 | **컬러만** libusb 로 UVC 직접(`piper_rs/uvc_color.py`), **root** | 허브는 그대로, 장치 클래스 하나가 여닫기·읽기를 바꾼다. 깊이·IR·컨트롤 없음, id 는 USB 시리얼(§4-4) |
 | 유닛 | systemd 사용자 유닛 + linger | launchd plist(`KeepAlive`) | 설치기. `units.py` 는 `systemctl` 이 없으면 이미 "데몬에게 스스로 내려 달라" 로 폴백한다 — KeepAlive 와 맞물린다 |
 | 추론 장치 | `cuda`·`cpu` | `mps` | `routers/models.py`(`Literal`·`/inference/devices`), `InferencePage.tsx`, wrapper(§4-6) |
 | 프론트 | nginx 컨테이너 | 게이트웨이가 `frontend/dist` 를 직접 준다 | `main.py` 에 정적 마운트(설정으로 켤 때만) |
@@ -265,7 +268,7 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
   뽑는 순간 한 번 camerad 가 3초 넘게 요청에 답하지 못했다(§6).
 - RealSense 는 AVFoundation 에 깊이/IR 노드로만 보인다 → camerad 는 RealSense 를 목록에서 뺀다. D435 는 rsd 몫이다.
 - ⚠ AVFoundation 은 외부 UVC 의 노출·화이트밸런스를 안 준다. Mac 의 일반 웹캠에는 [카메라 프로파일](camera-profiles.md)·
-  [회색 카드](gray-card-calibration.md)가 1차에서 안 먹는다(D435 는 librealsense 로 된다). 필요하면 UVC 제어 전송을 따로 붙인다.
+  [회색 카드](gray-card-calibration.md)가 1차에서 안 먹는다. Mac 의 D435 도 컨트롤이 없다(§4-4). 필요하면 UVC 제어 전송을 따로 붙인다.
 
 ### 4-4. RealSense — root LaunchDaemon
 
@@ -325,11 +328,26 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
       매번 선착순이다. 성공한 1번도 **컨트롤을 묻자 0.5fps** 로 끊겼다 — 전 스트림을 열어 두면 막힌다던 위 설명은 틀렸거나 모자라다.
     - 안 듣는 것: `UVCAssistant` 재시작(뒤로 0/4 — 새 프로세스가 곧바로 다시 잡는다), 장치를 떼어 쥐기(oldcap, 한 번), 컬러만
       열기(12번 중 3번 시작. 10초를 잰 두 번은 30.0fps 를 지켰으나 다시 연결 8번 중 1번만 됐다), 다시 꽂기·재부팅.
-    - **남은 길: 컬러 인터페이스(3·4번)만 우리가 직접 연다.** rsd 가 장치를 안 건드리면 macOS 는 0·1·2번만 쥐고 3·4번은
-      비워 둔다(22초 동안 확인). AVFoundation 은 깊이 모듈(`2vuy`)만 내놓아 camerad 로는 컬러를 못 받는다. 장치 열기는 root 라야
-      한다(`AppleUSBHostUserClient::start: privileged/entitled client rejected: admin 0`) — rsd 는 root 다. 스파이크는
-      `~/piper-spike/d435_uvc.py`(libusb, 떼기 없음) — **root 로는 아직 안 돌려 봤다.** 깊이·IR 은 이 길로 안 된다.
-      다만 `UVCAssistant` 재시작 직후처럼 3·4번까지 macOS 가 쥔 때가 있었다 — 되는지는 재 봐야 한다.
+    - **그래서 Mac 은 컬러만, librealsense 없이 받는다(12-04, 사용자 결정 — 깊이·IR 포기).** rsd 가 장치를 안 건드리면 macOS 는
+      0·1·2번만 쥐고 컬러 기능(3·4번)은 비워 둔다. AVFoundation 은 깊이 모듈(`2vuy`)만 내놓아 camerad 로는 컬러를 못 받는다.
+      → [uvc_color.py](../rs/piper_rs/uvc_color.py) 가 libusb 로 그 둘만 잡고 UVC 협상(probe·commit) 후 bulk 로 읽는다.
+      커널 드라이버를 떼지 않는다(떼면 장치 전체가 다시 열거된다). 허브는 `_UVCColorDevice` 하나만 바뀌고 참조 수·발행·끊김
+      판정·썸네일은 그대로다. `PIPER_RS_BACKEND=librealsense` 면 옛 길(깊이가 꼭 필요할 때 운에 맡기는 길).
+      - **root 라야 열린다** — 일반 사용자는 목록에 장치가 아예 안 나온다(커널: `privileged/entitled client rejected: admin 0`).
+      - D435 컬러는 UVC 1.5 의 **프레임 기반** YUY2(서술자 0x10/0x11)다 — 비압축만 읽으면 모드가 0개다(처음 그렇게 짜서 빈 목록).
+        실물 서술자를 테스트 자료로 넣었다(`backend/tests/fixtures/d435_config_descriptor.bin`).
+      - **id 는 USB 시리얼**(`rs:419743020620:color`) — librealsense 의 시리얼(`250122070363`)은 깊이 쪽으로 묻는 값이라 못 읽는다.
+        같은 카메라라도 Linux·예전 Mac 등록과 id 가 다르다. 컨트롤·내부 파라미터·하드웨어 리셋·회색 카드 보정은 없다(거절한다).
+      - USB 읽기는 **전용 스레드**다 — 읽기와 색 변환·발행을 한 줄로 하자 1080p 가 15.25fps 였다(그동안 걸린 전송이 없다).
+      - 멈출 때 끝점에 `CLEAR_FEATURE(HALT)` — UVC 는 bulk 장치에 멈춤을 알리는 법을 정하지 않았고 Windows·Linux uvcvideo 가 이렇게 한다.
+      - 첫 프레임은 0.45초·약 0.95초·약 3.1초 중 하나로 온다(연결 48번, 최대 3.15초). 처음엔 3초(25~30%)·1.5초(60%)에서
+        끊고 다시 열어 첫 시도가 그만큼 실패했다 — 다시 열면 시계만 처음으로 돌아간다. 5초를 기다리고 다시 열기는 한 번.
+      - 실측(2026-12-04, root rsd 를 버스 RPC 로, 화면 조작 0건): 640×480@30 다섯 번 연결·끊기 30.33fps(간격 최대 35ms),
+        1280×720@30·1920×1080@30 30.25fps, 640×480@60·848×480@60 59.75fps, 1280×720@30 120초 29.99fps(간격 최대 37ms).
+        그동안 `UVCAssistant` 는 같은 프로세스로 0·1·2번만 쥐었고 rsd 는 한 번도 죽지 않았다. 게이트웨이 API 로 스캔(C922 와 함께
+        나온다)·연결(2.9초)·미리보기·끊기, 1280×720 30.0fps.
+      - ⚠ **끊기가 두 번 멈췄다**(10초 넘게·40초 넘게, 둘 다 1080p 에서 첫 시도가 실패해 다시 연 연결 뒤). 로그엔 아무것도 없었고
+        그 뒤 연결·끊기 128번엔 다시 안 났다. 원인 모름 → rsd 는 요청 하나가 15초를 넘으면 모든 스레드의 스택을 로그에 남긴다.
   - **launchd 의 root rsd(11-13).** `com.wego.piper.rsd` 를 `load-daemon.sh` 로 올리고(패키지는 Linux 처럼 `uv pip install -e`
     bus·shm·cam·rs + redis-py 8.1), wego 가 게이트웨이와 같은 길(버스 RPC `scan`·`connect`·`disconnect`)로 불렀다 —
     scan 0.08s, 세그먼트 0.5~0.9s, 컬러·깊이 30.0~30.2fps·간격 최대 34ms·발행→읽기 1.6~1.8ms, 스트리밍 중 scan 0.00s(지난
@@ -412,9 +430,9 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
 | 2 | **추론 `mps`** — 장치 선택·wrapper 패치·후처리 | 후처리가 CPU 에서 돈다 | ◐ 저장소 `mps_linear.py` 로 ACT 42.6ms·후처리 0.5ms(Mac 재측정), Linux 테스트 통과. 남은 것: wrapper 전체를 Mac 에서 |
 | 3 | **shm 디렉토리 설정화** + 카메라 세그먼트 0644 | 0644 | ☑ 카메라·팔이 같은 `PIPER_SHM_DIR` 을 본다(없으면 `/dev/shm`), umask 077 에서도 0644·남은 0600 은 다시 쓸 때 고쳐진다(테스트). 하드코딩 셋은 그대로 둔다 — `encoder_probe` 는 이미 임시 디렉토리로 폴백, 추론 미리보기 JPEG 는 gRPC 모드 전용, `rtdetr_train` 은 Linux 도커 워커 판정 |
 | 4 | robotd gs_usb 분기 | 없음 | ☑ 열거·이름·SDK 연결·다시 열기(팔 없음, 11-05). 팔 하나로 수신·연결(슬레이브·펌웨어)·끊고 다시 연결·상태 발행 100Hz·명령 왕복(관절6 6°, 도착 270ms)(11-11). 팔 전원을 끈 채 송신 — 안 막힘·남은 프레임은 켤 때 전달 → 오류 프레임으로 버스 가드, 꺼진 팔에서 확인(11-11). 어댑터 둘(팔로워+리더) 한 프로세스 100Hz·리더 판정·리더 상태·중계 60초(11-11). 팔 넷 한 프로세스 99.8Hz(11-12). 양팔 중계 60초(11-12). 안 들린 팔 발행 안 함(11-12)·세션 도중 팔로워 전원 꺼짐에 명령 멈춤(11-13). |
-| 5 | rsd root 유닛 + RAM 디스크 | 프로파일 조회 실패를 캐시하지 않는다 · 재구성이 빠지는 스트림 세그먼트를 지운다 | ◐ RAM 디스크 LaunchDaemon 설치·확인(11-13). root 허브 → wego 읽기 컬러·깊이 30fps·지연 1.3~1.7ms — 스트리밍 중 재스캔이 스트림을 끊던 것·빠진 스트림 세그먼트가 남던 것을 고쳤다. launchd 의 root rsd 를 버스 RPC 로 불러 같은 숫자, TERM·KILL 뒤 다시 떠서 첫 연결 됨(11-13, §4-4). 남은 것: 재부팅 뒤 셋(shm·valkey·rsd)이 저절로 뜨는지. 끝: 게이트웨이 화면에 D435 컬러·깊이(7단계와 같이) |
+| 5 | rsd root 유닛 + RAM 디스크 | 프로파일 조회 실패를 캐시하지 않는다 · 재구성이 빠지는 스트림 세그먼트를 지운다 · Mac 은 컬러만 UVC 로(장치 클래스 하나) | ◐ 12-04: D435 컬러를 librealsense 없이 — 게이트웨이 API 로 1280×720 30fps, 모드 넷 목표 fps(§4-4). 남은 것: 브라우저 화면에서 한 번, 끊기가 멈춘 원인. RAM 디스크 LaunchDaemon 설치·확인(11-13). root 허브 → wego 읽기 컬러·깊이 30fps·지연 1.3~1.7ms — 스트리밍 중 재스캔이 스트림을 끊던 것·빠진 스트림 세그먼트가 남던 것을 고쳤다. launchd 의 root rsd 를 버스 RPC 로 불러 같은 숫자, TERM·KILL 뒤 다시 떠서 첫 연결 됨(11-13, §4-4). 남은 것: 재부팅 뒤 셋(shm·valkey·rsd)이 저절로 뜨는지. 끝: 게이트웨이 화면에 D435 컬러·깊이(7단계와 같이) |
 | 6 | camerad AVFoundation + `.app` | 없음 | ☑ launchd(LaunchAgent)가 띄운 `PiperCamera.app` → camerad 가 C922 를 버스 RPC 로 연결·발행, 1080p 까지 30fps·지연 1.4~2.7ms(11-13). 뽑았다 꽂기 — 메인 런루프를 돌려 재시작 없이 다시 붙음(11-16, §4-3). 남은 것: 재부팅 뒤(자동 로그인, 7단계) |
-| 7 | launchd 유닛 · 정적 서빙 · 설치기 | 프론트 정적 서빙은 설정할 때만 · 로그 로컬 길이 unitd 를 경로로 가져온다 | ◐ 설치기 한 방으로 버스·RAM 디스크·데몬 넷·카메라·게이트웨이가 올라가고 브라우저로 열린다(11-16, §4-7). 재부팅 뒤 RAM 디스크·버스·rsd·robotd·estopd·게이트웨이가 저절로 뜬다(11-18·11-30 — robotd·rsd 는 RAM 디스크보다 먼저 떠 한 번 내려갔다가 10초 뒤). camerad 는 로그인 세션이 없어 안 뜬다(자동 로그인 결정 대기). 남은 것: 브라우저로 녹화 한 에피소드(D435 가 막혀 있다, §4-4), 빈 Mac |
+| 7 | launchd 유닛 · 정적 서빙 · 설치기 | 프론트 정적 서빙은 설정할 때만 · 로그 로컬 길이 unitd 를 경로로 가져온다 | ◐ 설치기 한 방으로 버스·RAM 디스크·데몬 넷·카메라·게이트웨이가 올라가고 브라우저로 열린다(11-16, §4-7). 재부팅 뒤 RAM 디스크·버스·rsd·robotd·estopd·게이트웨이가 저절로 뜬다(11-18·11-30 — robotd·rsd 는 RAM 디스크보다 먼저 떠 한 번 내려갔다가 10초 뒤). camerad 는 로그인 세션이 없어 안 뜬다(자동 로그인 결정 대기). 남은 것: 브라우저로 녹화 한 에피소드(D435 는 12-04 부터 컬러만 된다, §4-4), 빈 Mac |
 | 8 | 끝까지 한 바퀴 | – | 양팔 녹화 → 원격 학습 → Mac 추론 한 회차 |
 
 ## 6. 열린 것
@@ -424,9 +442,9 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
 - **root 인 rsd 가 로그인 사용자가 고칠 수 있는 코드를 돌린다** — 저장소(`~/piper`)와 `~/.piper/venv`. wego 로 도는 것은 무엇이든
   그 파일을 바꿔 root 가 될 수 있다(RAM 디스크 유닛의 스크립트도 같다). 코드·환경을 root 소유 자리로 옮길지 정할 것.
 - **Mac 의 버전이 `unknown`** — 컨텍스트 꾸러미의 배포형도 `image` 로 나온다(11-30).
-- **RealSense 둘.** 하나가 스트리밍 중이면 Mac 의 스캔은 장치를 건드리지 않는다(§4-4 — `get_info` 가 도는 스트림을 끊는다).
-  그동안 둘째를 찾지도 붙이지도 못한다. 지금은 D435 하나라 범위 밖이지만, 손목 카메라를 붙이는 순간 막힌다 — 열거한
-  목록에서 **다른** 장치의 `get_info` 도 끊는지부터 본다.
+- **RealSense 둘.** 컬러 길(12-04)에서 스캔은 이미 본 USB 자리를 다시 열지 않고 새 장치만 연다 — 도는 장치는 안 건드린다.
+  둘째 D435 를 붙여 재 보지는 않았다. D405 는 컬러를 따로 내는 기능이 없어 Mac 에서는 못 쓴다(목록에 안 낸다).
+- **Mac D435 끊기가 두 번 멈췄다(12-04, 10초·40초 넘게)** — 원인 모름. 다시 나면 rsd 로그에 스레드 스택이 남는다(§4-4).
 - ~~launchd 로 띄운 `.app` 이 카메라 권한의 책임 프로세스로 인정되는지~~ — 된다(§4-3, 11-13).
 - ~~AVFoundation 장치 목록이 꽂고 뽑을 때 갱신되는지~~ — 메인 런루프를 돌려야 갱신된다, 고쳤다(§4-3, 11-16).
 - **웹캠을 뽑는 순간 camerad 가 3초 넘게 요청에 답하지 못했다(11-16, 한 번).** 그 뒤엔 0.00초로 답했다. 런루프가 분리

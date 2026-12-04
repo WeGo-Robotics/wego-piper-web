@@ -21,6 +21,7 @@ camera_manager 의 OpenCV 경로와 분리된 협력 모듈. RealSense가 아닌
 
 import contextlib
 import logging
+import os
 import re
 import sys
 import threading
@@ -49,6 +50,15 @@ except Exception as exc:  # pragma: no cover - 환경 의존
 
 def rs_available() -> bool:
     return _RS_AVAILABLE
+
+
+def _use_uvc() -> bool:
+    """macOS 는 **컬러만, librealsense 없이** 받는다(`piper_rs.uvc_color`, feature/mac-host.md §4-4).
+
+    macOS 의 `UVCAssistant` 가 깊이 쪽 인터페이스를 집어 가 librealsense 의 시작이 선착순이 된다(실측 2026-12-01: 7번
+    중 6번 실패). `PIPER_RS_BACKEND=librealsense` 면 옛 길로 간다 — 깊이가 꼭 필요할 때 운에 맡기고 쓰는 길이다.
+    """
+    return sys.platform == "darwin" and os.environ.get("PIPER_RS_BACKEND", "").strip().lower() != "librealsense"
 
 
 _CTX = None
@@ -1040,6 +1050,121 @@ class _RSDevice:
             return got
 
 
+def _uvc_model(product: str) -> str:
+    """USB 제품 문자열 → 모델 ("Intel(R) RealSense(TM) Depth Camera 435" → "D435") — librealsense 의 이름과 맞춘다."""
+    m = re.search(r"Camera\s+(\w+)", product or "")
+    if not m:
+        return product or "RealSense"
+    name = m.group(1).upper()
+    return f"D{name}" if name[:1].isdigit() else name
+
+
+class _UVCColorDevice(_RSDevice):
+    """macOS 의 RealSense 한 대 — **컬러만**, librealsense 없이 UVC 로 (`piper_rs.uvc_color`).
+
+    참조 수·발행·끊김 판정·썸네일은 `_RSDevice` 그대로다. 바뀌는 것은 여닫기와 읽기뿐이고 `_pipeline` 자리에
+    `ColorStream` 이 들어간다. 시리얼은 **USB 시리얼**이다 — librealsense 가 주는 시리얼은 깊이 쪽 인터페이스로
+    묻는 값이라 못 읽는다. 그래서 같은 카메라라도 Linux 와 id 가 다르다.
+    """
+
+    # 요청이 없을 때의 모드 (없으면 640×480@30, 그것도 없으면 첫 모드)
+    DEFAULT_MODE = (1280, 720, 30)
+    # ⚠ 첫 프레임은 0.45초·0.95초·3.1초 중 하나로 온다 — 연결 48번, 최대 3.15초(실측 2026-12-04, 1080p·480p, 앞
+    #   스트림을 1초·5초 유지). 짧게 기다리고 다시 열면 시계만 처음으로 돌아가 첫 시도가 3초면 25~30%, 1.5초면
+    #   60% 실패했다. 넉넉히 기다리고, 다시 열기는 한 번만 남긴다
+    _START_TRIES = 2
+    _FIRST_FRAME_MS = 5000
+
+    def __init__(self, found) -> None:
+        fn = found.function
+        usable = fn is not None and fn.ep is not None
+        super().__init__(found.serial, _uvc_model(found.product), found.port, {"color"} if usable else set())
+        self.found = found
+        if usable:
+            self._profiles["color"] = sorted(fn.modes)
+
+    def usb_speed_mbps(self) -> int:
+        return self.found.mbps
+
+    def supported(self, stream: str) -> list[tuple[int, int, int]]:
+        return self._profiles.get(stream, [])
+
+    def _mode(self) -> tuple[int, int, int] | None:
+        got = self.resolve("color", self._request("color"))
+        if got:
+            return got
+        modes = self.supported("color")
+        for m in (self.DEFAULT_MODE, (640, 480, 30)):
+            if m in modes:
+                return m
+        return modes[0] if modes else None
+
+    def _ensure_streams(self, streams: set[str], keep_segments: bool = False) -> bool:
+        from piper_rs import uvc_color
+
+        streams = {s for s in streams if s in self.available}
+        mode = self._mode() if streams else None
+        if mode is None:
+            return False
+        if self._pipeline is not None and self._running_profile.get("color") == mode and self._segments_alive(streams):
+            return True
+        self._stop_pipeline(unlink_segments=False)
+        for attempt in range(1, self._START_TRIES + 1):
+            stream, gone = None, False
+            try:
+                t0 = time.monotonic()
+                stream = uvc_color.ColorStream(self.found, mode)
+                if stream.read(self._FIRST_FRAME_MS) is not None:
+                    self._pipeline, self._active, self._running_profile = stream, {"color"}, {"color": mode}
+                    self._start_thread()
+                    logger.info("RealSense %s 컬러 %dx%d@%d — 첫 프레임 %.2f초 (시도 %d)", self.serial, *mode,
+                                time.monotonic() - t0, attempt)
+                    return True
+                why = f"첫 프레임이 오지 않았습니다 ({stream.stats()})"
+            except uvc_color.DeviceGone as exc:
+                why, gone = str(exc), True               # 다시 해도 소용없다
+            except Exception as exc:
+                why = str(exc)
+            if stream is not None:
+                stream.stop()
+            logger.warning("RealSense %s 컬러 시작 %d/%d 실패 (%dx%d@%d): %s", self.serial, attempt,
+                           self._START_TRIES, *mode, why)
+            if gone:
+                break
+        return False
+
+    def _read_loop(self) -> None:
+        from piper_rs import uvc_color
+        from piper_rs.publish import publish_frame
+
+        stream, empty = self._pipeline, 0
+        while self._running and stream is not None and self._pipeline is stream:
+            self._loop_seq += 1
+            try:
+                frame = stream.read(1000)
+            except uvc_color.DeviceGone as exc:
+                self._declare_lost(str(exc))
+                return
+            except Exception as exc:
+                logger.debug("RealSense %s read error: %s", self.serial, exc)
+                frame = None
+                time.sleep(0.1)
+            if frame is None:
+                empty += 1
+                if empty >= self._MAX_EMPTY:
+                    self._declare_lost("프레임이 오지 않습니다")
+                    return
+                continue
+            empty = 0
+            if self._output.get("color"):
+                from piper_cam.fit import fit_frame
+
+                frame = fit_frame(frame, self._output["color"])
+            with self._lock:
+                self._latest["color"] = frame
+            publish_frame(f"rs:{self.serial}:color", frame)
+
+
 class RealSenseHub:
     def __init__(self) -> None:
         self._devices: dict[str, _RSDevice] = {}
@@ -1080,6 +1205,8 @@ class RealSenseHub:
 
     def scan(self) -> list[dict]:
         """연결된 RealSense를 스트림별 엔트리로 반환."""
+        if _use_uvc():
+            return self._scan_uvc()
         if not _RS_AVAILABLE:
             return []
         entries: list[dict] = []
@@ -1148,6 +1275,42 @@ class RealSenseHub:
             dev._released_at = time.monotonic()      # 방금 열어 읽고 놓았다 — 바로 시작하면 다시 열거되는 중이다(macOS)
             entries += self._entries(dev)
         return entries
+
+    def _scan_uvc(self) -> list[dict]:
+        """macOS — USB 목록에서 RealSense 를 찾는다. 이미 본 장치는 다시 열지 않는다(`uvc_color.list_devices`)."""
+        from piper_rs import uvc_color
+
+        try:
+            found = uvc_color.list_devices()
+        except Exception as exc:
+            logger.warning("RealSense enumeration failed: %s", exc)
+            with self._lock:
+                streaming = [d for d in self._devices.values() if d._pipeline is not None]
+            return [e for d in streaming for e in self._entries(d)]
+        entries: list[dict] = []
+        for f in found:
+            if not f.serial:
+                continue
+            with self._lock:
+                dev = self._devices.get(f.serial)
+                if not isinstance(dev, _UVCColorDevice):
+                    dev = _UVCColorDevice(f)
+                    self._devices[f.serial] = dev
+                    if not dev.available:
+                        logger.warning("RealSense %s (%s) 는 컬러를 따로 내는 기능이 없어 macOS 에서는 못 씁니다",
+                                       f.serial, f.product)
+                else:
+                    dev.found = f              # 다시 꽂으면 USB 자리가 바뀐다 — 다음 열기는 새 자리로
+                    dev.usb_port = f.port
+                    if dev.lost_at:
+                        logger.info("RealSense %s 가 다시 보입니다 — 잃어버림 해제", f.serial)
+                        dev.lost_at = 0.0
+            entries += self._entries(dev)
+        return entries
+
+    def _color_only(self, serial: str) -> bool:
+        """macOS 의 컬러 전용 장치인가 — 컨트롤·내부 파라미터·리셋이 없다."""
+        return isinstance(self._device(serial), _UVCColorDevice)
 
     @staticmethod
     def _entries(dev: _RSDevice) -> list[dict]:
@@ -1272,6 +1435,8 @@ class RealSenseHub:
         serial, stream = parsed
         if stream != "color":
             return {"ok": False, "error": "회색 카드 보정은 컬러 스트림에만 합니다"}
+        if self._color_only(serial):
+            return {"ok": False, "error": "macOS 의 RealSense 는 노출·화이트밸런스를 바꿀 수 없어 회색 카드 보정을 못 합니다"}
         if adjust not in ("exposure", "gain"):
             return {"ok": False, "error": f"모르는 보정 손잡이: {adjust!r}"}
         dev = self._device(serial)
@@ -1563,6 +1728,8 @@ class RealSenseHub:
         dev = self._device(serial)
         if dev is None:
             return False, f"RealSense {serial} not found (rescan)"
+        if self._color_only(serial):
+            return False, "macOS 의 RealSense 는 하드웨어 리셋을 못 합니다 — 다시 꽂으세요"
         ok = _run_guarded(
             lambda: self._hardware_reset_impl(dev), 8.0, False, f"hardware_reset({cam_id})"
         )
@@ -1611,6 +1778,8 @@ class RealSenseHub:
         # ⚠ macOS: 스트리밍 중이면 파이프라인이 연 장치에 묻는다 — 다른 context 로는 못 연다
         #   (`_RSDevice.supported`)
         dev = self._device(serial) if sys.platform == "darwin" else None
+        if isinstance(dev, _UVCColorDevice):
+            return None                        # librealsense 로 열면 그 순간 macOS 와 다툰다
         pipeline = dev._pipeline if dev is not None else None
         if pipeline is not None:
             try:
@@ -1661,8 +1830,8 @@ class RealSenseHub:
         모양으로 틀린다 — 틀린 줄도 모르게 된다. 장치가 스스로 신고하는 값만 쓴다.
         """
         parsed = parse_id(cam_id)
-        if not parsed:
-            return None
+        if not parsed or self._color_only(parsed[0]):
+            return None                        # macOS 의 컬러 경로는 보정값을 못 읽는다 — 지어내지 않는다
         return _run_guarded(lambda: self._intrinsics_impl(*parsed), 3.0, None,
                             f"intrinsics({cam_id})")
 
@@ -1698,10 +1867,9 @@ class RealSenseHub:
 
     def list_controls(self, cam_id: str) -> list[dict]:
         """해당 스트림 센서가 지원하는 option을 v4l2 컨트롤과 동일한 dict 형태로 반환."""
-        if not _RS_AVAILABLE:
-            return []
         parsed = parse_id(cam_id)
-        if not parsed:
+        # macOS 의 컬러 경로에는 컨트롤이 없다(`_UVCColorDevice`) — 웹캠의 AVFoundation 과 같다
+        if not _RS_AVAILABLE or not parsed or self._color_only(parsed[0]):
             return []
         return _run_guarded(
             lambda: self._list_controls_impl(*parsed), 3.0, [], f"list_controls({cam_id})"
@@ -1756,10 +1924,8 @@ class RealSenseHub:
         return controls
 
     def set_control(self, cam_id: str, name: str, value: float) -> bool:
-        if not _RS_AVAILABLE:
-            return False
         parsed = parse_id(cam_id)
-        if not parsed:
+        if not _RS_AVAILABLE or not parsed or self._color_only(parsed[0]):
             return False
         return _run_guarded(
             lambda: self._set_control_impl(*parsed, name, value),
@@ -1803,7 +1969,7 @@ class RealSenseHub:
         `*_locked` 를 직접 쓴다 — v4l2 쪽과 계획 로직은 그대로 공유한다.
         """
         parsed = parse_id(cam_id)
-        if not parsed:
+        if not parsed or self._color_only(parsed[0]):
             return {}
         serial, stream = parsed
 
