@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from pathlib import Path
 
@@ -87,6 +88,42 @@ def resolve(ckpt: Path) -> dict:
     if _DELTA_NAME.search(repo_id.rsplit("/", 1)[-1]):
         return {"action_space": UNKNOWN, "spec": None, "dataset": repo_id, "source": "name"}
     return {"action_space": ABSOLUTE, "spec": None, "dataset": repo_id, "source": "default"}
+
+
+def spec_problem(raw: str, trained: dict) -> str | None:
+    """손으로 고친 `--delta-spec` 을 학습 사양과 대조한다. 돌리면 안 되면 거절 이유, 되면 None.
+
+    wrapper 의 표식 대조는 액션 공간만 본다 — 채널·상한을 고친 것은 여기서만 잡힌다.
+
+    - **채널은 학습과 똑같아야 한다.** 빠진 채널은 델타가 절대 위치로 읽혀 그 관절이 영점으로 가고, 남는 채널은
+      절대 위치를 델타로 더해 뛴다.
+    - **상한은 낮추기만 된다.** 더 천천히 도는 것은 데모 안이다. 올리거나 지우면(= 무한) 데모보다 큰 한 스텝을
+      그대로 보낸다. 음수·NaN 은 wrapper 의 `np.clip` 이 모든 스텝을 그 값으로 만든다.
+    """
+    if not raw:
+        return "이 체크포인트는 델타 액션인데 인자에 --delta-spec 이 없습니다. 편집 전 명령의 --delta-spec 을 그대로 두세요"
+    try:
+        given = json.loads(raw)
+    except ValueError:
+        given = None
+    if not isinstance(given, dict) or not isinstance(given.get("clamp") or {}, dict):
+        return "--delta-spec 을 읽을 수 없습니다. 편집 전 명령의 --delta-spec 을 그대로 두세요"
+    names, asked = list(trained.get("delta_names") or []), given.get("delta_names")
+    if asked != names:
+        return (f"--delta-spec 의 델타 채널이 학습과 다릅니다 — 학습 {names}, 인자 {asked}. "
+                f"편집 전 명령의 --delta-spec 을 그대로 두세요")
+    limits = given.get("clamp") or {}
+    for name in names:
+        was, now = (trained.get("clamp") or {}).get(name), limits.get(name)
+        if now is None:
+            if was is None:
+                continue
+            return f"--delta-spec 의 상한은 학습 값보다 낮추기만 할 수 있습니다 — {name}: 학습 {was}, 인자 없음"
+        if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now) or now < 0:
+            return f"--delta-spec 의 상한은 0 이상의 수여야 합니다 — {name}: {now}"
+        if was is not None and now > was:
+            return f"--delta-spec 의 상한은 학습 값보다 낮추기만 할 수 있습니다 — {name}: 학습 {was}, 인자 {now}"
+    return None
 
 
 def unknown_message(info: dict) -> str:

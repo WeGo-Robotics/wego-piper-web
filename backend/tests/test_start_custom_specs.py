@@ -1,4 +1,4 @@
-"""직접 편집한 인자(`/inference/start-custom`)의 `--action-space`·`--target-spec` 을 **wrapper 가 읽는 대로** 읽나.
+"""직접 편집한 인자(`/inference/start-custom`)의 `--action-space`·`--delta-spec`·`--target-spec` 을 **wrapper 가 읽는 대로** 읽나.
 
 검사가 띄어 쓴 첫 값만 봤다. argparse 는 `--flag=값` 도 받고 같은 플래그가 여럿이면 **마지막 것**을 쓰고
 줄여 쓴 플래그까지 알아들으므로, 검사한 것과 다른 것이 돌 수 있었다. 액션 공간이 어긋나면 팔이 영점 자세로
@@ -24,8 +24,10 @@ from app.services import target_input as B
 _REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO / "wrapper"))
 import target_input as W  # noqa: E402
+from delta_action import DeltaRestorer  # noqa: E402
 
-DELTA = {"delta_names": ["joint1.pos"], "clamp": {"joint1.pos": 3.0}}
+# joint2 는 학습 상한이 없다 — 데이터가 한 프레임짜리 에피소드뿐이면 변환기가 None 으로 둔다
+DELTA = {"delta_names": ["joint1.pos", "joint2.pos"], "clamp": {"joint1.pos": 3.0, "joint2.pos": None}}
 SPEC = {"encoding": "rff_v1", "names": ["target.valid", "target.u", "target.v", "target.cos0", "target.sin0"],
         "freqs": [[1.5, -0.5]], "aspect": 0.75, "state_names": ["joint1.pos"]}
 OTHER = {**SPEC, "freqs": [[9.0, 9.0]]}
@@ -147,7 +149,97 @@ def test_an_emptied_value_is_not_taken_for_absolute(ckpt):
     assert "액션 공간이 어긋납니다" in _start(ckpt("plain"), flags)
 
 
-# ── 2. 목표 사양 ─────────────────────────────────────────────────────────
+# ── 2. 델타 사양 ─────────────────────────────────────────────────────────
+# 표식은 액션 공간만 대조한다 — 채널·상한을 고친 것은 wrapper 가 모른다.
+
+def _delta_start(spec) -> str:
+    raw = spec if isinstance(spec, str) else json.dumps(spec)
+    return _start(_DELTA_CKPT, ["--action-space", "delta_v1", "--delta-spec", raw])
+
+
+@pytest.fixture
+def delta_ckpt(ckpt):
+    global _DELTA_CKPT
+    _DELTA_CKPT = ckpt("delta")
+
+
+def _clamp(**kw):
+    return {**DELTA, "clamp": {**DELTA["clamp"], **kw}}
+
+
+@pytest.mark.parametrize("flags, word", [
+    (["--action-space", "delta_v1"], "--delta-spec 이 없습니다"),
+    (["--action-space", "delta_v1", "--delta-spec="], "--delta-spec 이 없습니다"),
+    (["--action-space", "delta_v1", "--delta-spec", D,
+      f"--delta-spec={json.dumps({**DELTA, 'delta_names': ['joint1.pos']})}"], "채널이 학습과 다릅니다"),
+])
+def test_the_delta_spec_is_read_the_way_the_wrapper_reads_it(ckpt, flags, word):
+    assert word in _start(ckpt("delta"), flags)
+
+
+@pytest.mark.parametrize("names", [
+    ["joint1.pos"],                                       # 빠진 채널 — 델타가 절대 위치로 읽혀 그 관절이 영점으로 간다
+    ["joint1.pos", "joint2.pos", "joint3.pos"],           # 남는 채널 — 절대 위치를 델타로 더해 뛴다
+    ["joint2.pos", "joint1.pos"],                         # 똑같아야 한다 — 고칠 이유가 없다
+    [],
+])
+def test_the_channels_must_be_the_trained_ones(delta_ckpt, names):
+    assert "채널이 학습과 다릅니다" in _delta_start({**DELTA, "delta_names": names})
+
+
+def test_a_dropped_channel_would_send_that_joint_to_zero():
+    """왜 막는가 — joint2 가 60 에 있고 정책이 '그대로' 라고 해도 목표가 0 이 된다."""
+    names = ["joint1.pos", "joint2.pos", "gripper.pos"]
+    full = DeltaRestorer(names, DELTA["delta_names"], DELTA["clamp"])
+    part = DeltaRestorer(names, ["joint1.pos"], DELTA["clamp"])
+    still = [[0.0, 0.0, 30.0]]
+    assert full.restore(still, full.anchor({"joint1.pos": 40, "joint2.pos": 60})).tolist() == [[40, 60, 30]]
+    assert part.restore(still, part.anchor({"joint1.pos": 40, "joint2.pos": 60})).tolist() == [[40, 0, 30]]
+
+
+@pytest.mark.parametrize("spec, word", [
+    (_clamp(**{"joint1.pos": 5.0}), "낮추기만"),            # 올렸다
+    (_clamp(**{"joint1.pos": None}), "낮추기만"),           # 지웠다 = 무한
+    ({k: v for k, v in DELTA.items() if k != "clamp"}, "낮추기만"),
+    ('{"delta_names": ["joint1.pos", "joint2.pos"], "clamp": {"joint1.pos": NaN}}', "0 이상의 수"),
+    ('{"delta_names": ["joint1.pos", "joint2.pos"], "clamp": {"joint1.pos": 3.0, "joint2.pos": Infinity}}', "0 이상의 수"),
+    (_clamp(**{"joint1.pos": -1.0}), "0 이상의 수"),
+    (_clamp(**{"joint2.pos": -1.0}), "0 이상의 수"),
+    (_clamp(**{"joint1.pos": "2"}), "0 이상의 수"),
+    (_clamp(**{"joint1.pos": True}), "0 이상의 수"),
+    ({**DELTA, "clamp": [3.0]}, "읽을 수 없습니다"),
+    ("[]", "읽을 수 없습니다"),
+    ("{깨짐", "읽을 수 없습니다"),
+])
+def test_a_limit_can_only_come_down(delta_ckpt, spec, word):
+    assert word in _delta_start(spec)
+
+
+@pytest.mark.parametrize("spec", [
+    DELTA,
+    _clamp(**{"joint1.pos": 1.0}),                        # 더 천천히
+    _clamp(**{"joint1.pos": 0}),                          # 그 관절을 세운다
+    _clamp(**{"joint2.pos": 2.0}),                        # 상한이 없던 채널에 건다
+    _clamp(**{"joint1.pos": 3}),                          # 같은 값 (정수로 적었다)
+    _clamp(**{"gripper.pos": 99.0}),                      # 델타 채널이 아닌 이름 — wrapper 가 안 본다
+    {**DELTA, "note": "x"},
+])
+def test_what_runs_no_faster_than_the_demos_still_starts(delta_ckpt, spec):
+    assert _delta_start(spec) == ""
+    # 그리고 실제로 데모보다 큰 한 스텝을 보내지 않는다 — wrapper 의 복원기로 잰다
+    names = ["joint1.pos", "joint2.pos"]
+    got = json.loads(_wrapper_reads(["--policy-path", "x", "--delta-spec", json.dumps(spec)]).delta_spec)
+    r = DeltaRestorer(names, got["delta_names"], dict(got.get("clamp") or {}))
+    step = r.restore([[50.0, 50.0]], r.anchor({"joint1.pos": 0, "joint2.pos": 0}))[0]
+    assert abs(step[0]) <= DELTA["clamp"]["joint1.pos"]
+
+
+def test_an_absolute_checkpoint_ignores_the_delta_spec(ckpt):
+    """wrapper 는 델타일 때만 읽는다 — 남아 있어도 해가 없다."""
+    assert _start(ckpt("plain"), ["--delta-spec", "{깨짐"]) == ""
+
+
+# ── 3. 목표 사양 ─────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("flags", [
     [f"--target-spec={json.dumps(OTHER)}"],
@@ -187,7 +279,7 @@ def test_the_trained_spec_still_starts(ckpt, flags):
     assert _start(ckpt("target"), flags) == ""
 
 
-# ── 3. 줄여 쓴 플래그 ────────────────────────────────────────────────────
+# ── 4. 줄여 쓴 플래그 ────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("wrapper, full, short", [
     ("lerobot_wrapper.py", ["--policy-path", "a", "--robot-type", "t", "--robot-port", "p"], extra)

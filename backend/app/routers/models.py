@@ -820,6 +820,10 @@ async def start_inference_custom(body: InferenceStartCustomRequest):
         if flagged != info["action_space"]:
             raise HTTPException(400, f"액션 공간이 어긋납니다 — 체크포인트는 {info['action_space']}, 인자는 {flagged}. "
                                      f"편집 전 명령의 --action-space·--delta-spec 을 그대로 두세요")
+        # 채널·상한도 — 표식은 액션 공간만 대조해서 wrapper 가 못 막는다. 채널 하나를 빼면 그 관절이 영점으로 간다
+        if info["action_space"] == action_space.DELTA_V1 and (
+                problem := action_space.spec_problem(_flag_value(body.args, "--delta-spec"), info["spec"] or {})):
+            raise HTTPException(400, problem)
         # 목표 입력도 — 사양을 빼면 wrapper 가 길이로 막지만, 다른 사양으로 바꾸면 목표가 엉뚱한 칸에 들어간다
         tinfo = target_input.resolve(Path(ckpt))
         if tinfo["input"] == target_input.UNKNOWN:
