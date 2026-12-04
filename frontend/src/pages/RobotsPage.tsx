@@ -9,6 +9,7 @@ import DiagnosticsPanel from '../components/DiagnosticsPanel'
 import VersionPanel from '../components/VersionPanel'
 import JogPanel from '../components/JogPanel'
 import LoadGuardPanel from '../components/LoadGuardPanel'
+import EndEffectorPanel from '../components/EndEffectorPanel'
 import GripperStrokeSelect from '../components/GripperStrokeSelect'
 import { ZeroCalibrationPanel } from '../components/ZeroCalibrationModal'
 import So101CalibrationWizard from '../components/So101CalibrationWizard'
@@ -371,6 +372,8 @@ function ArmDetailModal({ arm, leader, onConfig, onClose }: {
   onClose: () => void
 }) {
   const t = useT()
+  // 외부 그리퍼를 단 팔에는 PIPER 그리퍼 설정(행정)을 안 그린다
+  const [externalGrip, setExternalGrip] = useState(false)
   const [dtab, setDtab] = useState<
     'parking' | 'zero' | 'jog' | 'load' | 'config'>('parking')
   return (
@@ -445,7 +448,8 @@ function ArmDetailModal({ arm, leader, onConfig, onClose }: {
               {arm.role === 'leader' ? t('Leader 설정') : t('Follower 설정')}
             </h4>
             {/* 리더·팔로워 **둘 다** 그리퍼가 달린다 — 역할 분기 밖에 둔다 */}
-            <GripperStrokeSelect iface={arm.iface} role={arm.role} />
+            <EndEffectorPanel iface={arm.iface} role={arm.role} onExternal={setExternalGrip} />
+            {!externalGrip && <GripperStrokeSelect iface={arm.iface} role={arm.role} />}
             {arm.role === 'follower' || arm.role === 'unknown' ? (
               <div className="space-y-2">
                 <label className="flex items-center gap-2 text-xs">

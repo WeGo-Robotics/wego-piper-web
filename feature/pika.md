@@ -1,9 +1,10 @@
 # PIKA — Sense·Gripper 를 PIPER STUDIO 에 붙인다 (기획)
 
-상태: **◐ 3단계 — 장비 없이 시뮬 팔까지 ☑ (2026-11-25).** 1단계(웹에서 추가 → 확장 화면에 자세 실시간 → 재시작 뒤
+상태: **◐ 4단계 — 장비 없이 시뮬 팔까지 ☑ (2026-11-30).** 1단계(웹에서 추가 → 확장 화면에 자세 실시간 → 재시작 뒤
 다시 붙기, 2026-11-24)·2단계(PoseLeader·자세 조종 패널·손잡이 조명·진동, §5-실측)에 이어 **녹화** — 수집 화면에서 리더로
 "자세 조종" 을 골라 가짜 Sense → `sim_follower1` 로 3 에피소드를 모으고, 그걸로 ACT 를 학습해 같은 시뮬 팔에서 추론까지
-한 바퀴 돌렸다(§5-녹화). 남은 것: 실기(Sense·기지국·동글 — 장비 아직 없음), 확장 화면의 캘리브레이션, OneEuro 실기 비교 (§10).
+한 바퀴 돌렸다(§5-녹화). 4단계는 **외부 그리퍼** — Pika Gripper 를 팔의 그리퍼 자리에 이어 조그·녹화·추론·E-stop 이 그것을
+움직인다(§6-구현). 남은 것: 실기(Sense·Gripper·기지국·동글 — 장비 아직 없음), 확장 화면의 캘리브레이션, OneEuro 실기 비교, 5단계 (§10).
 
 > 요청(2026-11-24): "PIKA 를 PIPER STUDIO 에 적용할 방법 기획. PIKA 는 ROS 도 필요하고 해서
 > 도커로 구성하는 게 좋을 것 같은데. 확장성이나 편리성 고려해서."
@@ -119,7 +120,7 @@ AgileX [pika_ros `ros2` 브랜치](https://github.com/agilexrobotics/pika_ros/tr
 | 이름 | 내용 |
 |---|---|
 | `piper.pose.<id>` (shm, `piper_shm.pose` ☑) | 80바이트 레코드, seqlock 슬롯 4: `wall_ns`(소스가 잰 시각), 위치 xyz(m, float64), 쿼터니언 xyzw, 벌림(mm — 없는 소스는 NaN → `None`), 플래그(`tracking_ok`·`encoder_ok`), 트리거 횟수 `trigger_seq`(두 번 쥐기 — 읽기 사이에 두 번 와도 안 놓친다. 소스가 재시작하면 0 부터 — 줄면 새 기준). 매직 `PIPO`. 세그먼트는 **첫 자세가 올 때** 생기고 소스가 내려가면 지운다 — 있는 것 자체가 "자세가 온다" 는 뜻 |
-| `piper.grip.<id>.{state,action}` (shm, 새 레코드) | 외부 그리퍼: 벌림(mm)·힘·enabled·전압·오류, action 에 데드맨 (§6). 전압이 있어야 화면이 "24V 가 안 들어왔다"(가이드의 첫 번째 문제)를 말한다 |
+| `piper.grip.<id>.{state,action}` (shm, `piper_shm.grip` ☑) | 외부 그리퍼: 상태(벌림 mm·끝·힘 원값·전압·`enabled`·`powered`·`error`·`halted`) / 지령(목표 mm·`enable`·`epoch`, 헤더에 데드맨). 매직 `PIPG`. `powered` 를 따로 두어 화면이 "24V 가 안 들어왔다"(가이드의 첫 번째 문제)를 말한다 — 문턱은 장치를 아는 확장이 정한다. 확장이 지킬 것은 모듈 머리말 |
 | 버스 RPC 허브 (이름은 매니페스트) | 범용: `scan`·`info`·`attach`·`release`·`estop`. 매니페스트 `features` 에 `feedback` 이 있으면 `feedback(id, {engaged, blocked, buzz})` ☑ — PoseLeader 가 바뀔 때와 1초마다 보낸다(§5). 캘리브레이션 같은 고유 기능은 확장 화면이 컨테이너 안에서 직접 한다 |
 | heartbeat | estopd·서비스 화면이 본다 |
 
@@ -277,13 +278,57 @@ T_목표 = T_팔로워정합 · R · (T_소스정합⁻¹ · T_소스) · R⁻¹
 녹화·추론·릴레이·조그는 전부 팔 7f 의 그리퍼 자리 하나만 본다. 그 자리를 채우는 쪽이 하나여야 소비자가
 전원 무수정이다 — 그래서 robotd 다.
 
-- 로봇 설정: `end_effector: {kind: external, grip: pika_gripper1, tcp_mm: [...]}`.
-- **지령**: 팔 action 의 그리퍼 값 → robotd 가 CAN 대신 `piper.grip.<id>.action` 에 mm 로 쓴다(행정 눈금은 robotd 가
-  이미 안다 — `gripper_store`). **상태**: `piper.grip.<id>.state` → 팔 state 의 그리퍼 자리.
-- **안전**: action 에 robotd 의 데드맨을 같이 싣는다 — 경과하면 확장은 지금 벌림을 유지한다. E-stop 은 robotd 의
-  estop 경로가 grip 에도 estop 을 쓴다. grip 상태가 낡으면 팔 state 에 플래그 → 녹화가 경고한다.
-- **TCP**: 말단 오프셋(Pika Gripper 집게 중심)을 FK·IK 가 쓴다 — PoseLeader 와 §7 의 추론 복원이 같은 TCP 를 본다.
-  PikaAnyArm 은 `piper_rand_params.yaml` 의 `gripper_xyzrpy`(joint6 기준, m·rad)로 둔다.
+- 로봇 설정: `{kind: external, grip: pika_gripper1, stroke_mm: 96, tcp_mm: [0, 0, 190]}` — 팔을 쥔 데몬이 저장한다.
+- **지령**: 팔 action 의 그리퍼 값 → robotd 가 CAN 대신 `piper.grip.<id>.action` 에 mm 로 쓴다.
+  **상태**: `piper.grip.<id>.state` → 팔 state 의 그리퍼 자리.
+- **안전**: action 에 robotd 의 데드맨을 같이 싣는다 — 경과하면 확장은 마지막 목표를 쥔 채 새 지령을 안 보낸다. E-stop 은
+  robotd 와 확장이 **각자** 듣는다. grip 상태가 낡으면 팔 state 에 플래그 → 시작을 막고, 도는 중이면 경보.
+- **TCP**: 말단 오프셋(Pika Gripper 집게 중심)을 FK·IK·**바닥 필터**가 쓴다 — PoseLeader 와 §7 의 추론 복원이 같은 TCP 를 본다.
+
+### 6-구현 (2026-11-30) — 장비 없이 ☑
+
+| 자리 | 무엇 |
+|---|---|
+| `shm/piper_shm/grip.py` | 계약. 상태(벌림·끝·힘 원값·전압·`enabled`·`powered`·`error`·`halted`)와 지령(목표 mm·`enable`·`epoch`·데드맨) |
+| `robot/piper_robot/end_effector.py` | 설정 저장(범위 밖은 **거절**)·기하(`Tool`). robotd 와 simd 는 같은 모듈·**다른 파일** |
+| `robot/piper_robot/extgrip.py` | 그리퍼 하나의 읽기·쓰기. robotd(`Arm.ext`)와 simd(`SimArmBridge.ext`)가 같은 것을 쓴다 |
+| `armmodel.with_tool` · `kinematics.lowest_z(tool=)` · `SafetyConfig.tool` | 집게 중심의 FK·IK, 외부 그리퍼 끝까지 보는 바닥 |
+| `app/services/end_effector.py`, `GET·PUT /api/robots/end-effector`, `GET /api/robots/grips` | 고르기·시작 전 거절(`prepare_arms`)·경보(`device_watch`) |
+| `EndEffectorPanel.tsx` | 로봇 › 상세 › 설정. 외부 그리퍼를 달면 PIPER 그리퍼 설정(행정·힘)은 안 그린다 |
+| 매니페스트 `grips` | 행정·집게 중심의 **화면 초기값** — 치수를 아는 것은 확장이다. 이 저장소에 PIKA 의 숫자가 없다 |
+
+**끊김 셋이 다르다.**
+
+| 무엇이 끊겼나 | 하는 일 | 왜 |
+|---|---|---|
+| 그리퍼 상태 (확장 죽음·USB) | 마지막 값 + `FLAG_GRIP_STALE`(팔 상태의 빈 바이트였다 — 크기·버전 그대로), 경보 | 발행을 끊으면 팔 전체가 없어진 것이 되어 추론이 팔을 공중에 세운다 |
+| 팔의 소비자 (데드맨) | 그리퍼에는 **아무것도 안 쓴다** — 모터는 마지막 목표를 쥔다 | 팔처럼 "지금 자세" 를 명령하면 쥔 물건을 놓는다(물건이 막아 지금 벌림 > 목표) |
+| E-stop | 모터를 끄고 **잠근다** — 토크를 켜거나 파킹해야 풀린다 | PIPER 그리퍼는 명령 프레임마다 enable 이 실려 다음 명령에 켜진다. 같은 길이면 남은 소비자의 명령 하나가 모터를 되살린다 |
+
+- **E-stop 은 두 길**: robotd 가 듣고 `enable=False`, 확장이 **직접** 듣고 끈다(robotd 가 죽었거나 멈춰 있어도). 확장의 잠금은
+  지령의 `epoch`(토크를 켤 때마다 바뀌는 번호)가 잠글 때와 달라져야 풀린다. 먼저 해 본 둘은 틀렸다(실측): "새로 쓴 지령이면
+  켠다" — E-stop 을 못 들은 쪽이 30Hz 로 쓰고 있어 25ms 뒤에 켜진다. "껐다는 지령을 보면 푼다" — 확장은 최신 지령만 읽어
+  바로 뒤의 지령에 덮이면 영영 안 풀린다.
+- **바닥 필터가 안전하지 않은 쪽으로 틀려 있었다**: 구워 둔 지오메트리의 PIPER 그리퍼 끝은 플랜지에서 145mm, PikaAnyArm 의
+  집게 중심은 190mm 다. 외부 그리퍼를 달면 몸통·벌린 손끝의 구를 **더한다**(반지름은 넉넉히 잡은 값 — 실기에서 잰다).
+- **릴레이 POSE 는 손목으로 푼다**: 리더의 손목 자세를 옮기는 모드라 집게 중심으로 풀면 팔이 190mm 밀린다. 바닥 검사만 끝을 본다.
+- 행정은 **저장한 값이 눈금이다** — 확장이 말하는 끝(`max_mm`)을 매번 따르면 확장을 고친 날 같은 데이터의 뜻이 바뀐다.
+- 힘은 안 보낸다(`effort` = NaN). 업스트림의 단위를 모른다 — 실기에서 잰 뒤.
+- `error` 는 "켜라고 1초 말했는데 안 켜졌다" 하나다. 업스트림 `error` 는 각도가 범위 밖이라는 뜻일 뿐이라(꽉 닫으면 켜진다)
+  쓰면 닫힌 채로는 녹화를 시작할 수 없다.
+
+### 6-실측 (2026-11-30, 장비 없이)
+
+| 무엇으로 | 결과 |
+|---|---|
+| **진짜 업스트림 시리얼 노드** + 진짜 런치·브리지를 pty 의 가짜 펌웨어에 물림(pika-docker `tests/run.sh`) | 지령 → 모터 프레임 중앙 5ms·최대 26ms, `enable=False` → DISABLE 5~20ms, Sense 를 쥐어도 Gripper 프레임 0, Gripper 버튼이 정합을 안 뒤집음, 다시 뜬 브리지가 낡은 목표를 버림, 24V 없음·안 켜짐 구분 |
+| 컨테이너 브리지 + 가짜 노드 → `sim_follower1` | 조그 → 움직이기 시작 중앙 27ms, E-stop → 꺼짐 42ms, **simd 를 얼려도(SIGSTOP)** 73ms, 확장을 죽이면 팔 상태는 계속 + 경보, 다시 뜨면 저절로 붙음 |
+| 가짜 Sense → 팔 + Pika Gripper **녹화** | 2 에피소드. 손 20.0~70.0mm ↔ 그리퍼 20.0~70.0mm |
+| **추론**(§5-녹화 때 학습한 ACT) | 정책이 그리퍼를 움직임. heartbeat 를 끊으면 2.31초에 모터 꺼짐(`heartbeat_timeout`), 토크를 켜기 전엔 시작 거절, 켜면 다시 됨 |
+
+실기에서 볼 것: ① **펌웨어 주기** — 업스트림 노드는 시리얼 잠금을 쥔 채 읽기를 기다려, 100Hz 아래면 지령이 굶는다(실측: 125Hz
+최대 26ms · 95Hz 최대 654ms — E-stop 도 그만큼 늦는다). ② 집게 중심 190mm 와 손가락 축(y). ③ 끝까지 열린 벌림 — 노드가 각도를
+1.67rad 에서 잘라 **96.7mm** 가 끝이다(98 이 아니다 — 그래서 초기값 96). ④ 힘의 단위, `status` 비트의 뜻. ⑤ 바닥 덮개의 반지름.
 
 ## 7. D — 손 수집 → 로봇 추론
 
@@ -338,7 +383,7 @@ T_목표 = T_팔로워정합 · R · (T_소스정합⁻¹ · T_소스) · R⁻¹
 | 1 | ☑ 브리지(자세·벌림·추적·두 번 쥐기 → shm, heartbeat·RPC `scan`·`info`·`estop`·`restart`), ☑ 확장 화면(자세·궤적·값·장치·시리얼 배정), ☑ 시리얼은 고를 수 있을 때만(하나뿐·배정) + 꽂으면 다시 뜸. ☐ 캘리브레이션 화면·locator 재기동(장비) | ☑ `piper_shm.pose`, ☑ unitd 확장 추가·갱신·제거(허용 레지스트리·로컬 이미지·라벨 검사·고정 템플릿·이미지 ID), ☑ 게이트웨이 API·`/ext/<name>/ui` 프록시, ☑ 서비스 화면(추가·화면·제거·로그인 꺼짐 경고 — 11-29 눈으로 확인) | ☑(가짜 자세) 웹 API 로 `pika-docker:dev` 추가 → 화면 프록시로 자세 200Hz, 재시작 1.7초 만에 다시 붙음, 로그 화면에 저널. ☐ 실기 Sense |
 | 2 | ☑ `feedback`(조명·진동), ☑ 추적 상태 Bool 수신(1단계 버그) | ☑ PoseLeader(정합·축 정렬·따라잡기·IK·OneEuro·두 번 쥐기·발판) + 자세 조종 패널 | ☑ `sim_follower1` 단팔(가짜 Sense, §5-실측). ☐ 양팔(소스 둘 — 다중 Sense 런치), ☐ 실팔, ☐ OneEuro A/B/C 비교(실기) |
 | 3 | — | ☑ 수집 리더 "자세 조종" — 녹화가 팔을 넘겨받기(`hand_over`)·녹화 끝 = 세션 끝·녹화 중 필터·정지 잠금·실패 시 정리 | ☑(가짜 Sense → `sim_follower1`, §5-녹화) 3 에피소드 → ACT → 추론 한 바퀴. ☐ 실기 Sense 로 같은 것 |
-| 4 | `piper.grip` · 모터 | 외부 그리퍼(robotd)·TCP | 녹화·추론·E-stop 이 Pika 그리퍼를 쥐고 논다 |
+| 4 | ☑ `pika_gripper.py`(상태·지령·E-stop 잠금)·포트 배정·확장 화면 Gripper 칸·`tests/run.sh`(진짜 업스트림 노드를 pty 로) | ☑ `piper_shm.grip`·`extgrip`(robotd·simd 공용)·끝단 설정 화면·TCP(FK·IK·바닥)·시작 전 거절·경보 | ☑(장비 없이 → `sim_follower1`, §6-실측) 조그·녹화·추론·E-stop 이 그리퍼를 움직인다. ☐ 실기 Gripper(§6-실측의 "실기에서 볼 것"), ☐ 실팔 |
 | 5 | — | `pose_shm` 로봇·`ee_delta_v1` 변환기·wrapper 복원 | Sense 손 데이터로 학습한 정책이 Gripper 단 PIPER 에서 돈다 |
 
 ## 11. 하지 말 것

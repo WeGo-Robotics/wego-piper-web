@@ -118,9 +118,12 @@ def test_every_gripper_conversion_goes_through_the_arms_range():
     읽기만 빠지면 화면의 그리퍼 값이 팔의 실제 폭과 어긋난다."""
     arm = (REPO / "robot" / "piper_robot" / "arm.py").read_text()
     pub = (REPO / "robot" / "piper_robot" / "publish.py").read_text()
-    assert "normalize_all(raw, gripper_store.raw_max_um(self.iface))" in arm, "읽기가 안 탄다"
-    assert "denormalize_all(target, gripper_store.raw_max_um(self.iface))" in arm, "파킹이 안 탄다"
-    assert "denormalize_all(values, gripper_store.raw_max_um(self.iface))" in pub, "명령이 안 탄다"
+    assert "normalize_all(raw, self.gripper_raw_max())" in arm, "읽기가 안 탄다"
+    assert "denormalize_all(target, self.gripper_raw_max())" in arm, "파킹이 안 탄다"
+    assert "denormalize_all(values, self.arm.gripper_raw_max())" in pub, "명령이 안 탄다"
+    # 그 하나가 팔별 상한을 준다 — 외부 그리퍼가 없으면 저장소의 행정이다
+    one = arm.split("def gripper_raw_max", 1)[1].split("\n    def ", 1)[0]
+    assert "gripper_store.raw_max_um(self.iface)" in one
 
 
 def test_robotd_exposes_both_verbs_and_only_for_arms_it_drives():
@@ -129,7 +132,7 @@ def test_robotd_exposes_both_verbs_and_only_for_arms_it_drives():
     assert '"get_gripper_stroke"' in methods and '"set_gripper_stroke"' in methods
     for verb in ("get_gripper_stroke", "set_gripper_stroke"):
         body = src.split(f"def {verb}", 1)[1].split("\n    def ", 1)[0]
-        assert "if iface not in self.arms" in body, f"{verb}: 모르는 팔도 지원한다고 답한다"
+        assert "if not self._piper_gripper(iface)" in body, f"{verb}: 모르는 팔도 지원한다고 답한다"
 
 
 @pytest.fixture
@@ -306,7 +309,7 @@ def test_the_capture_reads_the_same_source_as_the_normalized_state():
     assert arm.count("self._raw_state_locked()") == 2, "읽기 경로가 둘로 갈렸다"
     assert "def read_gripper_raw" in arm
     norm = arm.split("def read_joints_normalized", 1)[1].split("\n    def ", 1)[0]
-    assert "normalize_all(raw, gripper_store.raw_max_um(self.iface))" in norm
+    assert "normalize_all(raw, self.gripper_raw_max())" in norm
 
 
 def test_robotd_exposes_the_end_verbs_for_driven_arms_only():
@@ -315,9 +318,9 @@ def test_robotd_exposes_the_end_verbs_for_driven_arms_only():
     assert '"capture_gripper_end"' in methods and '"clear_gripper_end"' in methods
     for verb in ("capture_gripper_end", "clear_gripper_end"):
         body = src.split(f"def {verb}", 1)[1].split("\n    def ", 1)[0]
-        assert "not in self.arms" in body or "self.arms.get(iface)" in body, f"{verb}: 모르는 팔도 지원한다고 답한다"
+        assert "if not self._piper_gripper(iface)" in body, f"{verb}: 모르는 팔도 지원한다고 답한다"
     cap = src.split("def capture_gripper_end", 1)[1].split("\n    def ", 1)[0]
-    assert "arm.read_gripper_raw()" in cap, "열림을 상태 읽기와 다른 곳에서 읽는다"
+    assert ".read_gripper_raw()" in cap, "열림을 상태 읽기와 다른 곳에서 읽는다"
 
 
 @pytest.fixture

@@ -432,10 +432,10 @@ class PoseLeaderSession:
 
     def start(self) -> None:
         from piper_robot import kinematics as K
-        from piper_robot.armmodel import ArmModel
         from piper_shm import arm as shm_arm
         from piper_shm.pose import PoseReader, PoseSegmentError
 
+        from app.services import end_effector
         from app.services.relay import RelayError, relays
         from app.services.robot_manager import _call
 
@@ -460,10 +460,10 @@ class PoseLeaderSession:
         q0 = K.norm_to_rad(np.array([[v[j] for j in K.ARM_JOINTS]], float))[0]
         floor = _call("get_safety") or {}
         floor_cm = float(floor["min_z_cm"]) if floor.get("enabled") and floor.get("min_z_cm") is not None else None
-        # 그리퍼는 mm → 그 팔의 mm (정규화끼리 옮기지 않는다 — .117 행정 98↔68mm 사고)
-        stroke = _call("get_gripper_stroke", self.follower) or {}
-        grip_max = int(stroke.get("raw_max_um") or 68000) if stroke.get("supported") else 68000
-        self.mapper = PoseMapper(ArmModel.load("piper"), q0, float(v.get("gripper", 0.0)),
+        # 그리퍼는 mm → 그 팔의 mm (정규화끼리 옮기지 않는다 — .117 행정 98↔68mm 사고).
+        # 외부 그리퍼가 달렸으면 손목이 아니라 **집게 중심**이 손을 따라간다 (§6)
+        grip_max = end_effector.grip_max_um(self.follower)
+        self.mapper = PoseMapper(end_effector.model_for(self.follower), q0, float(v.get("gripper", 0.0)),
                                  floor_cm=floor_cm, grip_max_um=grip_max, **self.params)
         self._writer = shm_arm.StateWriter(self.name)
         self._writer.publish(self.mapper.goal())     # 릴레이가 시작 전에 한 번 읽어 본다
