@@ -1,0 +1,27 @@
+# 시연 세팅 도우미 — 저장한 시작 자세와 지금 팔로워 자세를 비교해, 녹화를 같은 자세에서 시작하게 돕는다.
+#   팔 상태(shm, 읽기만) ──▶ record-setup ──▶ 수집 화면 "세팅 도우미" 칸 · "UI 보기" 창: 관절별 차이 · 움직일 방향 · 한 줄 판정
+#   팔을 움직이지 않고 녹화를 막지도 않는다 — 알려 주기만 한다. 자세는 이름을 붙여 여럿 저장한다(런타임 폴더)
+#   비교는 **팔로워** 값으로 한다 — 데이터셋 observation.state 가 팔로워 값이다
+name: record-setup
+version: 0.3.0
+title: "시연 세팅 도우미"
+description: "저장한 시작 자세와 지금 팔 자세를 비교해, 녹화를 같은 자세에서 시작하게 돕는다. 팔은 움직이지 않는다"
+entry: main.py
+python: system
+ui: server
+
+arms:
+  - { key: left, label: "왼팔 (팔로워)", required: false }
+  - { key: right, label: "오른팔 (팔로워)", required: false }
+
+config:
+  - { key: setup, kind: text, default: "", label: "시작할 때 고를 자세 이름 (비우면 지난번 것 · 화면에서 바꿀 수 있다)" }
+  - { key: joint_tol, kind: number, default: 10, min: 1, max: 20, step: 0.5, label: "새 자세의 관절 허용 차이 기본값 (정규화 눈금)" }
+  - { key: grip_tol, kind: number, default: 100, min: 1, max: 100, step: 1, label: "그리퍼 허용 차이 (100 = 검사 안 함)" }
+
+permissions: []
+
+outputs:
+  state:
+    - { key: verdict, label: "판정" }
+    - { key: worst, label: "고칠 것" }

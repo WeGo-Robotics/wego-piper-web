@@ -97,3 +97,4 @@ curl -X POST localhost:8000/api/plugins/my-thing/start -H 'content-type: applica
 | `ui-demo/` | 1층 | `ui: server` — 자기 FastAPI 서버(HTTP·WS)를 소켓에 띄워 게이트웨이 뒤로 프록시. 포트를 고르지 않는다 |
 | `size-grader/` | 1층 | `detector` 의 검출을 **입력 슬롯**으로 받아 크기 등급을 토픽 `grades` 로 — 플러그인 배선의 실례 |
 | `barcode/` | 1층 | 바코드·QR 을 읽어 검출 `barcode`(label = 읽은 글자)로. 디코더는 zxing-cpp — `python: venv` + `requirements.txt` 의 실례 |
+| `record-setup/` | 1층 | 저장한 시작 자세와 지금 팔로워 자세를 비교해 관절별로 움직일 방향을 알려 준다. 팔은 읽기만. 수집 화면 "세팅 도우미" 칸이 이 플러그인의 `ui: server` API 를 쓴다 |
