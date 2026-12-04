@@ -4,6 +4,7 @@
 2. 누가 어떤 사용자로 어디서 도는가 — root 는 rsd·RAM 디스크뿐, 카메라는 로그인 세션, 나머지는 사용자 LaunchDaemon
 3. 게이트웨이는 로봇·카메라 전송 shm 을 **환경변수로** 박는다 — backend/.env 로 바꿀 수 없게(안전 필터·카메라 공유)
 4. 자리(@@X@@)는 load-daemon.sh 가 채우는 모양만 쓴다
+5. 제거기(piper-uninstall-mac.sh)가 유닛을 하나도 빠뜨리지 않는다
 """
 import plistlib
 import re
@@ -55,3 +56,13 @@ def test_daemons_find_the_bus_and_the_ram_disk(name):
     env = _load(f"com.wego.piper.{name}")["EnvironmentVariables"]
     assert env["PIPER_REDIS_URL"] == "redis://127.0.0.1:6379/0"
     assert env["PIPER_SHM_DIR"] == "@@SHM_DIR@@"
+
+
+def test_the_uninstaller_takes_down_every_unit():
+    """유닛을 하나 더하고 제거기에 안 적으면, 지운 줄 알았던 데몬이 부팅마다 되살아난다."""
+    src = (LAUNCHD.parent / "piper-uninstall-mac.sh").read_text()
+    loop = re.search(r"^for d in ([a-z ]+); do$", src, re.M)
+    assert loop, "부팅 데몬을 내리는 줄을 못 찾았다"
+    system = {f"com.wego.piper.{d}" for d in loop.group(1).split()}
+    agents = set(re.findall(r"gui/\$\(id -u\)/(com\.wego\.piper\.[a-z]+)", src))
+    assert system | agents == {p.stem for p in PLISTS}

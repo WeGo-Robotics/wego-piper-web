@@ -421,6 +421,9 @@ Linux 에서도 리더가 가만히 있으면 같을 것이다 → 고쳤다(아
   옮겨졌고 estopd·robotd·rsd·camerad 생존, Linux 브라우저에서 `:8000` 이 열린다. 인자 없는 GET 131개 중 오류는 끝나지 않는
   스트림(`/cameras/live`)과 토큰 없는 외부 API 뿐. **launchd 데몬(로그인 세션 없음) 안에서도 MPS 가 된다**(1024² 곱 0.12초) —
   추론이 게이트웨이의 자식이어도 된다.
+- 제거기 [piper-uninstall-mac.sh](../deploy/mac/piper-uninstall-mac.sh) — 설치기의 반대, 한 방. 유닛 일곱·RAM 디스크·`~/.piper` 의
+  설치물·게이트웨이 설정·카메라 권한 기록을 지우고, 지우기 전에 설정과 로그를 `~/piper-backup-<시각>` 에 둔다. 데이터(데이터셋·
+  모델·학습 결과)·저장소·잠자기 설정은 남긴다. `--with-uv` 면 uv·uv 의 파이썬·패키지 캐시까지 — 깨끗한 설치를 시험할 때.
 - Mac 셸 함정(실측): bash 3.2(`mapfile` 없음), BSD `sed -i ''`, 로그인 셸 zsh(따옴표 없는 변수를 안 쪼갠다,
   매치 없는 glob 은 오류), rsync 는 openrsync(`--info` 없음). 설치기는 이 넷을 피해 쓴다.
 
