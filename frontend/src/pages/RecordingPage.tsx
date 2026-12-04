@@ -11,6 +11,7 @@ import LogViewer from '../components/LogViewer'
 import CameraProfilePicker from '../components/CameraProfilePicker'
 import LightStrip from '../components/LightStrip'
 import RecordPreview from '../components/RecordPreview'
+import RecordSetupPanel from '../components/RecordSetupPanel'
 import { twoColumns } from '../components/LayoutToggle'
 import { normalizeMapping } from '../types/camera'
 import { useCameraStreams } from '../hooks/useCameraStreams'
@@ -923,6 +924,7 @@ export default function RecordingPage() {
           <div {...twoColumns([2, 1], [480, 320])}>
             <div className="space-y-4">
               {webPreview && <RecordPreview />}
+              <RecordSetupPanel recording={status?.phase === 'recording'} />
               {scenarioLive && scenario && <RecordGuide data={scenario} voice={voiceEnabled} />}
               {/* 조명 급변은 경보로 오지만, "지금 몇인가"는 여기서 계속 보인다 */}
               <LightStrip />
