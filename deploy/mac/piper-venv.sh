@@ -24,8 +24,10 @@ die() { echo "piper-venv: $*" >&2; exit 1; }
 [ -x "$UV" ] || die "uv 가 없다 — 설치기(piper-install-mac.sh)가 먼저 깐다"
 
 if [ ! -x "$PY" ]; then
-  say "환경을 만든다 — $VENV (Python 3.12)"
-  "$UV" venv -q --python 3.12 "$VENV" </dev/null
+  # 파이썬이 없는데 폴더가 있으면 망가진 환경이다(지우다 만 것) — uv 는 있는 폴더 위에 안 만든다. 비우고 새로
+  if [ -e "$VENV" ]; then say "망가진 환경을 비우고 다시 만든다 — $VENV"; else say "환경을 만든다 — $VENV (Python 3.12)"; fi
+  "$UV" venv -q --clear --python 3.12 "$VENV" </dev/null \
+    || die "환경을 못 만들었다 — $VENV 를 지울 수 없으면(관리자 소유 파일) 제거기(piper-uninstall-mac.sh)를 먼저"
 fi
 
 say "외부 패키지 (requirements-mac.txt)"

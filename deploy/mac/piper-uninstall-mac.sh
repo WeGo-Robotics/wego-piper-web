@@ -89,7 +89,16 @@ fi
 
 # ── 4. 설치물·설정 ──────────────────────────────────────────────────────────────────
 step "4. 설치물·설정 지우기"
-rm -rf "$ROOT" "$CONF"
+rm -rf "$ROOT" "$CONF" 2>/dev/null || true
+if [ -e "$ROOT" ]; then
+  # ⚠ root 로 돈 rsd 가 환경 안에 남긴 바이트코드(__pycache__)는 root 소유라 사용자로는 못 지운다 — 이 단계에서 멈췄다
+  #   (실측 2026-12-04, cv2 의 .pyc). 지금 판 rsd 는 바이트코드를 안 쓰지만(PYTHONDONTWRITEBYTECODE) 예전 설치엔 남아 있다
+  case "$ROOT" in
+    "$HOME"/?*) sudo_ rm -rf "$ROOT" ;;
+    *) die "$ROOT 가 홈 아래가 아니다 — 관리자 권한으로 지우지 않는다. 손으로 지운 뒤 다시" ;;
+  esac
+fi
+[ ! -e "$ROOT" ] && [ ! -e "$CONF" ] || die "다 못 지웠다 — $ROOT $CONF"
 ok "$ROOT · $CONF"
 # 다음 설치 때 [허용] 을 다시 묻게 한다 — 앱을 새로 만들면 서명이 바뀌어 어차피 다시 묻는다
 tccutil reset Camera com.wego.piper.camera >/dev/null 2>&1 && ok "카메라 권한 기록" || warn "카메라 권한 기록을 못 지웠다"

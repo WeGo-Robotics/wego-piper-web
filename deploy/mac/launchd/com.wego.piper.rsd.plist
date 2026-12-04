@@ -29,6 +29,9 @@
     <string>@@SHM_DIR@@</string>
     <key>PYTHONUNBUFFERED</key>
     <string>1</string>
+    <!-- root 가 사용자 소유의 환경·저장소에 __pycache__ 를 만들면 그 안은 root 소유라 사용자가 못 지운다 (제거기가 멈췄다, 2026-12-04) -->
+    <key>PYTHONDONTWRITEBYTECODE</key>
+    <string>1</string>
   </dict>
   <key>KeepAlive</key>
   <true/>

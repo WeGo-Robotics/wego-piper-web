@@ -66,3 +66,13 @@ def test_the_uninstaller_takes_down_every_unit():
     system = {f"com.wego.piper.{d}" for d in loop.group(1).split()}
     agents = set(re.findall(r"gui/\$\(id -u\)/(com\.wego\.piper\.[a-z]+)", src))
     assert system | agents == {p.stem for p in PLISTS}
+
+
+def test_root_python_never_writes_bytecode_into_the_users_tree():
+    """root 데몬이 사용자 소유의 환경·저장소에 __pycache__ 를 만들면 사용자가 못 지운다 — 제거기가 거기서 멈췄다(2026-12-04)."""
+    for p in PLISTS:
+        d = plistlib.loads(p.read_bytes())
+        if "UserName" in d or "LimitLoadToSessionType" in d:
+            continue                       # 사용자로 돈다
+        if "python" in d["ProgramArguments"][0].lower() or "@@PYTHON@@" in d["ProgramArguments"][0]:
+            assert d["EnvironmentVariables"].get("PYTHONDONTWRITEBYTECODE") == "1", p.stem
