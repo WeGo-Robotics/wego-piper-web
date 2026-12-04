@@ -2,7 +2,7 @@
 
 기본은 PIPER 그리퍼다(설정 없음). 외부 그리퍼를 달면 팔마다 이것을 갖는다:
 
-    {"kind": "external", "grip": "pika_gripper1", "stroke_mm": 96.0, "tcp_mm": [0, 0, 190]}
+    {"kind": "external", "grip": "pika_gripper_l", "stroke_mm": 96.0, "tcp_mm": [0, 0, 190]}
 
 - `grip` — `piper.grip.<id>` 의 id. 그리퍼 하나는 팔 하나에만 단다.
 - `stroke_mm` — 정규화 100 이 뜻하는 벌림. **저장한 값이 눈금이다** — 확장이 말하는 `max_mm` 을 매번 따르면
