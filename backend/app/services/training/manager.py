@@ -239,6 +239,14 @@ class TrainManager:
         지금까지의 그 버그다. 레지스트리가 프로세스 밖에 있으니 다시 읽으면 그만이다.
         """
         self._sync_record(state=state.value)
+        if (state not in (ProcessState.RUNNING, ProcessState.STARTING) and self.output_dir
+                and not getattr(self.runner, "is_remote", False)):
+            try:
+                from app.services import start_pose
+
+                start_pose.stamp_run(Path(getattr(self.runner, "workdir", None) or ".") / self.output_dir)
+            except Exception as exc:                              # noqa: BLE001
+                logger.warning("초기 자세를 체크포인트에 남기지 못했다: %s", exc)
         if self._original_state_cb:
             self._original_state_cb(state)
 

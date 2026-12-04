@@ -9,18 +9,19 @@ from pydantic import BaseModel
 logger = logging.getLogger(__name__)
 
 from app.core.cli_mapping import (
-    build_grpc_client_args, build_inference_args, checkpoint_dim_problem,
+    SHM_ROBOT_TYPES, build_grpc_client_args, build_inference_args, checkpoint_dim_problem, robot_type_problem,
 )
 from app.core.config import settings
 from app.core.inference_params import PARAM_SPEC, foreign_to
-from app.services import action_space, target_input, train_cameras
+from app.services import action_space, slot_cameras, start_pose, target_input, train_cameras
 from app.core.policies import takes_language
 from app.services.exclusivity import Activity, require_idle
 from app.services.camera_config import (
     CameraPrepareError,
     build_cameras_json,
+    check_camera_config,
+    mapping_from_config,
     prepare_cameras,
-    release_all_cameras,
 )
 from app.services.model_scanner import (
     delete_checkpoints, delete_model, extract_model_requirements, get_model, run_dir_of, scan_models, scan_runs,
@@ -98,15 +99,19 @@ async def inference_policy():
 
     정책을 여럿 올렸으면(feature/multi-policy.md) `policies`(이름 → 체크포인트)·`active`·`holding` 이 같이
     나가고 `checkpoint_path` 는 지금 정책의 것이다. `active` 는 wrapper 가 갈아끼운 뒤에 바뀐다.
+
+    `reset_pose` 는 원위치+리셋이 가는 자리 `{iface: {joint1..6, gripper}}` — null 이면 기본 파킹 자세다
+    (feature/start-pose.md).
     """
     cur = inference_state.get()
     if cur is None:
         return {"running": False, "type": None, "takes_language": None, "checkpoint_path": None,
-                "policies": {}, "active": None, "holding": False}
+                "policies": {}, "active": None, "holding": False, "reset_pose": None}
     return {"running": True, "type": cur.policy_type or None,
             "takes_language": takes_language(cur.policy_type) if cur.policy_type else None,
             "checkpoint_path": cur.policies.get(cur.active, cur.checkpoint_path) or None,
-            "policies": dict(cur.policies), "active": cur.active or None, "holding": cur.holding}
+            "policies": dict(cur.policies), "active": cur.active or None, "holding": cur.holding,
+            "reset_pose": cur.home}
 
 
 def _get_first_ready_follower_port() -> str | None:
@@ -182,6 +187,17 @@ def _target_for(body) -> dict:
     return info
 
 
+def _start_pose_for(body) -> tuple[dict | None, str]:
+    """(보낼 초기 자세, 못 보내는 이유) — services/start_pose.py. 막지 않는다: 없으면 예전처럼 기본 자세다."""
+    return _start_pose_of(body, body.checkpoint_path)
+
+
+def _start_pose_of(body, checkpoint: str) -> tuple[dict | None, str]:
+    if not getattr(body, "start_pose", True) or not checkpoint:
+        return None, ""
+    return start_pose.for_robot(start_pose.of_checkpoint(Path(checkpoint)), bimanual=len(body.robot_ports) >= 2)
+
+
 def _build_args_for(body, robot_type: str, robot_port: str | None) -> list[str]:
     """추론 CLI 인자 생성 — `/inference/preview` 와 `/inference/start` 가 함께 쓴다.
 
@@ -201,6 +217,7 @@ def _build_args_for(body, robot_type: str, robot_port: str | None) -> list[str]:
     space = _action_space_for(body)
     target = _target_for(body)
     is_bimanual = len(body.robot_ports) >= 2
+    pose, _ = _start_pose_for(body)
 
     # ⚠ **언어를 안 받는 정책에는 `task` 를 아예 안 싣는다.**
     # 화면은 ACT 일 때 입력란을 감추지만 값은 localStorage 에 남아 계속 실려 왔다.
@@ -249,6 +266,8 @@ def _build_args_for(body, robot_type: str, robot_port: str | None) -> list[str]:
             params["cameras"] = cameras
         if is_bimanual:
             params["robot_ports"] = body.robot_ports
+        if pose:
+            params["start_pose"] = pose
         return build_grpc_client_args(params)
 
     params = {
@@ -268,6 +287,8 @@ def _build_args_for(body, robot_type: str, robot_port: str | None) -> list[str]:
     # 목표 입력이면 사양을 싣는다. 아니면 아무것도 안 붙어 기존 명령이 한 글자도 안 바뀐다
     if target["input"] == target_input.TARGET_V1:
         params["target_spec"] = target["spec"]
+    if pose:
+        params["start_pose"] = pose
     if cameras:
         params["cameras"] = cameras
     if is_bimanual:
@@ -299,6 +320,9 @@ def _policy_name_ok(name: str) -> bool:
 class ExtraPolicy(BaseModel):
     name: str
     checkpoint_path: str
+    # 첫 정책에 없는 카메라 이름 → 매핑 이름 (services/slot_cameras.py). 같은 카메라를 다른 이름으로 학습했으면
+    # 그 카메라로 잇는다. 없는 이름은 자기 이름 그대로 매핑에서 찾는다 — 다른 카메라면 매핑에 그 이름의 줄이 있다
+    cameras: dict[str, str] = {}
 
 
 def _ckpt_config(path: str) -> dict:
@@ -349,14 +373,15 @@ def _extra_policies_for(body) -> list[dict]:
             raise HTTPException(400, f"정책 {x.name} 의 액션 길이({length})가 첫 정책({first_len})과 다릅니다 — "
                                      f"같은 로봇 구성으로 학습한 정책만 같이 올립니다")
         # 카메라는 매핑된 것만 연결된다 — 학습 카메라 대조는 매핑에 없는 카메라를 "모름" 으로 넘기므로 여기서 본다.
-        # 빠지면 시작은 되고 그 정책으로 바꾸는 순간부터 매 추론이 관측 키 없음으로 죽는다.
-        # 매핑이 아예 없는 요청(CLI 초기화의 미리보기 등)은 첫 정책도 대조하지 않는다 — 같은 규칙
+        # 빠지면 시작은 되고 그 정책으로 바꾸는 순간부터 매 추론이 관측 키 없음으로 죽는다. 이름이 다른 같은
+        # 카메라는 사람이 이어 준 대로 읽는다(`cameras`). 매핑이 아예 없는 요청(CLI 초기화의 미리보기 등)은
+        # 첫 정책도 대조하지 않는다 — 같은 규칙
         mapped = getattr(body, "camera_mapping", None) or {}
-        cams = [c["name"] for c in extract_model_requirements(cfg, Path(x.checkpoint_path))["required_cameras"]]
-        missing = [c for c in cams if c not in mapped] if mapped else []
-        if missing:
-            raise HTTPException(400, f"정책 {x.name} 이 쓰는 카메라({', '.join(missing)})가 매핑에 없습니다 — "
-                                     f"첫 정책과 같은 카메라로 학습한 정책만 같이 올립니다")
+        tags = [c["name"] for c in extract_model_requirements(cfg, Path(x.checkpoint_path))["required_cameras"]]
+        reads = slot_cameras.reads(tags, x.cameras)
+        problem = slot_cameras.problem(x.name, reads, mapped or None)
+        if problem:
+            raise HTTPException(400, problem)
         problem = checkpoint_dim_problem(x.checkpoint_path)
         if problem:
             raise HTTPException(400, problem)
@@ -366,7 +391,8 @@ def _extra_policies_for(body) -> list[dict]:
         target = target_input.resolve(Path(x.checkpoint_path))
         if target["input"] == target_input.UNKNOWN:
             raise HTTPException(400, target_input.unknown_message(target))
-        out.append({"name": x.name, "path": x.checkpoint_path, "space": space, "target": target})
+        out.append({"name": x.name, "path": x.checkpoint_path, "space": space, "target": target, "reads": reads,
+                    "start_pose": _start_pose_of(body, x.checkpoint_path)[0]})
     return out
 
 
@@ -377,6 +403,8 @@ def _extra_policies_arg(extras: list[dict]) -> str:
         "action_space": x["space"]["action_space"],
         "delta_spec": x["space"]["spec"] if x["space"]["action_space"] == action_space.DELTA_V1 else {},
         "target_spec": x["target"]["spec"] if x["target"]["input"] == target_input.TARGET_V1 else None,
+        "start_pose": x["start_pose"],
+        "cameras": slot_cameras.aliases(x["reads"]),
     } for x in extras], ensure_ascii=False, separators=(",", ":"))
 
 
@@ -450,6 +478,17 @@ async def get_model_notes(model_id: str):
     return read_notes(Path(model["path"]), kind="model")
 
 
+@router.get("/{model_id:path}/start-pose")
+def get_model_start_pose(model_id: str, bimanual: bool = False):
+    """이 체크포인트의 초기 자세와, 지금 로봇에 못 쓰면 그 이유 (feature/start-pose.md)."""
+    model = get_model(model_id)
+    if not model:
+        raise HTTPException(404, "Model not found")
+    got = start_pose.of_checkpoint(Path(model["path"])) if model.get("path") else None
+    pose, note = start_pose.for_robot(got, bimanual=bimanual)
+    return {"record": got, "pose": pose, "note": note}
+
+
 @router.put("/{model_id:path}/notes")
 async def put_model_notes(model_id: str, body: ModelNotesRequest):
     from pathlib import Path
@@ -508,6 +547,7 @@ async def upload_model_to_hub(model_id: str, body: ModelUploadRequest):
     #   허브에서 받은 모델의 폴더는 HF 캐시 스냅샷이라 거기 쓰면 공유 캐시를 고친다
     if model_dir.name == "pretrained_model":
         ensure_readme(model_dir, repo_id, model.get("notes") or {})
+        start_pose.remember(model_dir, start_pose.of_checkpoint(model_dir))
     args = [hf_cli, "upload", repo_id, str(model_dir), ".", "--repo-type=model",
             f"--commit-message=Upload {model_id}"]
     if body.private:
@@ -553,6 +593,8 @@ class InferenceStartRequest(BaseModel):
     smoothing: str = "none"
     smoothing_window: int = 5
     debug_mode: bool = False
+    # 체크포인트의 초기 자세로 팔을 보내고 시작한다 (feature/start-pose.md). 기록이 없으면 아무 일도 없다
+    start_pose: bool = True
     # 정책 여럿 (feature/multi-policy.md) — 같은 프로세스에 올려 두고 `POST /api/params/policy` 로 바꿔 쓴다.
     # 첫 정책은 `checkpoint_path` 이고 이름이 `policy_name`. 로컬 모드만
     policy_name: str = DEFAULT_POLICY_NAME
@@ -576,6 +618,8 @@ class InferencePreviewRequest(BaseModel):
     actions_per_chunk: int = 100
     params: dict = {}
     debug_mode: bool = False
+    # 체크포인트의 초기 자세로 팔을 보내고 시작한다 (feature/start-pose.md). 기록이 없으면 아무 일도 없다
+    start_pose: bool = True
     # 미리보기가 실제 실행과 같은 명령을 보이게 — 시작 요청과 같은 필드
     policy_name: str = DEFAULT_POLICY_NAME
     extra_policies: list[ExtraPolicy] = []
@@ -596,16 +640,49 @@ class InferenceStartCustomRequest(BaseModel):
     args: list[str]  # 직접 편집된 CLI 인자 리스트
 
 
-def _checkpoint_flag_value(args: list[str]) -> str:
-    """직접 편집한 추론 인자에서 체크포인트 경로를 찾는다 (`--flag v` · `--flag=v` 둘 다)."""
-    flags = ("--policy-path", "--pretrained-path")
+def _flag_value(args: list[str], *flags: str, default: str = "") -> str:
+    """직접 편집한 추론 인자에서 값을 찾는다 (`--flag v` · `--flag=v` 둘 다). 없으면 `default`.
+
+    같은 플래그가 여럿이면 **마지막 것** — wrapper 의 argparse 가 그걸 쓴다. 다르게 읽으면 여기서
+    검사하고 준비한 것과 다른 것이 돈다. 줄여 쓴 이름(`--action`)은 wrapper 가 거절한다(`allow_abbrev=False`).
+    """
+    found = default
     for i, a in enumerate(args):
         for flag in flags:
             if a == flag and i + 1 < len(args):
-                return args[i + 1]
-            if a.startswith(flag + "="):
-                return a.split("=", 1)[1]
-    return ""
+                found = args[i + 1]
+            elif a.startswith(flag + "="):
+                found = a.split("=", 1)[1]
+    return found
+
+
+def _checkpoint_flag_value(args: list[str]) -> str:
+    """직접 편집한 추론 인자의 체크포인트 경로."""
+    return _flag_value(args, "--policy-path", "--pretrained-path")
+
+
+def _cameras_flag_value(args: list[str]) -> dict:
+    """직접 편집한 추론 인자의 카메라 설정. 못 읽으면 빈 것 — 틀린 JSON 은 wrapper 가 말한다."""
+    try:
+        cameras = json.loads(_flag_value(args, "--cameras") or "{}")
+    except ValueError:
+        return {}
+    return cameras if isinstance(cameras, dict) else {}
+
+
+def _arm_flag_values(args: list[str]) -> list[str] | None:
+    """직접 편집한 추론 인자의 팔(iface). PIPER 가 아니면 `None` — robotd 의 팔이 아니라 우리가 준비할 것이 없다.
+
+    나누는 규칙은 wrapper 와 같다(`robot_factory.build_robot_config`): `--robot-ports` 가 둘 이상이면
+    양팔, 아니면 `--robot-port` 다.
+    """
+    if _flag_value(args, "--robot-type") not in {*SHM_ROBOT_TYPES, *SHM_ROBOT_TYPES.values()}:
+        return None
+    ports = [p.strip() for p in _flag_value(args, "--robot-ports").split(",") if p.strip()]
+    if len(ports) >= 2:
+        return ports
+    port = _flag_value(args, "--robot-port")
+    return [port] if port else []
 
 
 @router.post("/inference/start")
@@ -641,15 +718,15 @@ async def start_inference(body: InferenceStartRequest):
     # 크기만 다르면 경고를 실어 시작한다 (feature/camera-resolution.md). 화면의 검증과 같은 판정이다.
     trained = (train_cameras.resolve(Path(body.checkpoint_path)) if body.checkpoint_path
                else {"cameras": {}, "source": "none"})
-    cam_errors, cam_warnings = train_cameras.messages(
-        train_cameras.compare(trained["cameras"], train_cameras.live_cameras(body.camera_mapping)))
+    live = train_cameras.live_cameras(body.camera_mapping)
+    cam_errors, cam_warnings = train_cameras.messages(train_cameras.compare(trained["cameras"], live))
     if cam_errors:
         raise HTTPException(400, cam_errors[0])
-    # 더 올릴 정책도 같은 판정 — 바꿔 쓰는 정책마다 지금 카메라를 본다
+    # 더 올릴 정책도 같은 판정 — 바꿔 쓰는 정책마다 그 정책이 읽는 카메라를 그 정책의 이름으로 본다
     for x in extras:
         x["trained"] = train_cameras.resolve(Path(x["path"]))
         x_errors, x_warnings = train_cameras.messages(
-            train_cameras.compare(x["trained"]["cameras"], train_cameras.live_cameras(body.camera_mapping)))
+            train_cameras.compare(x["trained"]["cameras"], slot_cameras.live_view(x["reads"], live)))
         if x_errors:
             raise HTTPException(400, x_errors[0])
         cam_warnings += [w for w in x_warnings if w not in cam_warnings]
@@ -684,6 +761,7 @@ async def start_inference(body: InferenceStartRequest):
         action_space.remember(Path(x["path"]), x["space"])
         target_input.remember(Path(x["path"]), x["target"])
         train_cameras.remember(Path(x["path"]), x["trained"])
+        start_pose.remember(Path(x["path"]), start_pose.of_checkpoint(Path(x["path"])))
 
     slip_warns = _clear_arm_errors("inference-start", follower_ifaces)
 
@@ -700,6 +778,8 @@ async def start_inference(body: InferenceStartRequest):
         target_input.remember(Path(body.checkpoint_path), target)
         # 학습 카메라도 같은 이유로 — 데이터셋을 지운 뒤에도 해상도 대조가 된다
         train_cameras.remember(Path(body.checkpoint_path), trained)
+        start_pose.remember(Path(body.checkpoint_path), start_pose.of_checkpoint(Path(body.checkpoint_path)))
+    pose, pose_note = _start_pose_for(body)
 
     env_extra = {"PIPER_DEBUG_DIR": settings.debug_dir} if body.debug_mode else None
     try:
@@ -711,17 +791,18 @@ async def start_inference(body: InferenceStartRequest):
     inference_state.set_running(
         body.policy_type, body.checkpoint_path,
         policies={body.policy_name: body.checkpoint_path, **{x["name"]: x["path"] for x in extras}},
-        active=body.policy_name)
+        active=body.policy_name, homes=start_pose.homes_of_args(args))
     return {"status": "started", "pid": process_manager.pid, "args": args,
             "mode": body.inference_mode, "camera_profile": profile_report,
             "arm_reset": {"warnings": slip_warns},
-            "cameras": {"warnings": cam_warnings}}
+            "cameras": {"warnings": cam_warnings},
+            "start_pose": {"pose": pose, "warnings": [pose_note] if pose_note else []}}
 
 
 @router.post("/inference/start-custom")
 async def start_inference_custom(body: InferenceStartCustomRequest):
     """직접 편집한 CLI 인자로 추론 시작."""
-    # 카메라를 해제하기 전에 막는다 — 녹화 중이면 여기서 뺏으면 안 된다
+    # 카메라를 건드리기 전에 막는다 — 녹화 중이면 여기서 뺏으면 안 된다
     require_idle(Activity.INFERENCE)
     if not body.args:
         raise HTTPException(400, "CLI 인자가 비어있습니다")
@@ -735,8 +816,7 @@ async def start_inference_custom(body: InferenceStartCustomRequest):
         info = action_space.resolve(Path(ckpt))
         if info["action_space"] == action_space.UNKNOWN:
             raise HTTPException(400, action_space.unknown_message(info))
-        flagged = (body.args[body.args.index("--action-space") + 1]
-                   if "--action-space" in body.args[:-1] else action_space.ABSOLUTE)
+        flagged = _flag_value(body.args, "--action-space", default=action_space.ABSOLUTE)
         if flagged != info["action_space"]:
             raise HTTPException(400, f"액션 공간이 어긋납니다 — 체크포인트는 {info['action_space']}, 인자는 {flagged}. "
                                      f"편집 전 명령의 --action-space·--delta-spec 을 그대로 두세요")
@@ -744,37 +824,56 @@ async def start_inference_custom(body: InferenceStartCustomRequest):
         tinfo = target_input.resolve(Path(ckpt))
         if tinfo["input"] == target_input.UNKNOWN:
             raise HTTPException(400, target_input.unknown_message(tinfo))
-        has_flag = "--target-spec" in body.args[:-1]
+        raw_spec = _flag_value(body.args, "--target-spec")   # 빈 값은 wrapper 도 "사양 없음" 으로 읽는다
         wanted = tinfo["input"] == target_input.TARGET_V1
-        if wanted and not has_flag:
+        if wanted and not raw_spec:
             raise HTTPException(400, "이 체크포인트는 목표 위치를 입력으로 받는데 인자에 --target-spec 이 없습니다. "
                                      "편집 전 명령의 --target-spec 을 그대로 두세요")
-        if has_flag and not wanted:
+        if raw_spec and not wanted:
             raise HTTPException(400, "이 체크포인트는 목표 위치를 입력으로 받지 않는데 인자에 --target-spec 이 있습니다. "
                                      "--target-spec 을 지우세요")
-        if has_flag:
+        if raw_spec:
             try:
-                given = json.loads(body.args[body.args.index("--target-spec") + 1])
-                same = (given.get("names") == tinfo["spec"].get("names")
-                        and given.get("freqs") == tinfo["spec"].get("freqs"))
+                given = json.loads(raw_spec)
+                # wrapper 의 `same_spec` 과 같은 셋. 첫 실행에는 표식이 없어 wrapper 가 대조할 것이 없다
+                same = all(given.get(k) == tinfo["spec"].get(k) for k in ("names", "freqs", "aspect"))
             except (ValueError, AttributeError):
                 same = False
             if not same:
                 raise HTTPException(400, "--target-spec 이 이 체크포인트의 학습 사양과 다릅니다. "
                                          "편집 전 명령의 --target-spec 을 그대로 두세요")
-        # 화면 비율도 같은 규칙 — 손으로 고친 `--cameras` 의 세그먼트를 직접 읽어 대조한다
-        if "--cameras" in body.args[:-1]:
-            live = train_cameras.live_from_cameras_arg(body.args[body.args.index("--cameras") + 1])
-            cam_errors, _ = train_cameras.messages(
-                train_cameras.compare(train_cameras.resolve(Path(ckpt))["cameras"], live))
-            if cam_errors:
-                raise HTTPException(400, cam_errors[0])
 
-    # 추론 전 연결된 모든 카메라 해제 (wrapper가 카메라를 직접 열므로)
-    release_all_cameras("inference")
+    # ⚠ **카메라는 `/inference/start` 와 같은 길로 준비한다.** 예전에는 전송 방식을 안 보고 전부 끊었다 —
+    # `shm` 에서는 추론이 읽을 카메라도, 추론과 상관없는 카메라(바코드·검출)도 같이 죽는다.
+    cameras = _cameras_flag_value(body.args)
+    if err := check_camera_config(cameras):
+        raise HTTPException(400, err)
+    # 팔도 같다 — 미리보기는 전송에 맞는 타입을 싣지만 손으로 바꿀 수 있다
+    if err := robot_type_problem(_flag_value(body.args, "--robot-type")):
+        raise HTTPException(400, err)
+    try:
+        prepare_cameras(mapping_from_config(cameras), purpose="inference")
+    except CameraPrepareError as e:
+        raise HTTPException(400, str(e))
 
-    # 추론 기동 전 로봇팔 에러 플래그 조회 + 무조건 클리어 (연결된 모든 follower)
-    _clear_arm_errors("inference-start")
+    # 화면 비율도 같은 규칙 — 손으로 고친 `--cameras` 의 세그먼트를 직접 읽어 대조한다
+    if ckpt and cameras:
+        live = train_cameras.live_from_cameras_arg(json.dumps(cameras))
+        cam_errors, _ = train_cameras.messages(
+            train_cameras.compare(train_cameras.resolve(Path(ckpt))["cameras"], live))
+        if cam_errors:
+            raise HTTPException(400, cam_errors[0])
+
+    arms = _arm_flag_values(body.args)
+    try:
+        prepare_arms(arms, purpose="inference")
+    except ArmPrepareError as e:
+        raise HTTPException(400, str(e))
+
+    # 에러 클리어(0x150)는 **명령에 있는 follower 만**. 명령에 없는 팔을 건드릴 이유가 없고, 리더는
+    # 명령에 적혀 있어도 안 한다(마스터 모드가 흔들린다). PIPER 가 아니면 예전처럼 연결된 follower 전부.
+    slip_warns = _clear_arm_errors("inference-start", arms if arms is None else [
+        i for i in arms if (a := robot_manager.arms.get(i)) is not None and a.role == "follower"])
 
     await param_bridge.clear()   # 위와 같은 이유 — 세션 격리
 
@@ -786,8 +885,13 @@ async def start_inference_custom(body: InferenceStartCustomRequest):
     # ⚠ 손으로 편집한 인자라 **정책을 확실히 알 수 없다.** 추측해서 적으면
     #   오케스트레이터가 그 추측 위에서 판단하게 된다 — 모른다고 남기는 편이
     #   낫다. `policy_type=""` 이면 아래 가드가 "확인 불가" 로 막는다.
-    inference_state.set_running("", "")
-    return {"status": "started", "pid": process_manager.pid, "args": body.args}
+    # 초기 자세만은 인자에 그대로 적혀 있다. 지금 정책 이름을 모르므로 첫 정책의 것을 빈 이름에 둔다.
+    homes = start_pose.homes_of_args(body.args)
+    first = next((body.args[i + 1] for i, a in enumerate(body.args[:-1]) if a == "--policy-name"), "main")
+    inference_state.set_running("", "", homes={"": homes[first]} if first in homes else None)
+    # 슬립 경고는 여기 실어야 남는다 — 리셋이 간극을 지워서 다시 잴 수 없다
+    return {"status": "started", "pid": process_manager.pid, "args": body.args,
+            "arm_reset": {"warnings": slip_warns}}
 
 
 @router.post("/inference/stop")

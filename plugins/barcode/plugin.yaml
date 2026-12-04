@@ -1,12 +1,14 @@
 # 바코드·QR 읽기 — 카메라 프레임을 디코딩해 읽은 글자를 검출로 올린다.
 #   카메라(shm) ──▶ barcode ──(검출 piper:vision:barcode, label = 읽은 글자)──▶ 화면 · 다른 플러그인 · LLM
+#   읽은 코드는 장부(codes.json)에 쌓이고, "UI 보기" 화면에서 번호 옆에 물품 이름만 적는다 — 이름이 있으면 검출 label 이 이름이 된다
 # 디코더는 zxing-cpp(Apache-2.0)라 `python: venv` — 상세의 [의존 설치] 가 먼저다.
 name: barcode
-version: 0.1.0
+version: 0.2.0
 title: "바코드 읽기"
 description: "카메라에 비친 바코드·QR 을 읽어 읽은 글자를 검출로 올린다 (1D·QR·DataMatrix 등)"
 entry: main.py
 python: venv
+ui: server
 
 cameras:
   - { key: watch, label: "카메라", required: true }
@@ -25,5 +27,6 @@ outputs:
   state:
     - { key: phase, label: "단계" }
     - { key: last, label: "마지막 코드" }
+    - { key: name, label: "물품 이름" }
     - { key: reads, label: "읽은 횟수" }
     - { key: scan_fps, label: "읽기 fps" }

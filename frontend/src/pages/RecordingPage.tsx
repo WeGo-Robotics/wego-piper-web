@@ -3,6 +3,7 @@ import { useSystemMessage } from '../components/SystemMessages'
 import RepoIdInput from '../components/RepoIdInput'
 import { api } from '../services/api'
 import GripperEffortSlider from '../components/GripperEffortSlider'
+import PoseTeleopPanel from '../components/PoseTeleopPanel'
 import { useWebSocket, type WsMessage } from '../hooks/useWebSocket'
 import type { ProcessState } from '../types/ws'
 import { useActivity, isStateMessage } from '../hooks/useActivity'
@@ -21,6 +22,13 @@ import { designRequest, storedDesign } from '../components/scenario/design'
 import { useNavigate } from 'react-router-dom'
 
 type ReadyArm = { iface: string; role: string; side?: string | null }
+
+/**
+ * 리더 "자세 조종" — 장치가 아니라 리더 종류다. 가상 리더 이름은 팔로워가 정한다(`pose_<팔로워>`)라 고른 값은
+ * 이 표시로 두고, 보낼 때 푼다 — 팔로워를 바꿔도 리더가 낡은 팔 이름을 들고 있지 않게 (feature/pika.md §5-녹화).
+ */
+const POSE_LEADER = 'pose'
+const leaderOf = (leader: string, follower: string) => (leader === POSE_LEADER ? `pose_${follower}` : leader)
 type RecordStatusData = { state?: string; current_episode: number; total_episodes: number; phase: string; progress: number }
 type DemoStatus = {
   running: boolean; state: string; phase: string; episode: number; episodes: number
@@ -239,10 +247,11 @@ export default function RecordingPage() {
   const armPayload = armMode === 'bimanual'
     ? {
         robot_type: 'bi_piper_follower', teleop_type: 'bi_piper_leader',
-        robot_ports: [leftFollower, rightFollower], teleop_ports: [leftLeader, rightLeader],
+        robot_ports: [leftFollower, rightFollower],
+        teleop_ports: [leaderOf(leftLeader, leftFollower), leaderOf(rightLeader, rightFollower)],
       }
     : {
-        robot_port: followerPort, teleop_port: leaderPort,
+        robot_port: followerPort, teleop_port: leaderOf(leaderPort, followerPort),
         ...(so101Leaders.some((a) => a.iface === leaderPort) ? { teleop_type: 'so101_leader' } : {}),
       }
 
@@ -289,6 +298,26 @@ export default function RecordingPage() {
       streaming_encoding: streamingEncoding, vcodec, encoder_threads: encoderThreads, encoder_queue_maxsize: encoderQueue, push_to_hub: pushToHub, resume,
     }).then(r => setCliArgs(r.command)).catch(() => {})
   }, [followerPort, leaderPort, armMode, leftFollower, rightFollower, leftLeader, rightLeader, cameraMapping, repoId, singleTask, numEpisodes, fps, episodeTime, resetTime, streamingEncoding, vcodec, pushToHub, resume, cliEdited])
+
+  // 자세 조종을 리더로 고른 팔 — 그 팔의 줄을 이 화면에 띄운다(시작·정합·녹화 중 상태)
+  const poseFollowers = (armMode === 'bimanual'
+    ? [{ iface: leftFollower, label: leftFollower, side: 'left', leader: leftLeader },
+       { iface: rightFollower, label: rightFollower, side: 'right', leader: rightLeader }]
+    : [{ iface: followerPort, label: followerPort, side: null, leader: leaderPort }]
+  ).filter((f) => f.iface && f.leader === POSE_LEADER)
+  // 자세 소스가 있을 때만 리더 선택지에 얹는다 (로봇 페이지의 [자세 조종] 과 같은 규칙)
+  const [poseSources, setPoseSources] = useState(0)
+  useEffect(() => {
+    if (isRunning || tab !== 'record') return
+    const tick = () => api.get<{ sources: unknown[] }>('/leader/pose/sources')
+      .then((r) => setPoseSources(r.sources.length)).catch(() => {})
+    tick()
+    const iv = window.setInterval(tick, 3000)
+    return () => window.clearInterval(iv)
+  }, [isRunning, tab])
+  const poseOption = (current: string) => (poseSources > 0 || current === POSE_LEADER) && (
+    <option value={POSE_LEADER}>{poseSources > 0 ? t('자세 조종 (손잡이)') : t('자세 조종 (소스 없음)')}</option>
+  )
 
   const recordBlockedBy = blockedBy('recording')
   // LeRobot 은 `repo_id.split("/")` 를 2개로 언패킹한다. 슬래시가 없으면 녹화 시작
@@ -544,6 +573,7 @@ export default function RecordingPage() {
                       조종 창(사람)이든 스크립트 시연(시뮬)이든 같은 자리다
                       (feature/web-leader.md §6, feature/sim-env.md 4단계) */}
                   <option value="web_leader1">{t('게이트웨이 리더 (조종 창 · 시뮬 시연)')}</option>
+                  {poseOption(leaderPort)}
                 </select>
                 {leaderPort === 'web_leader1' && (
                   <button type="button" onClick={() => window.open(`/teleop?follower=${encodeURIComponent(followerPort)}`, 'piper-teleop', 'popup,width=1280,height=820')}
@@ -588,15 +618,16 @@ export default function RecordingPage() {
               {([
                 { label: t('왼팔 Follower'), value: leftFollower, set: setLeftFollower, opts: followers },
                 { label: t('오른팔 Follower'), value: rightFollower, set: setRightFollower, opts: followers },
-                { label: t('왼팔 Leader'), value: leftLeader, set: setLeftLeader, opts: leaders },
-                { label: t('오른팔 Leader'), value: rightLeader, set: setRightLeader, opts: leaders },
-              ] as { label: string; value: string; set: (v: string) => void; opts: ReadyArm[] }[]).map(({ label, value, set, opts }) => (
+                { label: t('왼팔 Leader'), value: leftLeader, set: setLeftLeader, opts: leaders, pose: true },
+                { label: t('오른팔 Leader'), value: rightLeader, set: setRightLeader, opts: leaders, pose: true },
+              ] as { label: string; value: string; set: (v: string) => void; opts: ReadyArm[]; pose?: boolean }[]).map(({ label, value, set, opts, pose }) => (
                 <div key={label}>
                   <label className="text-xs text-neutral-400">{label}</label>
                   <select value={value} onChange={e => { set(e.target.value); setCliEdited(false) }}
                     className="w-full px-2 py-1.5 rounded bg-neutral-900 border border-neutral-700 text-sm text-neutral-100">
                     <option value="">{t('선택...')}</option>
                     {opts.map(a => <option key={a.iface} value={a.iface}>{a.iface}{a.side ? ` (${a.side === 'left' ? t('왼') : t('오른')})` : ''}</option>)}
+                    {pose && poseOption(value)}
                   </select>
                 </div>
               ))}
@@ -615,6 +646,8 @@ export default function RecordingPage() {
               )}
             </div>
             )}
+            {/* 자세 조종 — 녹화 전에 시작해 두면(해제 상태) 수집 시작이 팔을 넘겨받는다 */}
+            {poseFollowers.length > 0 && <PoseTeleopPanel followers={poseFollowers} />}
             {/* 그리퍼 힘 — 시작 전에만 고친다. 녹화 중에 바꾸면 한 데이터셋 안에서 잡는 힘이
                 달라지고 그 차이는 프레임 어디에도 남지 않는다(백엔드도 거절한다). */}
             <div className="space-y-1 border-t border-neutral-700 pt-2 empty:hidden">
@@ -904,6 +937,8 @@ export default function RecordingPage() {
               )}
             </div>
             <div className="space-y-4">
+              {/* 손잡이 정합 상태 — 해제된 채면 멈춘 팔이 찍힌다. 두 번 쥐기로 바꾸지만 여기서도 보인다 */}
+              {poseFollowers.length > 0 && <PoseTeleopPanel followers={poseFollowers} />}
               {/* 녹화 중: 상태 + 제어 */}
               <div className="rounded-lg border border-neutral-700 bg-neutral-800 p-4 space-y-3">
                 <h3 className="text-sm font-semibold">{t('녹화 진행')}</h3>

@@ -26,8 +26,8 @@ from app.routers import (
     activity, alignment, auth, cameras, cloud, datasets, debug_logs, devices, encoder, estop,
     eval_log, external, health, hub, inference, logs, models, params, phase,
     policies, policy_server, presets, recording, robots, system, training, vision,
-    ws, detector_train, plugins, plugin_ui,
-    web_leader, sim_scenes, sim_assets, sim_demo, weval, agent_chat, scenario,
+    ws, detector_train, plugins, plugin_ui, extensions,
+    web_leader, pose_leader, sim_scenes, sim_assets, sim_demo, weval, agent_chat, scenario,
 )
 
 # 라우터 목록 — 등록 누락을 구조적으로 막는다.
@@ -39,8 +39,8 @@ ROUTERS = [
     health, ws, estop, params, models, datasets, hub, inference, eval_log,
     robots, cameras, logs, debug_logs, training, recording, policy_server, system,
     encoder, activity, policies, presets, phase, devices, vision, detector_train,
-    plugins, plugin_ui, external, alignment, cloud, auth,
-    web_leader, sim_scenes, sim_assets, sim_demo, weval, agent_chat, scenario,
+    plugins, plugin_ui, extensions, external, alignment, cloud, auth,
+    web_leader, pose_leader, sim_scenes, sim_assets, sim_demo, weval, agent_chat, scenario,
 ]
 from app.services.estop_bridge import estop_bridge
 from app.services.param_bridge import param_bridge

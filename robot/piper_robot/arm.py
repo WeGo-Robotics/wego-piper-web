@@ -44,6 +44,9 @@ class Arm:
     #: 피드백이 없지만 원인도 대처도 다르다.
     responding: bool | None = None
     firmware: str = ""
+    #: 팔 끝에 단 외부 그리퍼(`extgrip.ExternalGripper`). 없으면 PIPER 그리퍼다.
+    #: 단 팔의 그리퍼 자리는 **읽기도 쓰기도 전부** 이것이 한다 — 한쪽만 바꾸면 상태와 명령의 눈금이 갈린다.
+    ext: object = field(default=None, repr=False)
     # 내부
     _piper: object = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -369,15 +372,33 @@ class Arm:
                 return None
             try:
                 raw = self._raw_state_locked()
-                # 그리퍼 상한은 **팔마다** 다르다 (소형 70 / 대형 100 / 리더 핸들은 직접 맞춘 끝)
-                # — gripper_store. 순환 import 라 지역 import (arm ← gripper_store 가
-                # CONFIG_DIR 을 가져간다)
-                from piper_robot import gripper_store
-
-                return normalize_all(raw, gripper_store.raw_max_um(self.iface))
+                if self.ext is not None:
+                    raw["gripper"], _stale = self.ext.read_um()
+                return normalize_all(raw, self.gripper_raw_max())
             except Exception as e:
                 logger.debug("read_joints_normalized error: %s", e)
                 return None
+
+    def gripper_raw_max(self) -> int:
+        """이 팔 그리퍼의 raw 상한(µm) — 정규화 100 이 뜻하는 벌림.
+
+        상한은 **팔마다** 다르다 (소형 70 / 대형 100 / 리더 핸들은 직접 맞춘 끝 / 외부 그리퍼의 행정).
+        순환 import 라 지역 import (arm ← gripper_store 가 CONFIG_DIR 을 가져간다)."""
+        if self.ext is not None:
+            return self.ext.stroke_um
+        from piper_robot import gripper_store
+
+        return gripper_store.raw_max_um(self.iface)
+
+    def send_gripper_locked(self, raw_um: float) -> None:
+        """그리퍼 목표(µm)를 보낸다 — **락을 쥔 채** 부른다. 외부 그리퍼면 CAN 이 아니라 그쪽이다."""
+        if self.ext is not None:
+            self.ext.send_um(raw_um)
+            return
+        from piper_robot import gripper_store
+
+        # 힘은 프레임마다 싣는다 — 저장소 값을 바꾸면 다음 프레임부터 그 힘이다
+        self._piper.GripperCtrl(abs(int(raw_um)), gripper_store.effort_mnm(self.iface), 0x03, 0)
 
     def read_gripper_raw(self) -> float | None:
         """지금 그리퍼 raw(µm) — 정규화 **전**. 열림 끝 맞추기가 쓴다."""
@@ -418,17 +439,16 @@ class Arm:
                 from lerobot_robot_piper.motors.tables import INITIALIZE_POSITION
                 target = target or INITIALIZE_POSITION
                 # set_action 직접 호출 (정규화 값 → raw 변환)
-                from piper_robot import gripper_store
-
-                raw = denormalize_all(target, gripper_store.raw_max_um(self.iface))
+                raw = denormalize_all(target, self.gripper_raw_max())
+                if self.ext is not None:
+                    self.ext.enable()        # 파킹은 모터를 켜고 간다 — E-stop 잠금도 여기서 풀린다
 
                 self._piper.ModeCtrl(0x01, 0x01, 30, 0x00)
                 self._piper.JointCtrl(
                     raw["joint1"], raw["joint2"], raw["joint3"],
                     raw["joint4"], raw["joint5"], raw["joint6"],
                 )
-                self._piper.GripperCtrl(abs(raw["gripper"]),
-                                        gripper_store.effort_mnm(self.iface), 0x03, 0)
+                self.send_gripper_locked(raw["gripper"])
                 return True
             except Exception as e:
                 logger.error("go_parking error: %s", e)
@@ -1042,11 +1062,16 @@ class Arm:
                 return False
             try:
                 self._piper.EnablePiper()
-                return True
             except Exception:
                 return False
+            if self.ext is not None:
+                self.ext.enable()
+            return True
 
     def disable_torque(self) -> bool:
+        # 외부 그리퍼를 **먼저** 끈다 — CAN 이 죽어 있어도 그쪽은 꺼야 한다
+        if self.ext is not None:
+            self.ext.disable()
         with self._lock:
             if not self._piper:
                 return False

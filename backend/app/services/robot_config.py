@@ -49,6 +49,12 @@ def prepare_arms(ifaces: list[str] | None, *, purpose: str) -> None:
             ok, msg = arm.connect()
             if not ok:
                 raise ArmPrepareError(f"팔 연결 실패 ({iface}): {msg}")
+        # 외부 그리퍼(feature/pika.md §6)가 죽어 있으면 **시작을 막는다** — 멈춘 그리퍼 값은 그럴듯해서
+        # 녹화는 조용히 망가진 데이터를, 추론은 물건을 못 쥐는 이유를 모르는 회차를 남긴다
+        from app.services import end_effector
+
+        if why := end_effector.problem(iface):
+            raise ArmPrepareError(why)
         # ⚠ 발행을 여기서 켜지 않는다. robotd 가 **연결과 동시에** 시작한다 —
         # 게이트웨이가 또 켜면 같은 세그먼트에 발행자가 둘이 되고, 그건
         # seqlock 이 막지 못하는 종류의 손상이다.

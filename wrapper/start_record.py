@@ -422,6 +422,36 @@ def _install_dataset_guards() -> None:
     LeRobotDataset.push_to_hub = _push
 
 
+def _install_start_pose_sidecar() -> None:
+    """데이터셋을 닫을 때 초기 자세를 재서 `meta/piper_start_pose.json` 에 남긴다 (feature/start-pose.md).
+
+    여기서 하는 까닭: 정지 버튼이든 목표 개수를 채워 스스로 끝났든 `finalize()` 는 지나고, 허브 업로드는 그 뒤다 —
+    올라간 사본에도 들어간다. 팔은 움직이지 않는다. 재는 코드는 게이트웨이의 것을 그대로 쓴다.
+    """
+    import importlib.util
+    from pathlib import Path
+
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    src = Path(__file__).resolve().parents[1] / "backend" / "app" / "services" / "start_pose.py"
+    spec = importlib.util.spec_from_file_location("piper_start_pose_measure", src)
+    measure = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(measure)
+    _orig_finalize = LeRobotDataset.finalize
+
+    def _finalize(self, *args, **kwargs):
+        out = _orig_finalize(self, *args, **kwargs)
+        try:
+            if self.meta.total_episodes:
+                got = measure.of_dataset(Path(self.root))
+                print(f"[start_record] start pose {'saved' if got else 'not found'}", flush=True)
+        except Exception as e:      # 초기 자세 때문에 녹화의 마무리·업로드를 잃지 않는다
+            print(f"[start_record] start pose failed: {e}", flush=True)
+        return out
+
+    LeRobotDataset.finalize = _finalize
+
+
 # 주소는 `PIPER_REDIS_URL` 에서 온다. 헤드리스에서 유일한 에피소드 제어 경로다.
 try:
     _install_control()
@@ -433,6 +463,11 @@ try:
     _install_dataset_guards()
 except Exception as _e:
     print(f"[start_record] dataset guard install failed: {_e}", flush=True)
+
+try:
+    _install_start_pose_sidecar()
+except Exception as _e:
+    print(f"[start_record] start pose install failed: {_e}", flush=True)
 
 # ── 레코딩 실행 ──
 from lerobot.scripts.lerobot_record import record

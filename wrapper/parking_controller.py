@@ -46,16 +46,21 @@ class ParkingController:
         self.arms = [ArmController(a.bus) for a in arms]
         self.arm = self.arms[0]  # 기존 단팔 호출부 호환
 
-    def run(self) -> bool:
-        """파킹 수행. 정상 완료 시 True, 관절 이상으로 중단 시 False (하나라도)."""
+    def run(self, targets: list[dict] | None = None, stop: Any = None) -> bool:
+        """파킹 수행. 정상 완료 시 True, 관절 이상으로 중단 시 False (하나라도).
+
+        `targets` 를 주면(팔 순서) 원점 대신 거기로 간다 — 초기 자세 이동(start_pose.py)이 쓴다.
+        ⚠ 추론 종료 파킹은 주지 않는다. 바로 뒤에 토크를 끄므로 접힌 원점이어야 한다.
+        """
+        goals = targets or [None] * len(self.arms)
         if len(self.arms) == 1:
-            return self._run_one(self.arms[0])
+            return self._run_one(self.arms[0], goals[0], stop)
         from concurrent.futures import ThreadPoolExecutor
 
         with ThreadPoolExecutor(len(self.arms), thread_name_prefix="park") as ex:
-            return all(ex.map(self._run_one, self.arms))
+            return all(ex.map(lambda a, g: self._run_one(a, g, stop), self.arms, goals))
 
-    def _run_one(self, arm: "ArmController") -> bool:
+    def _run_one(self, arm: "ArmController", target: dict | None = None, stop: Any = None) -> bool:
         # 0. 건강 체크 — 이상이면 모션 없이 중단
         ok, diag = arm.check_healthy()
         if not ok:
@@ -75,21 +80,25 @@ class ParkingController:
         home = INITIALIZE_POSITION
 
         # 1. 리프트: LIFT_JOINTS 만 원점, 나머지 현재값 유지 → 그리퍼를 바닥에서 들어올림
-        lift_targets = {j: home[j] for j in LIFT_JOINTS if j in home}
+        #    목표가 따로 있어도 joint2 는 원점까지 든다 — 먼저 드는 것이 요점이다. 베이스는 목표 쪽으로 돈다.
+        goal = {**home, **(target or {})}
+        lift_targets = {j: (home if j == "joint2" else goal)[j] for j in LIFT_JOINTS}
         logger.info("Phase 1 (lift %s): raising gripper off the floor", ", ".join(LIFT_JOINTS))
         settled = arm.move_and_wait(
             lift_targets, hold_current=True,
             timeout=LIFT_TIMEOUT, threshold=SETTLE_THRESHOLD,
-            stable_count=STABLE_COUNT, poll_interval=POLL_INTERVAL,
+            stable_count=STABLE_COUNT, poll_interval=POLL_INTERVAL, stop=stop,
         )
         logger.info("Phase 1 %s", "settled" if settled else "timed out")
+        if stop is not None and stop():
+            return False
 
         # 2. 나머지 전체 축을 원점으로
         logger.info("Phase 2 (full home): moving all joints to origin")
         settled = arm.move_and_wait(
-            home, hold_current=False,
+            goal, hold_current=False,
             timeout=FULL_TIMEOUT, threshold=SETTLE_THRESHOLD,
-            stable_count=STABLE_COUNT, poll_interval=POLL_INTERVAL,
+            stable_count=STABLE_COUNT, poll_interval=POLL_INTERVAL, stop=stop,
         )
         logger.info("Phase 2 %s", "settled" if settled else "timed out")
         return True

@@ -222,7 +222,8 @@ class AppleSort(MissionPlugin):
     # "쥐었다" — 그리퍼가 닫힘과 열림 사이에서 `hold_s` 동안 `hold_still` 도 안 움직였다 (`_holding`)
     hold_s = 0.5
     hold_still = 2.0
-    # 원위치 — 파킹 목표의 접는 관절만 본다(접히면 위 카메라 시야에서 비킨다). 117 쉼 자세는 J5 가 27~31 이라
+    # 기본 원위치 — 리셋이 가는 자리는 체크포인트의 초기 자세가 있으면 그것이다(`_refresh_home`).
+    # 파킹 목표의 접는 관절만 본다(접히면 위 카메라 시야에서 비킨다). 117 쉼 자세는 J5 가 27~31 이라
     # 전 관절로 재면 허용 8 을 넘는다. 닿은 뒤 `rehold_s` 동안 일시정지를 거듭 보낸다 (`_home_and_hold`)
     home = {"joint2": -100.0, "joint3": 100.0}
     home_tol = 8.0
@@ -323,6 +324,7 @@ class AppleSort(MissionPlugin):
         self._look_again = False                                # 어긋나 멈췄다 — 판이 비어 보이면 원위치에서 다시 센다
         # 출발 감시 (`_watch_start`) — 원위치에 선 채 잰 시작 시각 · 이번 지시에 떠났나 · 출발 안 해 끝냈나 ·
         # 출발 안 한 사과 [{label, arm, pos(학습 좌표), n}] — 그 자리의 사과가 옮겨지면 지운다
+        self._homes = {k: self.home for k in self.arm_keys}
         self._home_t0: float | None = None
         self._started = False
         self._no_start = False
@@ -551,6 +553,15 @@ class AppleSort(MissionPlugin):
         self._home_t0 = None
         self._started = False
 
+    def _refresh_home(self) -> None:
+        """리셋이 팔마다 가는 자리 — 체크포인트의 초기 자세(`reset_pose`, feature/start-pose.md), 없으면 기본 원위치."""
+        try:
+            got = (self.robot.policy() or {}).get("reset_pose") or {}
+            self._homes = {k: {j: float(got.get(self.arms[k], self.home)[j]) for j in self.home} for k in self.arm_keys}
+        except Exception as e:                                  # 게이트웨이 없는 드라이런도 여기로 온다
+            self.log.warning("리셋 목표를 못 읽었다 (%s) — 기본 원위치로 본다", e)
+            self._homes = {k: self.home for k in self.arm_keys}
+
     def _arm_home_dist(self, arm: str | None) -> float | None:
         """이 팔(`None` 이면 모든 팔 중 가장 먼 것)이 원위치에서 얼마나 떨어졌나 — 접는 관절 기준. 못 읽으면 None."""
         keys = [arm] if arm in self.arm_keys else self.arm_keys
@@ -559,7 +570,7 @@ class AppleSort(MissionPlugin):
             s = self.arm(k).read()
             if s is None or not s.fresh(1.0):
                 return None
-            dist = max(dist, *(abs(s.joints.get(j, v + 1e9) - v) for j, v in self.home.items()))
+            dist = max(dist, *(abs(s.joints.get(j, v + 1e9) - v) for j, v in self._homes[k].items()))
         return dist
 
     def _watch_start(self, now: float) -> bool:
@@ -869,6 +880,7 @@ class AppleSort(MissionPlugin):
         return {"counts": dict(self.counts) if settled else None}
 
     def decide(self, ctx) -> Decision:
+        self._refresh_home()
         self._stale = False                                     # observe 중에 어긋났으면 여기서 다시 고르는 것으로 끝
         board = ctx["counts"]
         if board is None:
@@ -1079,7 +1091,7 @@ class AppleSort(MissionPlugin):
             s = self.arm(k).read()
             if s is None or not s.fresh(1.0):
                 return float("inf")
-            dist = max(dist, *(abs(s.joints.get(j, v + 1e9) - v) for j, v in self.home.items()))
+            dist = max(dist, *(abs(s.joints.get(j, v + 1e9) - v) for j, v in self._homes[k].items()))
         return dist
 
     def _home_and_hold(self) -> None:

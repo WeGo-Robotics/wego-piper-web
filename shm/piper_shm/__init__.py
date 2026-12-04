@@ -13,6 +13,14 @@ from piper_shm.arm import (
     StateWriter,
 )
 from piper_shm.frames import Publisher, Subscriber
+from piper_shm.grip import (
+    GripActionReader,
+    GripActionWriter,
+    GripSegmentError,
+    GripStateReader,
+    GripStateWriter,
+)
+from piper_shm.pose import PoseReader, PoseSegmentError, PoseWriter
 from piper_shm.segment import (
     Layout,
     SegmentError,
@@ -43,4 +51,8 @@ __all__ = [
     # 팔 — 카메라와 달리 **양방향**이라 이름이 방향을 말한다
     "StateWriter", "StateReader", "ActionWriter", "ActionReader",
     "ArmSegmentError", "JOINTS",
+    # 6자유도 자세 소스 — 장치 확장이 쓴다 (feature/pika.md §4)
+    "PoseWriter", "PoseReader", "PoseSegmentError",
+    # 외부 그리퍼 — 장치 확장이 모터를 쥐고 robotd 가 잇는다 (feature/pika.md §6)
+    "GripStateWriter", "GripStateReader", "GripActionWriter", "GripActionReader", "GripSegmentError",
 ]

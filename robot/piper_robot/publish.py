@@ -32,7 +32,7 @@ from piper_robot.can import iface_exists
 from piper_robot.joints import denormalize_all
 from dataclasses import replace
 
-from piper_robot import gripper_store, load_store, safety_store
+from piper_robot import load_store, safety_store
 from piper_robot.load import LoadLimits, LoadWatch, describe as describe_load
 from piper_robot.safety import (
     FloorConfig, Reason, SafetyConfig, filter_goal,
@@ -287,7 +287,10 @@ class ArmBridge:
 
                 values = self.arm.read_joints_normalized()
                 if values is not None and self._state is not None:
-                    self._state.publish(values, err_code=err_code, ctrl_mode=ctrl_mode)
+                    ext = self.arm.ext
+                    stale = ext is not None and ext.stale
+                    self._state.publish(values, err_code=err_code, ctrl_mode=ctrl_mode,
+                                        flags=A.FLAG_GRIP_STALE if stale else 0)
                     self.published += 1
                     fails = 0
                 elif self.arm.heard_joints():
@@ -454,7 +457,7 @@ class ArmBridge:
                                    self.iface, reason.value)
         self._last_logged = reason
 
-        raw = denormalize_all(values, gripper_store.raw_max_um(self.iface))
+        raw = denormalize_all(values, self.arm.gripper_raw_max())
         piper = getattr(self.arm, "_piper", None)
         if piper is None:
             return
@@ -463,9 +466,10 @@ class ArmBridge:
                 piper.ModeCtrl(0x01, 0x01, 30, 0x00)
                 piper.JointCtrl(raw["joint1"], raw["joint2"], raw["joint3"],
                                 raw["joint4"], raw["joint5"], raw["joint6"])
-                # 힘은 프레임마다 싣는다 — 저장소 값을 바꾸면 다음 프레임부터 그 힘이다
-                piper.GripperCtrl(abs(raw["gripper"]), gripper_store.effort_mnm(self.iface),
-                                  0x03, 0)
+                # ⚠ 데드맨에서 외부 그리퍼에는 **안 보낸다** — `values` 가 지금 벌림이라, 쥔 물건을
+                #   놓게 된다 (extgrip 머리말). 모터는 마지막 목표를 쥐고 있는다.
+                if not (self._deadman_held and self.arm.ext is not None):
+                    self.arm.send_gripper_locked(raw["gripper"])
             self.sent += 1
         except Exception as exc:
             logger.warning("CAN 송신 실패 (%s): %s", self.iface, exc)
@@ -495,8 +499,17 @@ class ArmBridgeManager:
         #   저장된 임계가 자기 발로 따라오지는 않는다 — 안 걸면 팔을 뽑았다 꽂는
         #   순간 잠정 기본값으로 조용히 돌아간다.
         b.load.retune(self._load.get(arm.iface, LoadLimits()))
+        self.refresh_tool(arm)
         b.start()
         return b
+
+    def refresh_tool(self, arm) -> None:
+        """끝단 설정이 바뀌었다 — 바닥 검사가 그 길이를 보게 한다."""
+        from piper_robot import end_effector
+
+        b = self.bridges.get(arm.iface)
+        if b is not None:
+            b.safety = replace(b.safety, tool=end_effector.tool_of(end_effector.store().get(arm.iface)))
 
     def floor_config(self) -> "FloorConfig":
         return self._floor

@@ -53,6 +53,19 @@ def resolve_robot_type(robot_type: str) -> str:
     return SHM_ROBOT_TYPES.get(robot_type, robot_type)
 
 
+def robot_type_problem(robot_type: str) -> str | None:
+    """전송 방식과 어긋나는 `robot.type` 이면 사람이 읽을 사유, 맞으면 `None`.
+
+    `resolve_robot_type` 을 안 지나는 인자(손으로 고친 명령) 용이다. `shm` 에서 `direct` 타입이 돌면
+    robotd 가 쥔 CAN 을 wrapper 가 또 연다 — 한 팔에 지령을 내는 곳이 둘이고 그중 하나는 안전 필터 밖이다.
+    """
+    want = resolve_robot_type(robot_type)
+    if want == robot_type:
+        return None
+    return (f"로봇 전송이 shm 인데 CAN 을 직접 여는 로봇 타입입니다: {robot_type}. "
+            f"--robot-type 을 {want} 로 바꾸세요.")
+
+
 def resolve_teleop_type(teleop_type: str) -> str:
     """전송 방식에 맞는 `teleop.type`. `resolve_robot_type` 과 같은 이유로 존재한다.
 
@@ -88,6 +101,8 @@ INFERENCE_ARGS_MAP: dict[str, str] = {
     "delta_spec": "--delta-spec",
     # 목표 입력 체크포인트일 때만 실린다 (routers/models._target_for) — 위와 같은 규칙
     "target_spec": "--target-spec",
+    # 체크포인트에 초기 자세가 있을 때만 (routers/models._start_pose_for, feature/start-pose.md)
+    "start_pose": "--start-pose",
 }
 
 # 데이터셋 편집 operation 매핑
@@ -172,6 +187,7 @@ GRPC_CLIENT_ARGS_MAP: dict[str, str] = {
     "task": "--task",
     "fps": "--fps",
     "debug": "--debug",
+    "start_pose": "--start-pose",
 }
 
 

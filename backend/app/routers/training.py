@@ -390,6 +390,14 @@ async def start_training(body: TrainStartRequest):
 
             run_dir.mkdir(parents=True, exist_ok=True)
             write_notes(run_dir, kind="model", name=title, description=description)
+        # 초기 자세 — 이 학습이 쓴 데이터의 것. 끝나면 매니저가 체크포인트마다 옮겨 적는다
+        if body.dataset_repo_id:
+            from app.services import start_pose
+            from app.services.dataset_scanner import find_dataset_path
+
+            root = params.get("dataset_root")
+            start_pose.leave_in_run(
+                run_dir, Path(root) if root else find_dataset_path(body.dataset_repo_id), body.dataset_repo_id)
         # 가상환경 기록도 같은 자리에 물려준다 — 실기 데이터셋이면 아무 일도 안 일어난다.
         if body.dataset_repo_id:
             from app.services import sim_scenes

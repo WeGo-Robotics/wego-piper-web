@@ -70,7 +70,13 @@ DEFAULT_SLOTS = 3
 # 상태 레코드: 관절 7개(정규화 float32) + 에러 비트 + 제어 모드 + CAN 수신 시각.
 # `can_wall_ns` 를 실어야 소비자가 **상태의 신선도**를 판단할 수 있다 — 지금은
 # piper_sdk 캐시를 읽으면서 그게 얼마나 오래된 값인지 알 방법이 없다.
-_STATE_FMT = "<7fHBxQ"      # values, err_code, ctrl_mode, pad, can_wall_ns
+_STATE_FMT = "<7fHBBQ"      # values, err_code, ctrl_mode, flags, can_wall_ns
+
+# 상태 플래그. 예전엔 **늘 0 이던 패딩 바이트**라 크기도 버전도 그대로다 — 옛 라이터는 0(=이상 없음)을 낸다.
+#
+# 그리퍼 자리의 값이 낡았다(외부 그리퍼의 상태가 끊겼다 — feature/pika.md §6). 관절 여섯은 신선하다. 값을 안 내는
+# 대신 표시하는 이유: 상태 발행을 끊으면 팔 전체가 없어진 것이 되어 쓰던 추론이 팔을 공중에 세운다.
+FLAG_GRIP_STALE = 1 << 0
 STATE_BYTES = struct.calcsize(_STATE_FMT)
 
 # 명령 레코드: 목표 관절 7개 + 발행 시각. `issued_wall_ns` 로 robotd 가
@@ -306,7 +312,7 @@ class StateWriter(_Writer):
     _fmt = _STATE_FMT
 
     def publish(self, values: dict[str, float], err_code: int = 0,
-                ctrl_mode: int = 0, can_wall_ns: int | None = None) -> int:
+                ctrl_mode: int = 0, can_wall_ns: int | None = None, *, flags: int = 0) -> int:
         """관절 한 벌 발행. 반환값은 새 `write_seq`.
 
         키가 빠져 있으면 **조용히 0으로 채우지 않는다** — 0은 정규화 좌표에서
@@ -317,7 +323,7 @@ class StateWriter(_Writer):
             raise ValueError(f"관절 값이 빠졌습니다: {missing}")
         payload = struct.pack(
             self._fmt, *(float(values[j]) for j in JOINTS),
-            int(err_code) & 0xFFFF, int(ctrl_mode) & 0xFF,
+            int(err_code) & 0xFFFF, int(ctrl_mode) & 0xFF, int(flags) & 0xFF,
             can_wall_ns if can_wall_ns is not None else time.time_ns(),
         )
         return self._write_slot(payload)
@@ -330,7 +336,7 @@ class StateReader(_Reader):
     _fmt = _STATE_FMT
 
     def read(self) -> dict | None:
-        """`{values, err_code, ctrl_mode, can_wall_ns, seq}` 또는 아직 없으면 `None`."""
+        """`{values, err_code, ctrl_mode, flags, can_wall_ns, seq}` 또는 아직 없으면 `None`."""
         got = self._read_slot()
         if got is None:
             return None
@@ -339,9 +345,11 @@ class StateReader(_Reader):
             "values": dict(zip(JOINTS, rec[:len(JOINTS)], strict=True)),
             "err_code": rec[len(JOINTS)],
             "ctrl_mode": rec[len(JOINTS) + 1],
-            "can_wall_ns": rec[len(JOINTS) + 2],
+            "flags": rec[len(JOINTS) + 2],
+            "can_wall_ns": rec[len(JOINTS) + 3],
             "seq": seq,
         }
+
 
 class ActionWriter(_Writer):
     """소비자(LeRobot 프록시)가 목표 위치를 쓴다.

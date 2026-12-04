@@ -354,7 +354,7 @@ def test_capture_skips_readonly():
     assert "power_line_frequency" not in saved
 
 
-def test_controls_for_refuses_to_guess_by_name():
+def test_controls_for_refuses_to_guess_by_name(monkeypatch):
     """카메라 한 대만 볼 때는 "후보가 하나" 규칙을 쓸 수 없다.
     이름으로 넘겨짚어 남의 노출값을 밀어 넣느니 적용 안 하는 게 낫다."""
     from app.services import camera_profiles
@@ -362,11 +362,11 @@ def test_controls_for_refuses_to_guess_by_name():
     entries = [{"key": "usb:9-9:9.9",
                 "match": {"name": "HD Webcam", "last_dev": "/dev/video9"},
                 "controls": {"brightness": 42}}]
-    camera_profiles.active_entries = lambda: entries
-    try:
-        assert camera_profiles.controls_for(_FakeCam([])) == {}
-    finally:
-        del camera_profiles.active_entries
+    # ⚠ `monkeypatch` 로 바꾼다 — 예전엔 끝에서 `del camera_profiles.active_entries` 를 했고,
+    #   그건 되돌리는 게 아니라 **모듈에서 함수를 지우는** 것이었다. 이 테스트 뒤에 도는
+    #   `controls_for` 호출이 전부 NameError 로 죽었다(순서에 따라 가끔만 드러난다).
+    monkeypatch.setattr(camera_profiles, "active_entries", lambda: entries)
+    assert camera_profiles.controls_for(_FakeCam([])) == {}
 
 
 # ── 한 벌만 존재하는가 ──

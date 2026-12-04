@@ -39,7 +39,9 @@ joint1·2 만 원점으로 보내고 **나머지는 지금 자리에 세운다**
 2단계가 전체를 원점으로 보내고, 끝나면 래퍼가 **스스로 재개**한다(같은 지시문으로 처음부터 다시 잡는다).
 일시정지(pause)는 그보다 늦다 — 명령이 끊긴 뒤 robotd 데드맨(300ms)이 현재 자세로 세울 때까지 계속 민다.
 
-리셋을 보낸 뒤 팔이 원위치(`HOME`)에 닿는지 shm 상태로 본다:
+리셋이 가는 자리는 게이트웨이가 말해 준다(`GET /api/models/inference/policy` 의 `reset_pose` — 체크포인트의 초기
+자세, feature/start-pose.md). 없거나 못 읽으면 기본 파킹 자세(`HOME`)다. 초기 자세의 **그리퍼가 열려 있으면 2단계에서
+쥔 것을 놓는다.** 리셋을 보낸 뒤 팔이 거기에 닿는지 shm 상태로 본다:
 
 - 닿으면 `rearm_s` 뒤에 다시 감시한다 — 재출발 순간의 토크는 세지 않는다
 - `stall_s` 동안 원위치로 다가가지 않으면 **파킹이 거절된 것**이다(관절 이상 → `check_healthy` 실패 →
@@ -65,8 +67,8 @@ from dataclasses import asdict, dataclass
 
 from piper_plugin import Plugin
 
-#: 원위치 — `lerobot_robot_piper.motors.tables.INITIALIZE_POSITION` 과 같다(정규화 눈금, 그리퍼 제외).
-#: 리셋 파킹이 팔을 여기로 보낸다 — 닿았나로 복귀가 됐는지 본다
+#: 기본 원위치 — `lerobot_robot_piper.motors.tables.INITIALIZE_POSITION` 과 같다(정규화 눈금, 그리퍼 제외).
+#: 체크포인트에 초기 자세가 없으면 리셋 파킹이 팔을 여기로 보낸다 — 닿았나로 복귀가 됐는지 본다
 HOME = {"joint1": 0.0, "joint2": -100.0, "joint3": 100.0, "joint4": 0.0, "joint5": 35.0, "joint6": 0.0}
 
 #: 멈춘 뒤 일시정지를 다시 보내는 시간(초) — 파킹 최대(1단계 8 + 2단계 10)를 덮는다
@@ -181,8 +183,9 @@ class GraspGuard(Plugin):
         self._activity_at = 0.0
         self._state_at = 0.0
         self._quiet_until = 0.0
-        # 복귀 — (보낸 시각, 지금까지 가장 가까웠던 거리, 그때 시각, 원위치에 닿은 시각)
+        # 복귀 — (보낸 시각, 지금까지 가장 가까웠던 거리, 그때 시각, 원위치에 닿은 시각, 1단계에서 덜 들린 정도의 최소)
         self._recover: list | None = None
+        self._home = {k: HOME for k in self.slots}
         self._halt_at = 0.0
         self._reassert_at = 0.0
         self._motion: deque = deque()
@@ -218,7 +221,19 @@ class GraspGuard(Plugin):
         return out
 
     def _home_dist(self, pose: dict[str, dict[str, float]]) -> float:
-        return max(abs(v - HOME[j]) for joints in pose.values() for j, v in joints.items())
+        return max(abs(v - self._home[k][j]) for k, joints in pose.items() for j, v in joints.items())
+
+    def _lift_dist(self, pose: dict[str, dict[str, float]]) -> float:
+        return max(abs(joints.get("joint2", HOME["joint2"]) - HOME["joint2"]) for joints in pose.values())
+
+    def _reset_goal(self) -> dict[str, dict[str, float]]:
+        """리셋이 팔마다 가는 자리 (머리말 「돌리는 길」)."""
+        try:
+            got = (self.robot.policy() or {}).get("reset_pose") or {}
+            return {k: {j: float(got.get(self.arms[k], HOME)[j]) for j in HOME} for k in self.slots}
+        except (AttributeError, KeyError, TypeError, ValueError) as e:
+            self.log.warning("리셋 목표를 못 읽었다 (%s) — 기본 원위치로 본다", e)
+            return {k: HOME for k in self.slots}
 
     def _refresh_activity(self, t: float) -> None:
         if t - self._activity_at < 1.0:
@@ -295,12 +310,13 @@ class GraspGuard(Plugin):
             if not r.ok:
                 self._halt(f"누름 — {text} · 원위치 리셋이 거절됐다 ({r.status})", t)
                 return
+            self._home = self._reset_goal()                     # 리셋이 먼저다 — 조회가 늦어도 힘은 이미 풀린다
             dist = self._home_dist(pose) if pose else float("inf")
-            self._recover = [t, dist, t, None]
+            self._recover = [t, dist, t, None, self._lift_dist(pose) if pose else float("inf")]
             self.phase = "recovering"
 
     def _check_recovery(self, t: float) -> None:
-        since, best, best_at, reached = self._recover
+        since, best, best_at, reached, lift = self._recover
         if reached is not None:
             if t - reached >= float(self.config["rearm_s"]):  # 원위치 뒤 재출발 — 이제 다시 센다
                 self.log.info("원위치 복귀 %.1f초 — 다시 감시한다", reached - since)
@@ -316,6 +332,9 @@ class GraspGuard(Plugin):
             return
         if dist is not None and dist < best - PROGRESS:
             self._recover[1:3] = [dist, t]
+        # 1단계는 초기 자세와 상관없이 joint2 를 기본 원위치까지 든다 — 목표에서 멀어지는 동안도 가고 있는 것이다
+        if pose and self._lift_dist(pose) < lift - PROGRESS:
+            self._recover[2], self._recover[4] = t, self._lift_dist(pose)
         if t - self._recover[2] > float(self.config["stall_s"]):
             far = "팔 상태를 못 읽는다 (robotd·shm)" if dist is None else f"원위치까지 {dist:.0f} 남았다"
             self._halt(f"리셋을 보냈는데 팔이 원위치로 안 간다 ({far}) — 관절 이상으로 파킹이 거절됐을 수 있다. "

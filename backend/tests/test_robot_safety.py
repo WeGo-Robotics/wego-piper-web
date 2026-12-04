@@ -204,7 +204,14 @@ def _fake_arm(iface="pytest-can-safety", pose=None):
         def GripperCtrl(self, *a):
             pass
 
+    from piper_robot.arm import Arm
+
     class _Arm:
+        ext = None
+        # 그리퍼를 보내는 자리와 눈금은 진짜 것을 쓴다 — 여기서 흉내 내면 갈려도 모른다
+        gripper_raw_max = Arm.gripper_raw_max
+        send_gripper_locked = Arm.send_gripper_locked
+
         def __init__(self):
             import threading
 
@@ -252,7 +259,8 @@ def test_every_can_command_passes_the_filter():
         fn.name
         for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
         for n in ast.walk(fn) if isinstance(n, ast.Call)
-        and ast.unparse(n.func).endswith(("JointCtrl", "GripperCtrl", "ModeCtrl"))
+        and ast.unparse(n.func).endswith(
+            ("JointCtrl", "GripperCtrl", "ModeCtrl", "send_gripper_locked"))
     }
     assert touching == {"_send"}, f"필터를 우회해 CAN 을 만지는 곳이 있다: {touching}"
 

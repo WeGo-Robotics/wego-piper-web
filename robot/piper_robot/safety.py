@@ -100,6 +100,11 @@ class SafetyConfig:
     # 설정으로 뺀다. 기본은 켜짐이다.
     floor: "FloorConfig" = field(default_factory=lambda: FloorConfig())
 
+    # 이 팔 끝에 단 외부 그리퍼(`end_effector.Tool`). 바닥 검사가 그 끝까지 본다 — 구워 둔
+    # 지오메트리에는 PIPER 그리퍼뿐이라, 더 긴 것을 달고 안 알려 주면 **바닥을 친다.**
+    # 설정(`floor`)과 따로 두는 이유: 바닥은 모든 팔이 같이 쓰고 이것은 팔마다 다르다.
+    tool: "object | None" = None
+
     def step_limit(self, joint: str) -> float:
         return self.max_step_per_joint.get(joint, self.max_step)
 
@@ -172,7 +177,7 @@ def filter_goal(q_now: dict[str, float], q_goal: dict[str, float],
     # ⚠ **범위·변화율을 자른 뒤에** 검사한다. 실제로 나갈 값이 이거라서다 —
     #   자르기 전 값을 검사하면 있지도 않을 경로를 막게 된다.
     #   줄이는 방향은 항상 `q_now` 쪽이라 변화율 상한을 다시 깨지 않는다.
-    applied, floored = floor_guard(q_now, applied, cfg.floor)
+    applied, floored = floor_guard(q_now, applied, cfg.floor, cfg.tool)
     if floored:
         return applied, Reason.FLOOR
 
@@ -265,7 +270,7 @@ def _arm_vector(q: dict[str, float]) -> "np.ndarray | None":
 
 
 def floor_guard(q_now: dict[str, float], q_goal: dict[str, float],
-                cfg: FloorConfig) -> tuple[dict[str, float], bool]:
+                cfg: FloorConfig, tool=None) -> tuple[dict[str, float], bool]:
     """바닥을 뚫는 명령을 **접촉 직전까지**로 줄인다. 순수 함수다.
 
     거부(정지)가 아니라 줄이기인 이유는 문서에 있다 — 거부하면 정책이 계속 바닥을
@@ -286,7 +291,7 @@ def floor_guard(q_now: dict[str, float], q_goal: dict[str, float],
     s = np.linspace(0.0, 1.0, cfg.sweep_steps + 1)
     path = now + s[:, None] * (goal - now)
     try:
-        z = K.lowest_z(K.norm_to_rad(path))
+        z = K.lowest_z(K.norm_to_rad(path), tool=tool)
     except Exception:
         # 기구학이 안 되면 **이 필터만** 빠진다. 범위·변화율·데드맨은 그대로다.
         return q_goal, False

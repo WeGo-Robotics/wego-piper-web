@@ -9,6 +9,7 @@ import logging
 import threading
 import time
 
+from piper_robot.joints import denormalize_joint, normalize_joint
 from piper_robot.safety import Reason, SafetyConfig, filter_goal
 from piper_shm import ActionReader, ArmSegmentError, StateWriter
 from piper_shm import arm as A
@@ -40,6 +41,9 @@ class SimArmBridge:
     def __init__(self, arm_name: str, world, safety: SafetyConfig | None = None) -> None:
         self.arm_name = arm_name
         self.world = world
+        #: 팔 끝에 단 외부 그리퍼(`piper_robot.extgrip` — robotd 와 같은 것). 달면 그리퍼 자리의 상태는
+        #: 그쪽이고, MuJoCo 그리퍼는 **같은 목표를 따라가며 그림만** 맞춘다 (feature/pika.md §6).
+        self.ext = None
         self.safety = safety or SafetyConfig()
         self.published = 0
         self.sent = 0
@@ -86,6 +90,8 @@ class SimArmBridge:
     def estop(self) -> None:
         """E-stop — 그 자리에 서고 이후 명령을 무시한다 (release 까지)."""
         self._estopped = True
+        if self.ext is not None:
+            self.ext.disable()
         self.world.hold()
         logger.warning("E-stop (%s): 정지·명령 무시", self.arm_name)
 
@@ -105,12 +111,22 @@ class SimArmBridge:
                         self._state.close(unlink_segment=False)
                         self._state = StateWriter(self.arm_name)
                 if self._state is not None:
-                    self._state.publish(self.world.snapshot())
+                    values, stale = self._values()
+                    self._state.publish(values, flags=A.FLAG_GRIP_STALE if stale else 0)
                     self.published += 1
             except Exception as exc:
                 logger.warning("상태 발행 실패 (%s): %s", self.arm_name, exc)
                 time.sleep(0.1)
             time.sleep(max(0.0, period - (time.monotonic() - t0)))
+
+    def _values(self) -> tuple[dict, bool]:
+        """지금 자세와 "그리퍼 값이 낡았나". 외부 그리퍼가 달렸으면 그리퍼 자리만 바꾼다."""
+        values, ext = self.world.snapshot(), self.ext
+        if ext is None:
+            return values, False
+        um, stale = ext.read_um()
+        values["gripper"] = normalize_joint("gripper", um, ext.stroke_um)
+        return values, stale
 
     def _command_loop(self) -> None:
         reader: ActionReader | None = None
@@ -158,10 +174,12 @@ class SimArmBridge:
             self._send(got["values"])
 
     def _send(self, values: dict[str, float]) -> None:
-        now = self.world.snapshot()
+        now, _stale = self._values()
         goal, reason = filter_goal(now, values, self.safety, deadman_tripped=False)
         self.last_reason = reason
         if reason is not Reason.OK:
             self.filtered += 1
+        if self.ext is not None:
+            self.ext.send_um(denormalize_joint("gripper", goal["gripper"], self.ext.stroke_um))
         self.world.set_goal(goal)
         self.sent += 1

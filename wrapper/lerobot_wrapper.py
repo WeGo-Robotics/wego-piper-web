@@ -130,6 +130,7 @@ _switch = PolicySwitch()
 
 # 단계별 파킹 컨트롤러 (추론 종료 후 원점 복귀)
 from parking_controller import ParkingController
+import start_pose
 
 # 일시정지 + 수동 조작
 _paused = False
@@ -364,7 +365,8 @@ def _load_policy(name: str, policy_path: str, device_name: str, use_amp: bool) -
         rename_map=rename_map, rtc_capable=rtc_capable,
         stage_names=list(getattr(policy_cfg, "stage_names", []) or []),
         tokenizer=tokenizer, max_token_len=getattr(policy_cfg, 'tokenizer_max_length', 48),
-        action_space=ABSOLUTE, delta_spec={}, target_in=None, delta=None)
+        action_space=ABSOLUTE, delta_spec={}, target_in=None, delta=None, camera_alias={},
+        start_pose=None)
 
 
 def _check_slot_markers(spec: dict) -> None:
@@ -424,10 +426,11 @@ def _target_input_for(spec: dict | None, policy_path: str, robot) -> "TargetInpu
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="LeRobot inference wrapper (v0.5+)")
+    # 줄여 쓴 플래그를 받지 않는다 — 게이트웨이의 검사(`/inference/start-custom`)는 온전한 이름만 본다
+    parser = argparse.ArgumentParser(description="LeRobot inference wrapper (v0.5+)", allow_abbrev=False)
     parser.add_argument("--policy-path", required=True)
     # 여러 정책 (feature/multi-policy.md) — 첫 정책의 이름과 더 올릴 정책들. 백엔드가 체크포인트마다 액션 공간·
-    # 목표 입력 사양을 싣는다: [{"name", "path", "action_space", "delta_spec", "target_spec"}]
+    # 목표 입력 사양을 싣는다: [{"name", "path", "action_space", "delta_spec", "target_spec", "start_pose"}]
     parser.add_argument("--policy-name", default="main")
     parser.add_argument("--extra-policies", default="")
     parser.add_argument("--robot-type", required=True)
@@ -444,6 +447,7 @@ def main() -> None:
     # 액션 공간 (feature/act-delta.md). 백엔드가 체크포인트의 학습 데이터셋을 보고 정한다 — 사람이 고르지 않는다
     parser.add_argument("--action-space", default="absolute", choices=["absolute", "delta_v1"])
     parser.add_argument("--delta-spec", default="{}", help='델타 채널·스텝당 상한 {"delta_names": [...], "clamp": {...}}')
+    parser.add_argument("--start-pose", default="", help="시작 전에 팔을 보낼 초기 자세 JSON (feature/start-pose.md)")
     # 목표 위치 입력 (feature/target-conditioning.md). 백엔드가 체크포인트의 학습 데이터셋을 보고 싣는다 — 사람이 고르지 않는다
     parser.add_argument("--target-spec", default="", help="목표 칸 사양 JSON (lerobot_policy_piper.target 의 spec)")
     args = parser.parse_args()
@@ -478,6 +482,10 @@ def main() -> None:
         _dim = action_dim(_x["path"])
         if _first_dim and _dim and _dim != _first_dim:
             raise SystemExit(f"정책 {_x['name']} 의 액션 길이 {_dim} 가 첫 정책({_first_dim})과 다르다 — 시작하지 않는다")
+        # 이은 카메라가 안 열리면 그 정책으로 바꾸는 순간부터 매 추론이 관측 키 없음으로 죽는다
+        _lost = sorted({m for m in _x["cameras"].values() if m not in cameras_cfg})
+        if _lost:
+            raise SystemExit(f"정책 {_x['name']} 이 잇는 카메라({', '.join(_lost)})가 --cameras 에 없다 — 시작하지 않는다")
 
     # ── 액션 공간 대조 — 어긋나면 시작하지 않는다 (fail-closed) ──
     # 델타 체크포인트를 절대로 돌리면 액션 ≈ 0 → 팔이 영점 자세로 돌진하고, 절대 체크포인트를 델타로
@@ -518,6 +526,13 @@ def main() -> None:
     _target_in = _target_input_for(_target_spec, args.policy_path, robot)
     for _x in _extra_specs:
         _x["target_in"] = _target_input_for(_x["target_spec"], _x["path"], robot)
+    # 초기 자세 — 이름이 로봇과 안 맞으면 연결하기 전에 죽는다 (위와 같은 이유)
+    _start_pose = start_pose.parse(args.start_pose)
+    if _start_pose is not None:
+        start_pose.split(robot, _start_pose)
+    for _x in _extra_specs:
+        if _x["start_pose"] is not None:
+            start_pose.split(robot, _x["start_pose"])
     robot.connect()
     logger.info("Robot connected: %s (%d motors)", robot.name, len(robot.action_features))
 
@@ -526,16 +541,19 @@ def main() -> None:
     if device.type == "mps":
         flatten_linear()
     _first = _load_policy(args.policy_name, args.policy_path, args.device, args.use_amp)
+    _first.start_pose = _start_pose
     _slots[_first.name] = _first
     for _x in _extra_specs:
         _s = _load_policy(_x["name"], _x["path"], args.device, args.use_amp)
         _s.action_space, _s.delta_spec, _s.target_in = _x["action_space"], _x["delta_spec"], _x["target_in"]
+        _s.camera_alias, _s.start_pose = _x["cameras"], _x["start_pose"]
         _slots[_s.name] = _s
     _switch.attach(list(_slots), _first.name)
     local_path, policy_type = _first.local_path, _first.type
     policy, policy_cfg = _first.policy, _first.cfg
     _rtc_capable = _first.rtc_capable
     preprocessor, postprocessor, _rename_map = _first.preprocessor, _first.postprocessor, _first.rename_map
+    _camera_alias = _first.camera_alias
 
     # config 오버라이드 적용
     # (n_action_steps/use_chunk_size는 policy.config에 적용하지 않음 — actions_per_chunk로 별도 관리)
@@ -638,7 +656,8 @@ def main() -> None:
         _tokenizer = policy.model.vlm_with_expert.processor.tokenizer
 
     if len(_slots) > 1:
-        _run_record.update(policies={n: s.local_path for n, s in _slots.items()}, policy=_first.name)
+        _run_record.update(policies={n: s.local_path for n, s in _slots.items()}, policy=_first.name,
+                           policy_cameras={n: s.camera_alias for n, s in _slots.items() if s.camera_alias})
         logger.info("Policies: %s (active %s)", ", ".join(_slots), _first.name)
     logger.info("Starting inference loop (fps=%d, device=%s, amp=%s)", args.fps, args.device, args.use_amp)
 
@@ -698,6 +717,10 @@ def main() -> None:
                 logger.info("화면 보정 적용 (%s): %s", fresh.summary(), ", ".join(warped))
             else:
                 logger.warning("화면 보정 스트림 %r 을 읽는 정책 카메라가 없다 — 펴지 않는다", fresh.stream)
+
+        # 1c. 같은 카메라를 다른 이름으로 학습한 정책 — 그 이름으로도 단다 (함께 올린 정책만, feature/multi-policy.md §3-2)
+        if _camera_alias:
+            lerobot_obs.update({OBS_IMAGES + c: lerobot_obs[OBS_IMAGES + m] for c, m in _camera_alias.items()})
 
         # 2. rename_map 적용 (side→camera1 등)
         if _rename_map:
@@ -980,6 +1003,10 @@ def main() -> None:
     inference_thread.start()
 
     try:
+        # 초기 자세 — 정책을 다 읽은 뒤, 첫 관측 전. 정지 신호가 오면 그 자리에 서고 아래 파킹으로 간다
+        if _start_pose is not None:
+            _run_record.update(start_pose_reached=start_pose.go(robot, _start_pose, stop=lambda: not running))
+
         while running:
             start_time = time.monotonic()
 
@@ -1003,6 +1030,7 @@ def main() -> None:
                         _latest_aux = None
                     policy, policy_cfg = _slot.policy, _slot.cfg
                     preprocessor, postprocessor, _rename_map = _slot.preprocessor, _slot.postprocessor, _slot.rename_map
+                    _camera_alias = _slot.camera_alias
                     _rtc_capable, _stage_names = _slot.rtc_capable, _slot.stage_names
                     _target_in, _delta = _slot.target_in, _slot.delta
                     _tokenizer, _max_token_len, _cached_task = _slot.tokenizer, _slot.max_token_len, None
@@ -1013,7 +1041,7 @@ def main() -> None:
                     _switch.done(_want)
                     logger.info("Policy → %s (%s)", _want, _slot.local_path)
 
-            # 원위치+리셋: 원점 복귀 + 버퍼/필터/policy 초기화 후 첫 추론처럼 새로 시작.
+            # 원위치+리셋: 지금 정책의 초기 자세(없으면 원점)로 복귀 + 버퍼/필터/policy 초기화 후 첫 추론처럼 새로 시작.
             # (pause 상태와 무관하게 최상단에서 처리하고, 리셋 후에는 자동 재개)
             if _reset_requested:
                 _reset_requested = False
@@ -1040,9 +1068,9 @@ def main() -> None:
                     "joints": [], "action": [], "task": _current_task,
                     "paused": False, "resetting": True,
                 }), flush=True)
-                # 원점 복귀 (단계별 파킹, 블로킹 ~수초)
+                # 복귀 (단계별 파킹, 블로킹 ~수초)
                 try:
-                    ParkingController(robot).run()
+                    start_pose.home(robot, _slots[_switch.active].start_pose, stop=lambda: not running)
                 except Exception as e:
                     logger.warning("Reset homing failed: %s", e)
                 # 첫 추론처럼 새로 시작: 자동 재개 + step=0 → 다음 이터레이션 첫 추론 트리거

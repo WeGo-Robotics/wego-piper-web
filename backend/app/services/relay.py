@@ -130,6 +130,29 @@ def _norm_from_rad(q_rad) -> dict:
     return out
 
 
+def below_floor(model, goal_q, now_q, floor_cm: float | None) -> float | None:
+    """IK 해가 바닥 한계 아래로 **더 내려가면** 그 최저점(cm), 보내도 되면 None.
+    릴레이 POSE · 웹 리더 EE · 자세 조종이 같이 쓴다.
+
+    ⚠ 한계 아래라고 다 막으면 **빠져나올 길이 없다** — 이미 아래에 있는 팔(바닥 설정을
+    나중에 켰다, 손으로 놓았다)은 올라오는 해도 아직 한계 아래라 첫걸음부터 막힌다.
+    robotd `floor_guard` 의 `allow_escape` 와 같은 규칙이다.
+
+    `now_q` 는 실측이 아니라 **직전에 낸 목표**다. 실측으로 재면 지령보다 처져 있는 팔에서
+    기준이 매 틱 같이 내려간다. 모르면(None) 한계만 본다.
+
+    여유(ε)를 두지 않는다 — 매 틱 직전 자세와 견주므로 여유는 틱마다 쌓여 바닥이 샌다.
+    """
+    if floor_cm is None:
+        return None
+    low = float(model.lowest_z(goal_q)) * 100.0
+    if low >= floor_cm:
+        return None
+    if now_q is not None and low >= float(model.lowest_z(now_q)) * 100.0:
+        return None
+    return low
+
+
 class RelayError(RuntimeError):
     """시작을 막는 이유. 호출부가 그대로 사용자에게 보여준다."""
 
@@ -153,6 +176,9 @@ class RelaySession:
         self._ik_iters = 0
         self._leader_model = None
         self._follower_model = None
+        #: 바닥 검사용 모델 — 외부 그리퍼가 달렸으면 그 끝까지 본다(feature/pika.md §6).
+        #: ⚠ IK 에는 안 쓴다: 리더의 **손목** 자세를 옮기는 모드라, 집게 중심으로 풀면 그만큼 밀린다
+        self._floor_model = None
         #: POSE 모드에서 왜 안 보내고 있나. 화면이 그대로 보여준다.
         self._blocked = ""
         # ── 크로스 모델 (SO-101 리더 등) — 정합(클러치) 상태 ──
@@ -261,6 +287,10 @@ class RelaySession:
                     from piper_robot.armmodel import ArmModel
                     self._leader_model = ArmModel.load(leader_arm)
                     self._follower_model = ArmModel.load(follower_arm)
+                    self._floor_model = self._follower_model
+                    if follower_arm == "piper":
+                        from app.services import end_effector
+                        self._floor_model = end_effector.model_for(follower)
                     # ⚠ 쓰기 경로는 아직 **PIPER 전용**이다 — 명령 세그먼트가
                     #   PIPER 6축+그리퍼다. 관절 수가 같은 팔로워만 실린다.
                     why = _transport_mismatch(self._follower_model)
@@ -574,8 +604,8 @@ class RelaySession:
         #    (온보드 IK 를 쓰던 때는 몰라서 리더 자세로 대신 봤다.)
         floor = _call("get_safety") or {}
         if floor.get("enabled") and floor.get("min_z_cm") is not None:
-            low_cm = fm.lowest_z(sol.q) * 100.0
-            if low_cm < float(floor["min_z_cm"]):
+            low_cm = below_floor(self._floor_model or fm, sol.q, ref, float(floor["min_z_cm"]))
+            if low_cm is not None:
                 self._block(f"팔로워가 바닥 한계 아래로 갑니다 "
                             f"({low_cm:.1f}cm < {floor['min_z_cm']}cm)")
                 return

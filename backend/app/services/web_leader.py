@@ -292,12 +292,11 @@ class Integrator:
         if step_deg > MAX_JOINT_STEP_DEG:
             self.blocked = f"관절이 {step_deg:.0f}° — 막혀 있거나 특이점 근처, 목표를 실제에 붙잡음"
             return
-        if self.floor_cm is not None:
-            low_cm = float(self.model.lowest_z(sol.q)) * 100.0
-            if low_cm < self.floor_cm:
-                self.blocked = f"바닥 한계 아래 ({low_cm:.1f}cm < {self.floor_cm:.0f}cm)"
-                return
-        from app.services.relay import _norm_from_rad
+        from app.services.relay import _norm_from_rad, below_floor
+        low_cm = below_floor(self.model, sol.q, self.q_rad, self.floor_cm)
+        if low_cm is not None:
+            self.blocked = f"바닥 한계 아래 ({low_cm:.1f}cm < {self.floor_cm:.0f}cm)"
+            return
         self.T, self.q_rad = T, sol.q
         self.pose.update(_norm_from_rad(sol.q))
         self.blocked = ""
@@ -407,6 +406,9 @@ class WebLeader:
             floor = _call("get_safety") or {}
             if floor.get("enabled") and floor.get("min_z_cm") is not None:
                 integ.floor_cm = float(floor["min_z_cm"])
+            # 외부 그리퍼가 달렸으면 EE 모드의 말단이 집게 중심이다 — 회전이 거기를 축으로 돈다 (feature/pika.md §6)
+            from app.services import end_effector
+            integ.model = end_effector.model_for(follower)
             writer = shm_arm.StateWriter(LEADER_NAME)
             writer.publish(integ.pose)              # 릴레이가 시작 전에 한 번 읽어 본다
             self._writer, self.integ, self.follower = writer, integ, follower

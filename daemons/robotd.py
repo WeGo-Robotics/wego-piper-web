@@ -74,6 +74,7 @@ _METHODS = {
     "get_load_limits", "set_load_limits",
     "get_gripper_effort", "set_gripper_effort",
     "get_gripper_stroke", "set_gripper_stroke", "capture_gripper_end", "clear_gripper_end",
+    "get_end_effector", "set_end_effector",
     "init_interface", "down_interface", "check_active", "unhealthy_reason", "sniff_ids",
     "rename_interface", "recover_usb", "usb_info", "usb_stuck",
     "lost",
@@ -131,12 +132,17 @@ class _Serving(RobotHub):
         """연결된 팔 전부의 부하 현황 — **왕복 한 번.** 경보 폴러가 쓴다."""
         return publish.arm_bridge_manager.load_snapshot_all()
 
+    def _piper_gripper(self, iface: str) -> bool:
+        """이 팔의 그리퍼가 PIPER 것인가. 모르는 팔(시뮬·SO-101)과 외부 그리퍼를 단 팔은 힘·행정을
+        바꿀 명령 경로가 없다 — 설정은 되는데 아무 일도 안 일어나는 슬라이더를 그리지 않게 "지원 안 함" 이다."""
+        arm = self.arms.get(iface)
+        return arm is not None and arm.ext is None
+
     def get_gripper_effort(self, iface: str) -> dict:
         """이 팔의 그리퍼 힘(N·m)과 범위. 화면 슬라이더의 재료."""
         from piper_robot import gripper_store
 
-        # robotd 가 모르는 팔(시뮬·SO-101 등)은 이 힘을 쓰는 명령 경로가 없다 — 지원 안 함
-        if iface not in self.arms:
+        if not self._piper_gripper(iface):
             return {"iface": iface, "supported": False}
         return {**gripper_store.as_dict(iface), "supported": True}
 
@@ -144,7 +150,7 @@ class _Serving(RobotHub):
         """그리퍼 힘을 바꾼다 — **다음 명령 프레임부터** 그 힘이다(재연결 없음)."""
         from piper_robot import gripper_store
 
-        if iface not in self.arms:
+        if not self._piper_gripper(iface):
             return {"iface": iface, "supported": False}
         gripper_store.set_effort(iface, nm)
         return {**gripper_store.as_dict(iface), "supported": True}
@@ -153,7 +159,7 @@ class _Serving(RobotHub):
         """이 팔 그리퍼의 행정(70/100mm). 힘과 같은 파일·같은 지원 규칙이다."""
         from piper_robot import gripper_store
 
-        if iface not in self.arms:
+        if not self._piper_gripper(iface):
             return {"iface": iface, "supported": False}
         return {**gripper_store.stroke_dict(iface), "supported": True}
 
@@ -164,7 +170,7 @@ class _Serving(RobotHub):
         게이트웨이의 일이다 — 데몬은 어떤 활동이 도는지 모른다."""
         from piper_robot import gripper_store
 
-        if iface not in self.arms:
+        if not self._piper_gripper(iface):
             return {"iface": iface, "supported": False}
         try:
             gripper_store.set_stroke(iface, mm)
@@ -179,10 +185,9 @@ class _Serving(RobotHub):
         는 게이트웨이가 안다 — 데몬은 역할을 모른다."""
         from piper_robot import gripper_store
 
-        arm = self.arms.get(iface)
-        if arm is None:
+        if not self._piper_gripper(iface):
             return {"iface": iface, "supported": False}
-        raw = arm.read_gripper_raw()
+        raw = self.arms[iface].read_gripper_raw()
         if raw is None:
             return {**gripper_store.stroke_dict(iface), "supported": True,
                     "error": "그리퍼 값을 읽지 못했습니다 — 팔이 연결돼 있나요?"}
@@ -196,7 +201,7 @@ class _Serving(RobotHub):
         """직접 맞춘 열림 끝을 버린다 — 행정(70/100) 표 값으로 돌아간다."""
         from piper_robot import gripper_store
 
-        if iface not in self.arms:
+        if not self._piper_gripper(iface):
             return {"iface": iface, "supported": False}
         gripper_store.clear_end(iface)
         return {**gripper_store.stroke_dict(iface), "supported": True}
