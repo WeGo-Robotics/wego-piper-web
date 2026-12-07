@@ -138,7 +138,9 @@ _manual_action: dict | None = None  # {"joint1.pos": 0.0, ...}
 
 # 원위치+리셋: 버스 "reset" 수신 시 True → 메인 루프가 원점 복귀+버퍼/필터 초기화 수행.
 # _reset_gen은 in-flight 추론 무효화용 세대 카운터 (리셋 시 증가 → 이전 세대 결과 폐기).
+# _reset_resume: 복귀 뒤 스스로 재개하나. `{"pause": true}` 로 온 리셋은 False — 일시정지로 기다린다.
 _reset_requested = False
+_reset_resume = True
 _reset_gen = 0
 
 # 다음 추론 트리거 시점: 액션 큐 잔량이 이 % 이하로 떨어지면 재추론.
@@ -168,7 +170,7 @@ def param_listener(policy: Any, bus: "Bus") -> None:
     ZMQ PULL bind 를 Redis 큐 소비로 교체했다 (refactor/daemon-split.md 3단계).
     큐라서 pub/sub 과 달리 **정책 로딩 중에 보낸 값도 유실되지 않는다.**
     """
-    global _current_task, _current_target, _paused, _manual_action, _refill_threshold_pct, _actions_per_chunk, _reset_requested, _temporal_ensemble, _rtc_enabled
+    global _current_task, _current_target, _paused, _manual_action, _refill_threshold_pct, _actions_per_chunk, _reset_requested, _reset_resume, _temporal_ensemble, _rtc_enabled
     logger.info("파라미터 리스너 시작 (Redis 큐)")
 
     while True:
@@ -188,10 +190,16 @@ def param_listener(policy: Any, bus: "Bus") -> None:
                 if key == "manual_action":
                     _manual_action = value if isinstance(value, dict) else None
                     continue
-                # 원위치+리셋 요청 (실제 처리는 메인 루프)
+                # 원위치+리셋 요청 (실제 처리는 메인 루프). `{"pause": true}` 면 복귀 뒤 일시정지로 기다린다.
+                # ⚠ 일시정지는 **여기서**(받은 순서대로) 건다 — 메인 루프가 복귀를 마치고 걸면 그 사이에 온 재개를 덮는다.
+                # 일시정지 중 수동 조작 목표는 버린다 — 남기면 원위치에서 기다리는 동안 팔을 그 자리로 다시 끌고 간다.
                 if key == "reset":
+                    _reset_resume = not (isinstance(value, dict) and value.get("pause"))
+                    if not _reset_resume:
+                        _paused = True
+                    _manual_action = None
                     _reset_requested = True
-                    logger.info("Reset requested (home + clear buffers)")
+                    logger.info("Reset requested (home + clear buffers, then %s)", "resume" if _reset_resume else "pause")
                     continue
                 # task 변경
                 if key == "task":
@@ -1042,9 +1050,10 @@ def main() -> None:
                     logger.info("Policy → %s (%s)", _want, _slot.local_path)
 
             # 원위치+리셋: 지금 정책의 초기 자세(없으면 원점)로 복귀 + 버퍼/필터/policy 초기화 후 첫 추론처럼 새로 시작.
-            # (pause 상태와 무관하게 최상단에서 처리하고, 리셋 후에는 자동 재개)
+            # (pause 상태와 무관하게 최상단에서 처리한다. 리셋 후에는 자동 재개 — `{"pause": true}` 리셋은 일시정지로 기다린다)
             if _reset_requested:
                 _reset_requested = False
+                resume = _reset_resume
                 logger.info("Reset: homing robot + clearing action buffers")
                 # in-flight 추론 무효화 + 다음 트리거 대기 초기화
                 _reset_gen += 1
@@ -1066,15 +1075,17 @@ def main() -> None:
                 print(json.dumps({
                     "t": "telemetry", "step": step, "fps": 0, "inference_ms": 0,
                     "joints": [], "action": [], "task": _current_task,
-                    "paused": False, "resetting": True,
+                    "paused": not resume, "resetting": True,
                 }), flush=True)
                 # 복귀 (단계별 파킹, 블로킹 ~수초)
                 try:
                     start_pose.home(robot, _slots[_switch.active].start_pose, stop=lambda: not running)
                 except Exception as e:
                     logger.warning("Reset homing failed: %s", e)
-                # 첫 추론처럼 새로 시작: 자동 재개 + step=0 → 다음 이터레이션 첫 추론 트리거
-                _paused = False
+                # 첫 추론처럼 새로 시작: step=0 → (재개되면) 다음 이터레이션 첫 추론 트리거.
+                # 일시정지로 기다리는 리셋은 _paused 를 건드리지 않는다 — 리스너가 이미 걸었고, 복귀 중에 온 재개는 살린다
+                if resume:
+                    _paused = False
                 step = 0
                 continue
 

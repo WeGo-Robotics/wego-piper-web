@@ -412,9 +412,71 @@ def test_isolated_venv_does_not_inherit_site_packages(reg):
 
     body = GOOD.format(name="iso", gpu="false").replace("permissions:", "python: venv-isolated\npermissions:")
     _make(settings.plugins_dir, "iso", body=body)
+    (settings.plugins_dir / "iso" / "requirements.txt").write_text("tomli\n")
     asyncio.run(reg.install_deps("iso"))
-    assert "--system-site-packages" not in reg._fakes["piper-plugin-deps-iso"].cmd[-1]
-    assert "piper_gateway.pth" not in reg._fakes["piper-plugin-deps-iso"].cmd[-1], "isolated 는 아무것도 상속하지 않는다"
+    script = reg._fakes["piper-plugin-deps-iso"].cmd[-1]
+    assert "--system-site-packages" not in script
+    assert "piper_gateway.pth" not in script, "isolated 는 게이트웨이 site-packages 를 상속하지 않는다"
+    # SDK 만은 게이트웨이 것을 잇는다 (feature/plugin-external-repo.md §3-3) — pip 보다 먼저,
+    # 그리고 SDK 의존과 플러그인 의존을 **한 번의** pip 로 푼다(따로면 뒤의 것이 SDK 가 못 쓰는 판으로 바꾼다)
+    assert "gateway_sdk.pth" in script
+    assert script.index("gateway_sdk.pth") < script.index("pip install -q -U pip")
+    sdk_req = str(reg.venv_dir("iso") / "gateway-sdk" / "requirements.txt")
+    plugin_req = str(settings.plugins_dir / "iso" / "requirements.txt")
+    assert f"pip install -r {sdk_req} -r {plugin_req}" in script
+
+
+def test_isolated_venv_sees_the_gateway_sdk_and_nothing_else(tmp_path):
+    """3단계 끝의 기준 — isolated venv 의 `piper_plugin` 이 게이트웨이의 것과 같은 경로다.
+
+    pip 없이 빈 venv 에 이음 단계만 돌린다(실제 의존 설치는 네트워크라 여기서 안 한다).
+    """
+    import importlib.util
+    import subprocess
+    import sys
+
+    from app.services.plugins import _link_gateway_sdk_step
+
+    venv = tmp_path / "my venv"                                  # 빈칸 있는 경로도 된다
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    r = subprocess.run(["bash", "-c", _link_gateway_sdk_step(sys.executable, venv)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+    probe = ("import importlib.util as u, json; "
+             "print(json.dumps({p: (u.find_spec(p) or None) and u.find_spec(p).origin "
+             "for p in ('piper_plugin', 'piper_bus', 'piper_shm', 'yaml')}))")
+    seen = json.loads(subprocess.run([str(venv / "bin" / "python"), "-c", probe],
+                                     capture_output=True, text=True, check=True).stdout)
+    for pkg in ("piper_plugin", "piper_bus", "piper_shm"):
+        gw = importlib.util.find_spec(pkg)
+        assert gw and gw.origin and Path(seen[pkg]).resolve() == Path(gw.origin).resolve(), pkg
+    assert seen["yaml"] is None, "SDK 의 의존은 pip 가 venv 에 깐다 — 게이트웨이 것이 새어 들면 안 된다"
+
+    reqs = (venv / "gateway-sdk" / "requirements.txt").read_text().split()
+    names = {q.split(">")[0].split("=")[0].split("<")[0].lower() for q in reqs}
+    assert {"redis", "numpy", "pydantic", "pyyaml"} <= names
+    assert not names & {"piper-bus", "piper_bus", "piper-shm", "piper_shm"}, "SDK 끼리의 의존은 링크로 이미 있다"
+    assert "mcp" not in names, "extra 전용 의존은 깔지 않는다"
+
+    # 다시 돌려도(의존 재설치) 같은 자리에 그대로 선다
+    r = subprocess.run(["bash", "-c", _link_gateway_sdk_step(sys.executable, venv)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_linking_the_gateway_sdk_stops_the_install_when_the_gateway_has_none(tmp_path):
+    """SDK 를 못 찾는 게이트웨이 파이썬이면 여기서 선다 — 반쯤 이은 venv 에 `.deps-ok` 가 찍히면 안 된다."""
+    import subprocess
+    import sys
+
+    from app.services.plugins import _link_gateway_sdk_step
+
+    bare, venv = tmp_path / "bare", tmp_path / "v"
+    for d in (bare, venv):
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(d)], check=True)
+    r = subprocess.run(["bash", "-c", f"{_link_gateway_sdk_step(str(bare / 'bin' / 'python'), venv)} && echo NEXT"],
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "NEXT" not in r.stdout
+    assert not list(venv.rglob("gateway_sdk.pth"))
 
 
 @pytest.mark.parametrize("broken", ["", "gateway", "venv"])
@@ -659,6 +721,90 @@ def test_update_from_zip(reg):
                                 replace=True)
     assert info.updated == {"from": "0.1.0", "to": "0.3.0", "deps_reset": False}
     assert (info.dir / "main.py").read_text() == "y"
+
+
+# ── 외부 저장소 — 호환·SDK 가리기·설치 기록 (feature/plugin-external-repo.md §3-2·§3-3) ──
+
+NEEDS = GOOD + 'requires:\n  piper: ">=0.5.30"\n'
+
+
+def test_install_refuses_a_gateway_older_than_requires(reg, tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.core.config import settings
+
+    monkeypatch.setattr(P, "gateway_version", lambda: "v0.5.27")
+    src = _make(tmp_path / "src", "needs", body=NEEDS.format(name="needs", gpu="false"))
+    with pytest.raises(HTTPException) as e:
+        reg.install_from_path(src)
+    assert e.value.status_code == 400 and ">=0.5.30" in e.value.detail and "0.5.27" in e.value.detail
+    assert not (settings.plugins_dir / "needs").exists()
+    with pytest.raises(HTTPException) as e:                       # zip 도 같은 길
+        reg.install_from_zip(_zip_bytes({"plugin.yaml": NEEDS.format(name="needs", gpu="false"), "main.py": "x"}))
+    assert e.value.status_code == 400
+
+    monkeypatch.setattr(P, "gateway_version", lambda: "v0.5.27-20-g44ad3a9-dirty")   # 소스 기계 — 판정 못 함
+    info = reg.install_from_path(src)
+    assert info.manifest and info.to_dict()["compat"]["ok"] is None
+    monkeypatch.setattr(P, "gateway_version", lambda: "v0.5.30")
+    assert reg.get("needs").to_dict()["compat"] == {"ok": True, "message": "", "spec": ">=0.5.30"}
+
+
+def test_start_refuses_after_the_gateway_was_downgraded(reg, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.core.config import settings
+
+    _make(settings.plugins_dir, "needs", body=NEEDS.format(name="needs", gpu="false"))
+    monkeypatch.setattr(P, "gateway_version", lambda: "v0.5.29")
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(reg.start("needs", {}, {"watch": "top"}))
+    assert e.value.status_code == 409 and ">=0.5.30" in e.value.detail
+    assert reg.get("needs").to_dict()["compat"]["ok"] is False      # 카드가 "호환 안 됨" 을 그린다
+    monkeypatch.setattr(P, "gateway_version", lambda: "v0.5.30")
+    asyncio.run(reg.start("needs", {}, {"watch": "top"}))
+
+
+def test_sdk_in_requirements_is_refused_at_install_and_deps(reg, tmp_path):
+    from fastapi import HTTPException
+
+    from app.core.config import settings
+
+    src = _make(tmp_path / "src", "shadow", body=GOOD.format(name="shadow", gpu="false") + "python: venv\n")
+    (src / "requirements.txt").write_text("numpy\nwego-piper-plugin==0.5.30\n")
+    with pytest.raises(HTTPException) as e:
+        reg.install_from_path(src)
+    assert e.value.status_code == 400 and "wego-piper-plugin==0.5.30" in e.value.detail
+    # 이미 깔린 것(옛 게이트웨이가 받아 준 것)도 의존 설치에서 막는다 — 가리는 일은 거기서 일어난다
+    inst = _make(settings.plugins_dir, "old", body=GOOD.format(name="old", gpu="false") + "python: venv\n")
+    (inst / "requirements.txt").write_text("piper_plugin\n")
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(reg.install_deps("old"))
+    assert e.value.status_code == 400 and "piper_plugin" in e.value.detail
+
+
+def test_install_record_names_the_source_and_the_content(reg, tmp_path):
+    from piper_plugin.manifest import tree_hash
+
+    src = _make(tmp_path / "src", "rec")
+    info = reg.install_from_path(src)
+    rec = info.to_dict()["install"]
+    assert rec["kind"] == "path" and rec["path"] == str(src.resolve()) and rec["version"] == "0.1.0"
+    assert rec["hash"] == tree_hash(src)                           # 같은 코드면 zip 이든 폴더든 같은 값
+    body = GOOD.format(name="rec", gpu="false").replace("0.1.0", "0.2.0")
+    data = _zip_bytes({"rec-main/plugin.yaml": body, "rec-main/main.py": "print('hi')\n"})
+    info = reg.install_from_zip(data, replace=True, filename="../../rec-v0.2.0.zip")
+    rec = reg.get("rec").to_dict()["install"]
+    assert rec["kind"] == "zip" and rec["file"] == "rec-v0.2.0.zip" and rec["version"] == "0.2.0"
+    import hashlib
+
+    assert rec["zip_sha256"] == hashlib.sha256(data).hexdigest() and rec["hash"] == tree_hash(info.dir)
+    _make(P.BUNDLED_DIR, "bun")
+    assert reg.get("bun").to_dict()["install"] is None              # 번들은 설치한 적이 없다
+    reg.remove("rec")
+    from app.core.config import settings
+
+    assert not (settings.plugins_dir / ".runtime" / "rec").exists()  # 기록도 같이 지워진다
 
 
 # ── 팔 상태 슬롯 (읽기 전용, feature/plugins.md §7-5) ────────────────────────

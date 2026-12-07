@@ -338,7 +338,7 @@ def _cli(*args, cwd=None):
     return subprocess.run([sys.executable, "-m", "piper_plugin", *args], capture_output=True, text=True, cwd=cwd)
 
 
-@pytest.mark.parametrize("template", ["loop", "mission", "detector"])
+@pytest.mark.parametrize("template", ["loop", "mission", "detector", "dashboard"])
 def test_new_then_check_passes_for_every_template(tmp_path, template):
     dst = tmp_path / f"my-{template}"
     r = _cli("new", str(dst), "--template", template)
@@ -347,6 +347,27 @@ def test_new_then_check_passes_for_every_template(tmp_path, template):
     r = _cli("check", str(dst))
     assert r.returncode == 0, r.stderr
     assert f"my-{template}" in r.stdout
+
+
+def test_new_survives_bytecode_in_templates(tmp_path, monkeypatch):
+    """wheel 로 깐 SDK 는 pip 가 템플릿 main.py 를 바이트컴파일해 `__pycache__/*.pyc` 가 생긴다 —
+    `new` 가 그걸 복사해 UnicodeDecodeError 로 죽던 회귀 (외부 저장소에서 SDK 를 쓰는 첫 명령이다)."""
+    import shutil
+
+    import piper_plugin.__main__ as cli
+
+    tpl = tmp_path / "templates"
+    shutil.copytree(cli.TEMPLATES / "dashboard", tpl / "dashboard")
+    (tpl / "dashboard" / "__pycache__").mkdir()
+    (tpl / "dashboard" / "__pycache__" / "main.cpython-313.pyc").write_bytes(b"\xf3\r\r\n\x00\x00\x00\x00")
+    (tpl / "dashboard" / "ui" / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe")   # 텍스트가 아닌 자산
+    monkeypatch.setattr(cli, "TEMPLATES", tpl)
+    dst = tmp_path / "acme-sorter"
+    assert cli.main(["new", str(dst), "--template", "dashboard"]) == 0
+    assert not (dst / "__pycache__").exists()
+    assert (dst / "ui" / "logo.png").read_bytes() == b"\x89PNG\r\n\x1a\n\xff\xfe"
+    assert "__NAME__" not in (dst / "plugin.yaml").read_text()
+    assert _cli("check", str(dst)).returncode == 0
 
 
 def test_check_reports_a_broken_manifest(tmp_path):
@@ -378,6 +399,120 @@ def test_check_json_is_machine_readable(tmp_path):
     (noentry / "plugin.yaml").write_text("name: noentry\n")
     out = json.loads(_cli("check", "--json", str(noentry)).stdout)
     assert out["ok"] is False and out["errors"][0]["where"] == "manifest" and "main.py" in out["errors"][0]["msg"]
+
+
+# ── 외부 저장소 — requires · requirements 의 SDK · 설치 해시 (feature/plugin-external-repo.md §3-2·§3-3) ──
+
+
+def _plugin(tmp_path, name="ext", yaml_extra="", req: str | None = None) -> Path:
+    d = tmp_path / name
+    d.mkdir()
+    (d / "plugin.yaml").write_text(f"name: {name}\n{yaml_extra}")
+    (d / "main.py").write_text("print('x')\n")
+    if req is not None:
+        (d / "requirements.txt").write_text(req)
+    return d
+
+
+def test_requires_must_be_a_quoted_pep440_range(tmp_path):
+    from piper_plugin.manifest import ManifestError, load_manifest
+
+    m = load_manifest(_plugin(tmp_path, "ok1", 'requires:\n  piper: ">=0.5.30,<0.6"\n'))
+    assert m.requires == {"piper": ">=0.5.30,<0.6"}
+    with pytest.raises(ManifestError, match="버전 범위가 아니다"):
+        load_manifest(_plugin(tmp_path, "bad1", 'requires:\n  piper: "최신"\n'))
+    with pytest.raises(ManifestError, match="따옴표"):
+        load_manifest(_plugin(tmp_path, "bad2", "requires:\n  piper: 0.5\n"))      # YAML 이 숫자로 읽는다
+    with pytest.raises(ManifestError, match="맵"):
+        load_manifest(_plugin(tmp_path, "bad3", 'requires: ">=0.5.30"\n'))
+
+
+def test_requires_check_judges_only_release_versions(tmp_path):
+    from piper_plugin.manifest import load_manifest, release_version, requires_check
+
+    m = load_manifest(_plugin(tmp_path, "r", 'requires:\n  piper: ">=0.5.30"\n'))
+    assert requires_check(m, "v0.5.30") == (True, "")
+    assert requires_check(m, "0.5.31")[0] is True
+    ok, why = requires_check(m, "v0.5.27")
+    assert ok is False and ">=0.5.30" in why and "0.5.27" in why
+    # 개발 빌드·도장 전 wheel·모름은 판정하지 않는다 — 개발 기계를 막지 않는다
+    for v in ("v0.5.27-20-g44ad3a9-dirty", "0.1.0", "unknown", None):
+        assert requires_check(m, v)[0] is None, v
+    assert release_version("v0.5.30") == "0.5.30" and release_version("0.1.0") is None
+    plain = load_manifest(_plugin(tmp_path, "plain"))
+    assert requires_check(plain, None) == (True, "")                  # 조건이 없으면 늘 맞다
+
+
+def test_sdk_in_requirements_is_found_by_any_name(tmp_path):
+    from piper_plugin.manifest import sdk_requirements
+
+    d = _plugin(tmp_path, "rq", req="\n".join([
+        "# 주석",
+        "zxing-cpp==2.2.0",
+        "piper_plugin",                      # 옛 이름, 밑줄
+        "Wego.Piper_Bus>=0.5",               # 새 이름, 대소문자·점 — PEP 503 정규화
+        "wego-piper-shm @ https://example.com/x.whl",
+        "-e git+https://example.com/a.git#egg=piper-plugin",
+        "git+https://github.com/WeGo-Robotics/wego-piper-web@v0.5.30#subdirectory=bus",
+        "git+https://github.com/someone/other@v1#subdirectory=plugin",   # 남의 저장소 — 상관없다
+        "-r more.txt",
+        "piper-sdk==0.6.1",                  # AgileX 팔 SDK — 우리 SDK 가 아니다
+    ]) + "\n")
+    bad = sdk_requirements(d)
+    assert bad == ["piper_plugin", "Wego.Piper_Bus>=0.5", "wego-piper-shm @ https://example.com/x.whl",
+                   "-e git+https://example.com/a.git#egg=piper-plugin",
+                   "git+https://github.com/WeGo-Robotics/wego-piper-web@v0.5.30#subdirectory=bus"]
+    assert sdk_requirements(_plugin(tmp_path, "none")) == []
+
+
+def test_check_reports_requires_and_sdk_requirements(tmp_path, monkeypatch):
+    import piper_plugin.__main__ as cli
+    from piper_plugin import manifest as M
+
+    d = _plugin(tmp_path, "chk", 'requires:\n  piper: ">=0.5.30"\n  cuda: ">=13"\n', req="numpy\npiper-plugin\n")
+    monkeypatch.setattr(M, "sdk_version", lambda: "0.5.27")
+    out = cli.check_result(d)
+    assert out["ok"] is False
+    assert {e["where"] for e in out["errors"]} == {"requires", "requirements"}
+    assert out["requires"] == {"spec": ">=0.5.30", "against": "sdk", "version": "0.5.27", "ok": False}
+    assert any("cuda" in w for w in out["warnings"])                   # 모르는 키는 경고만
+    (d / "requirements.txt").write_text("numpy\n")
+    monkeypatch.setattr(M, "sdk_version", lambda: "0.1.0")             # 저장소의 editable SDK
+    out = cli.check_result(d)
+    assert out["ok"] is True and out["requires"]["ok"] is None
+    assert any("확인하지 못했습니다" in w for w in out["warnings"])
+
+
+def test_new_pins_requires_to_a_release_sdk_only(tmp_path, monkeypatch):
+    import piper_plugin.__main__ as cli
+    from piper_plugin import manifest as M
+    from piper_plugin.manifest import load_manifest
+
+    monkeypatch.setattr(M, "sdk_version", lambda: "0.5.30")
+    assert cli.main(["new", str(tmp_path / "pinned"), "--template", "loop"]) == 0
+    assert load_manifest(tmp_path / "pinned").requires == {"piper": ">=0.5.30"}
+    monkeypatch.setattr(M, "sdk_version", lambda: "0.1.0")
+    assert cli.main(["new", str(tmp_path / "devsdk"), "--template", "loop"]) == 0
+    assert load_manifest(tmp_path / "devsdk").requires == {}           # 숫자를 지어내지 않는다
+
+
+def test_tree_hash_is_content_only(tmp_path):
+    from piper_plugin.manifest import tree_hash
+
+    a = _plugin(tmp_path, "ha")
+    h = tree_hash(a)
+    for junk in (".git", "__pycache__", ".venv", ".runtime"):
+        (a / junk).mkdir()
+        (a / junk / "x").write_text("noise")
+    assert tree_hash(a) == h                                         # 설치에서 빠지는 것은 안 센다
+    b = tmp_path / "copy" / "ha"
+    b.parent.mkdir()
+    import shutil
+
+    shutil.copytree(a, b)
+    assert tree_hash(b) == h                                         # 위치가 달라도 같은 코드면 같다
+    (b / "main.py").write_text("print('y')\n")
+    assert tree_hash(b) != h
 
 
 def test_plugin_check_hook_runs_only_inside_a_plugin_folder(tmp_path):

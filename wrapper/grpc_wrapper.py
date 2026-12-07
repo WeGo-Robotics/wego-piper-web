@@ -56,6 +56,7 @@ _interpolation_steps: int = 0  # 액션 보간 스텝 수 (0=보간 없음)
 _use_chunk_size: int = 0  # 수신 chunk에서 사용할 액션 수 (0=전부 사용)
 _gripper_bypass_filter: bool = True  # 그리퍼 속도 제한/필터 미적용 (True=우회, 기본값)
 _reset_requested: bool = False  # 원위치+리셋 요청 (실제 처리는 제어 루프)
+_reset_resume: bool = True  # 복귀 뒤 스스로 재개하나 — `{"pause": true}` 리셋은 False (일시정지로 기다린다)
 # 실행 기록 — CSV 옆 .json 에 체크포인트·시작 조건·도중 변경 (run_record.py)
 _run_record: RunRecord | None = None
 
@@ -67,7 +68,7 @@ def apply_param(key: str, value) -> bool:
     두 벌로 나뉘면 반드시 어긋난다 (실제로 시작 경로가 아예 없어서
     UI 슬라이더 값이 전부 유실되고 있었다).
     """
-    global _current_task, _paused, _manual_action, _target_fps, _max_velocity, _max_gripper_velocity, _lowpass_alpha, _max_jerk, _interpolation_steps, _use_chunk_size, _gripper_bypass_filter, _reset_requested
+    global _current_task, _paused, _manual_action, _target_fps, _max_velocity, _max_gripper_velocity, _lowpass_alpha, _max_jerk, _interpolation_steps, _use_chunk_size, _gripper_bypass_filter, _reset_requested, _reset_resume
     if key == "task":
         _current_task = str(value)
         logger.info("Updated task = %s", _current_task)
@@ -101,8 +102,14 @@ def apply_param(key: str, value) -> bool:
         _gripper_bypass_filter = bool(value)
         logger.info("Updated gripper_bypass_filter = %s", _gripper_bypass_filter)
     elif key == "reset":
+        # `{"pause": true}` 면 복귀 뒤 일시정지로 기다린다. 일시정지는 받은 순서대로 여기서 건다
+        # (lerobot_wrapper 와 같다 — 제어 루프가 복귀 뒤에 걸면 그 사이에 온 재개를 덮는다)
+        _reset_resume = not (isinstance(value, dict) and value.get("pause"))
+        if not _reset_resume:
+            _paused = True
+        _manual_action = None
         _reset_requested = True
-        logger.info("Reset requested (home + clear buffers)")
+        logger.info("Reset requested (home + clear buffers, then %s)", "resume" if _reset_resume else "pause")
     else:
         return False
     return True
@@ -534,9 +541,10 @@ def main() -> None:
             loop_start = time.perf_counter()
 
             # 원위치+리셋: 초기 자세(없으면 원점) 복귀 + 액션 큐/필터 상태 초기화 후 새로 시작.
-            # (pause 상태와 무관하게 최상단에서 처리하고, 리셋 후 자동 재개)
+            # (pause 상태와 무관하게 최상단에서 처리한다. 리셋 후 자동 재개 — `{"pause": true}` 리셋은 일시정지로 기다린다)
             if _reset_requested:
                 _reset_requested = False
+                resume = _reset_resume
                 logger.info("Reset: homing robot + clearing action buffers")
                 with action_queue_lock:
                     action_queue.queue.clear()
@@ -552,14 +560,16 @@ def main() -> None:
                 print(json.dumps({
                     "t": "telemetry", "step": step, "fps": 0, "inference_ms": 0,
                     "joints": [], "action": [], "task": _current_task,
-                    "paused": False, "resetting": True,
+                    "paused": not resume, "resetting": True,
                 }), flush=True)
                 # 복귀 (단계별 파킹, 블로킹 ~수초) — bi 로봇은 양팔 병렬
                 try:
                     start_pose.home(robot, _start_pose, stop=lambda: not running or shutdown_event.is_set())
                 except Exception as e:
                     logger.warning("Reset homing failed: %s", e)
-                _paused = False
+                # 기다리는 리셋은 건드리지 않는다 — 리스너가 이미 걸었고, 복귀 중에 온 재개는 살린다
+                if resume:
+                    _paused = False
                 continue
 
             # 일시정지
