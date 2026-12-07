@@ -727,3 +727,53 @@ def test_a_resolution_change_never_shrinks_a_mapped_segment():
     r = subprocess.run([sys.executable, "-c", _RESIZE_PROBE, _NAME],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, f"returncode={r.returncode} (-7 = SIGBUS)\n{r.stderr[-2000:]}"
+
+
+def test_a_publisher_makes_the_segment_readable_by_other_users():
+    """Mac 은 rsd 가 root 로 쓰고 게이트웨이가 일반 사용자로 읽는다(feature/mac-host.md §4-4) —
+    0600 이면 못 연다. 팔 세그먼트(test_arm_segment.py)와 같은 규칙: umask 가 무엇이든 0644."""
+    import os
+
+    old = os.umask(0o077)
+    try:
+        pub = Publisher(_NAME, 64, 48)
+    finally:
+        os.umask(old)
+    try:
+        mode = os.stat(segment_path(_NAME)).st_mode & 0o777
+        assert mode == 0o644, f"세그먼트 권한 {oct(mode)} — 다른 사용자가 못 읽는다"
+    finally:
+        pub.close()
+
+
+def test_an_old_0600_segment_is_fixed_when_reused():
+    """0600 으로 만들던 때의 세그먼트가 남아 있어도 같은 크기로 다시 쓰면 0644 가 된다."""
+    import os
+
+    pub = Publisher(_NAME, 64, 48)
+    pub.publish(_frame(1))
+    os.chmod(segment_path(_NAME), 0o600)
+    fd, buf = S.create(_NAME, Layout(width=64, height=48, channels=3))
+    buf.close()
+    os.close(fd)
+    try:
+        assert os.stat(segment_path(_NAME)).st_mode & 0o777 == 0o644
+    finally:
+        pub.close()
+
+
+def test_the_segment_directory_comes_from_the_environment(tmp_path):
+    """macOS 에는 `/dev/shm` 이 없다 — 설치기가 만든 RAM 디스크를 `PIPER_SHM_DIR` 로 가리킨다.
+    카메라와 팔이 **같은 디렉토리**를 봐야 한다. 모듈 상수라 새 인터프리터에서 본다."""
+    import os
+    import subprocess
+    import sys
+
+    code = ("from piper_shm import segment as S, arm as A; "
+            "print(S.SHM_DIR); print(A.SHM_DIR); print(S.segment_path('x'))")
+    env = {**os.environ, "PIPER_SHM_DIR": str(tmp_path)}
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+    assert out.split() == [str(tmp_path), str(tmp_path), str(tmp_path / "piper.cam.x")]
+    env.pop("PIPER_SHM_DIR")
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+    assert out.split()[:2] == ["/dev/shm", "/dev/shm"], "설정이 없으면 예전 그대로다"

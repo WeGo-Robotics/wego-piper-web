@@ -266,6 +266,9 @@ def _arm(ext=None):
     arm.read_error = lambda: {"err_code": 0, "flags": []}
     arm.refresh_ctrl_mode = lambda: 1
     arm.read_load = lambda: None
+    # 관절을 듣고 있는 팔이다 — 못 들은 팔은 자세를 모른다고 답하고(`_heard_locked`) 명령도 안 받는다(`ArmBridge._send`)
+    arm._heard_locked = lambda: True
+    arm.feedback_age_s = lambda: 0.0
     arm.ext = ext
     return arm
 

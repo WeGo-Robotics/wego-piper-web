@@ -21,7 +21,9 @@ camera_manager 의 OpenCV 경로와 분리된 협력 모듈. RealSense가 아닌
 
 import contextlib
 import logging
+import os
 import re
+import sys
 import threading
 import time
 
@@ -48,6 +50,85 @@ except Exception as exc:  # pragma: no cover - 환경 의존
 
 def rs_available() -> bool:
     return _RS_AVAILABLE
+
+
+def _use_uvc() -> bool:
+    """macOS 는 **컬러만, librealsense 없이** 받는다(`piper_rs.uvc_color`, feature/mac-host.md §4-4).
+
+    macOS 의 `UVCAssistant` 가 깊이 쪽 인터페이스를 집어 가 librealsense 의 시작이 선착순이 된다(실측 2026-12-01: 7번
+    중 6번 실패). `PIPER_RS_BACKEND=librealsense` 면 옛 길로 간다 — 깊이가 꼭 필요할 때 운에 맡기고 쓰는 길이다.
+    """
+    return sys.platform == "darwin" and os.environ.get("PIPER_RS_BACKEND", "").strip().lower() != "librealsense"
+
+
+_CTX = None
+_CTX_LOCK = threading.Lock()
+
+
+def _context():
+    """librealsense context. **macOS 는 프로세스 하나에 하나를 끝까지 쓴다** — Linux 는 부를 때마다 새로.
+
+    ⚠ macOS 에서 context 가 생겼다 사라지면 죽는다(실측 2026-11-05, root, D435). 같은 context 하나로
+      열거·스트리밍·정지를 하는 것만 됐다:
+      - 스트리밍 중인 장치를 새 context 가 열면 `query_devices()` 부터 `failed to set power state`
+      - 파이프라인을 놓고 새 context 의 파이프라인으로 다시 열면 `failed to set power state`
+      - 장치·파이프라인 객체가 마지막 context 를 들고 사라질 때 장치 감시 스레드의 폴링과 엇갈려 segfault
+        (그래서 rsd 는 Mac 에서 인터프리터 정리를 건너뛰고 내려간다)
+    """
+    global _CTX
+    if sys.platform != "darwin":
+        return rs.context()
+    with _CTX_LOCK:
+        if _CTX is None:
+            try:
+                _hold_libusb()
+            except Exception as exc:
+                logger.warning("libusb 를 쥐지 못했습니다: %s", exc)
+            _CTX = rs.context()
+        return _CTX
+
+
+_LIBUSB = None
+
+
+def _hold_libusb() -> None:
+    """macOS — librealsense 가 쓰는 libusb 의 context 를 하나 열어 **프로세스 끝까지 쥔다.**
+
+    librealsense 는 열거할 때마다 libusb 를 초기화하고 놓는다. macOS 의 libusb(1.0.29)는 마지막 하나가 놓일 때 장치
+    참조가 남아 있으면 **다음 초기화를 거절하고**("libusb_device reference not released on last exit. will not
+    continue"), librealsense 2.56.5 는 그 실패를 무시한 채 빈 핸들로 `libusb_get_device_list` 를 불러 segfault 한다.
+    하나를 쥐고 있으면 "마지막" 이 오지 않는다. 실측 2026-11-30: rsd 크래시 넷 중 셋이 이 자리(주소 0x28)다.
+    """
+    global _LIBUSB
+    if _LIBUSB is not None:
+        return
+    import ctypes
+    from pathlib import Path
+
+    found = sorted((Path(rs.__file__).parent / ".dylibs").glob("libusb-1.0*.dylib"))
+    if not found:
+        logger.warning("pyrealsense2 의 libusb 를 못 찾았습니다 — 스트림을 되풀이해 여닫으면 죽을 수 있습니다")
+        return
+    lib = ctypes.CDLL(str(found[0]))          # 같은 파일이면 librealsense 가 이미 올린 그 이미지다
+    ctx = ctypes.c_void_p()
+    rc = lib.libusb_init(ctypes.byref(ctx))
+    if rc != 0:
+        logger.warning("libusb 를 쥐지 못했습니다 (rc=%s)", rc)
+        return
+    lib.libusb_handle_events_completed.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    _LIBUSB = (lib, ctx)
+
+    def drain() -> None:
+        # 장치가 다시 열거될 때마다 이 context 에도 알림이 쌓인다 — 안 비우면 그만큼 장치 참조가 남는다
+        while True:
+            if lib.libusb_handle_events_completed(ctx, None) != 0:
+                time.sleep(1.0)
+
+    threading.Thread(target=drain, daemon=True, name="libusb-hold").start()
+
+
+def _new_pipeline():
+    return rs.pipeline(_context()) if sys.platform == "darwin" else rs.pipeline()
 
 
 def _run_guarded(fn, timeout: float, default, what: str):
@@ -130,16 +211,60 @@ def to_bgr(img: "np.ndarray", fmt) -> "np.ndarray":
     return img
 
 
+def _descriptor_mbps(usb_type: str) -> int:
+    """librealsense `usb_type_descriptor`("3.2"·"2.1") → Mbps. 모르면 0 — 넉넉한 쪽으로 가정하지 않는다."""
+    try:
+        major = int(float(usb_type))
+    except (TypeError, ValueError):
+        return 0
+    return 5000 if major >= 3 else 480 if major == 2 else 0
+
+
+def _read_profiles(device) -> tuple[dict[str, list[tuple[int, int, int]]], bool]:
+    """장치 센서가 답한 스트림별 `(w, h, fps)` 와, 끝까지 읽었는가.
+
+    키는 비디오 프로파일이 하나라도 있는 스트림(= 제공 가능한 스트림)이다. color 는 bgr8(발행
+    포맷)만 센다 — 목록이 비어도 키는 남는다. 중간에 실패하면 읽은 데까지 돌려준다.
+    """
+    names = {rs.stream.color: "color", rs.stream.depth: "depth", rs.stream.infrared: "infrared"}
+    found: dict[str, set[tuple[int, int, int]]] = {}
+    ok = True
+    try:
+        for sensor in device.query_sensors():
+            for p in sensor.get_stream_profiles():
+                if not p.is_video_stream_profile():
+                    continue
+                name = names.get(p.stream_type())
+                if name is None:
+                    continue
+                modes = found.setdefault(name, set())
+                # color 는 bgr8 로 받는다(발행 포맷). depth/IR 은 포맷이 하나뿐.
+                if name == "color" and not str(p.format()).endswith("bgr8"):
+                    continue
+                v = p.as_video_stream_profile()
+                modes.add((v.width(), v.height(), p.fps()))
+    except Exception as exc:
+        logger.warning("query stream profiles failed: %s", exc)
+        ok = False
+    return {k: sorted(v) for k, v in found.items()}, ok
+
+
 class _RSDevice:
     """물리 디바이스 1대. 파이프라인 1개를 활성 스트림 집합에 맞춰 운용."""
 
-    def __init__(self, serial: str, model: str, usb_port: str, available: set[str]):
+    def __init__(self, serial: str, model: str, usb_port: str, available: set[str], usb_type: str = ""):
         self.serial = serial
         self.model = model
         self.usb_port = usb_port
+        self.usb_type = usb_type    # librealsense `usb_type_descriptor` ("3.2") — sysfs 가 없을 때의 속도
         self.available = available  # 이 디바이스가 제공 가능한 스트림 종류
         self._pipeline = None
         self._active: set[str] = set()  # 현재 파이프라인이 스트리밍 중인 스트림
+        # macOS 전용 — 파이프라인이 **연** 스트림 전부(`_active` 는 그중 발행하는 것), 읽기 루프가 돈 횟수, 마지막으로
+        # 장치 전원을 놓은 시각 (`_ensure_streams_mac`)
+        self._opened: set[str] = set()
+        self._loop_seq = 0
+        self._released_at = 0.0
         self._refcount: dict[str, int] = {s: 0 for s in STREAM_TYPES}
         self._latest: dict[str, object] = {}  # stream -> numpy frame (BGR/grey)
         self._logged_color_fmt = None  # 열린 색 포맷을 한 번만 로그로
@@ -224,11 +349,12 @@ class _RSDevice:
 
         node = (self.usb_port or "").split(":")[0]
         if not node:
-            return 0
+            return _descriptor_mbps(self.usb_type)
         try:
             return int(float(Path(f"/sys/bus/usb/devices/{node}/speed").read_text().strip()))
         except Exception:
-            return 0
+            # macOS 에는 sysfs 가 없다 — 장치가 신고한 USB 종류로 본다
+            return _descriptor_mbps(self.usb_type)
 
     def is_d405(self) -> bool:
         return "405" in (self.model or "")
@@ -237,32 +363,31 @@ class _RSDevice:
         """이 스트림이 낼 수 있는 `(w, h, fps)` 목록. 장치가 답한 그대로다.
 
         캐시한다 — 매번 물으면 USB 왕복이 늘고, 프로파일 목록은 펌웨어 상수다.
+        스캔이 같은 것을 읽으며 미리 채운다(`RealSenseHub.scan`). 못 읽은 것은 캐시하지 않는다 —
+        빈 목록을 박아 두면 그 뒤 요청이 전부 장치 기본값으로 떨어진다.
         """
         cached = self._profiles.get(stream)
         if cached is not None:
             return cached
-        target = {"color": rs.stream.color, "depth": rs.stream.depth,
-                  "infrared": rs.stream.infrared}.get(stream)
-        found: set[tuple[int, int, int]] = set()
-        if target is not None:
-            try:
-                for d in rs.context().query_devices():
-                    if d.get_info(rs.camera_info.serial_number) != self.serial:
-                        continue
-                    for sensor in d.query_sensors():
-                        for p in sensor.get_stream_profiles():
-                            if not p.is_video_stream_profile() or p.stream_type() != target:
-                                continue
-                            # color 는 bgr8 로 받는다(발행 포맷). depth/IR 은 포맷이 하나뿐.
-                            if stream == "color" and not str(p.format()).endswith("bgr8"):
-                                continue
-                            v = p.as_video_stream_profile()
-                            found.add((v.width(), v.height(), p.fps()))
-            except Exception as exc:
-                logger.warning("프로파일 조회 실패 (%s/%s): %s", self.serial, stream, exc)
-        out = sorted(found)
-        self._profiles[stream] = out
-        return out
+        # ⚠ **macOS 는 스트리밍 중인 장치를 다른 context 로 열지 못한다** — 커널 UVC 드라이버 없이
+        #   libusb 가 인터페이스를 독점한다. 열면 `failed to set power state` 로 실패하고, 이어서
+        #   깊이를 붙이려 부른 pipeline.stop() 이 **segfault** 했다(실측 2026-11-05, D435).
+        #   그래서 쉬는 동안 스캔이 채운 것만 쓴다
+        if sys.platform == "darwin" and self._pipeline is not None:
+            return []
+        try:
+            for d in _context().query_devices():
+                if d.get_info(rs.camera_info.serial_number) != self.serial:
+                    continue
+                profiles, ok = _read_profiles(d)
+                if not ok:
+                    return []
+                self._profiles.update(profiles)
+                break
+        except Exception as exc:
+            logger.warning("프로파일 조회 실패 (%s/%s): %s", self.serial, stream, exc)
+            return []
+        return self._profiles.setdefault(stream, [])
 
     def _request(self, stream: str) -> tuple[int, int, int] | None:
         """장치에 실제로 요청할 `(w, h, fps)` — 캡처 해상도가 있으면 그 크기로."""
@@ -348,11 +473,15 @@ class _RSDevice:
                 logger.warning("enable_stream(%s) failed for %s: %s", s, self.serial, exc)
         return cfg
 
-    def _ensure_streams(self, streams: set[str]) -> bool:
-        """파이프라인이 주어진 스트림 집합을 스트리밍하도록 보장 (필요시 재시작)."""
+    def _ensure_streams(self, streams: set[str], keep_segments: bool = False) -> bool:
+        """파이프라인이 주어진 스트림 집합을 스트리밍하도록 보장 (필요시 재시작).
+
+        `keep_segments` 는 macOS 에서 빠지는 스트림의 세그먼트를 남긴다 — 스캔 썸네일(`probe_stream`)이다."""
         streams = {s for s in streams if s in self.available}
         if not streams:
             return False
+        if sys.platform == "darwin":
+            return self._ensure_streams_mac(streams, keep_segments)
         # 스트림 집합만이 아니라 **프로파일이 바뀌어도** 재시작해야 한다.
         # 안 그러면 UI 에서 해상도를 바꿔도 예전 파이프라인이 그대로 돈다.
         # ⚠ 요청이 없는(None) 스트림은 비교 대상이 아니다 — 장치 기본값과 비교하면
@@ -371,8 +500,11 @@ class _RSDevice:
         #      나눠 쓸 때 실제로 일어난다) 세그먼트가 **지워진 채로 남는다** —
         #      D435 가 이렇게 조용히 사라졌다.
         # 진짜로 놓을 때(`disconnect_stream` 이 refcount 0 을 보고 부를 때)만 지운다.
-        self._stop_pipeline(unlink_segments=False)
-        pipeline = rs.pipeline()
+        # ⚠ **빠지는 스트림은 그 "진짜로 놓을 때" 다.** 둘 중 하나를 끊으면 남은 하나로 다시 세우는데, 빠지는
+        #   스트림의 세그먼트까지 남기면 발행자 없는 정지 화면이 된다 — 컬러를 끊고 깊이만 남기자 컬러 세그먼트가
+        #   데몬이 내려갈 때까지 남았다(실측 2026-11-13, Mac D435). 그건 지운다.
+        self._stop_pipeline(unlink_segments=False, unlink=self._active - streams)
+        pipeline = _new_pipeline()
         cfg = self._build_config(streams)
         try:
             pipeline.start(cfg)
@@ -388,6 +520,77 @@ class _RSDevice:
             self.depth_units_m = self._read_depth_units(pipeline)
         self._start_thread()
         return True
+
+    # 전원을 놓은 뒤 장치가 다시 열거되어 자리 잡기까지, 시작 시도 횟수, 시작마다 첫 프레임을 기다리는 시간
+    _MAC_SETTLE_S = 2.0
+    _MAC_START_TRIES = 3
+    _MAC_FIRST_FRAME_MS = 4000
+
+    def _ensure_streams_mac(self, streams: set[str], keep_segments: bool) -> bool:
+        """macOS — 파이프라인을 **전 스트림으로 한 번** 열고, 더하고 빼는 것은 발행만 바꾼다.
+
+        ⚠ macOS 의 libusb 는 인터페이스를 놓는 순간 **USB 장치 전체를 다시 열거한다**(`darwin_reenumerate_device` —
+          커널 드라이버를 돌려주려고). librealsense 는 안 열린 센서에 무엇을 물을 때마다(컨트롤 범위, 100ms 마다의
+          시각 동기, 장치 정보) 그 센서의 전원을 켰다 끄므로, 한쪽 센서의 전원이 내려가면 **도는 다른 스트림이
+          끊기고** 여는 중이던 핸들은 깨져 segfault 한다(실측 2026-11-30: 컬러만 켠 채 컨트롤을 묻자 죽었다).
+          센서를 전부 열어 두면 전원이 0 으로 내려갈 일이 없다. 파이프라인을 접었다 펴는 것도 같은 이유로 피한다.
+        """
+        color = self.resolve("color", self._request("color")) if "color" in streams else None
+        if (self._pipeline is not None and streams <= self._opened
+                and (color is None or self._running_profile.get("color") == color)):
+            self._publish_only(streams, keep_segments)
+            return True
+        self._stop_pipeline(unlink_segments=False, unlink=set() if keep_segments else self._active - streams)
+        # USB 2 면 전 스트림이 대역폭에 안 들어간다 — 요청한 것만 연다(전원 문제는 남는다)
+        opened = set(self.available) if self.usb_speed_mbps() >= 5000 else set(streams)
+        for attempt in range(1, self._MAC_START_TRIES + 1):
+            left = self._MAC_SETTLE_S - (time.monotonic() - self._released_at)
+            if left > 0:
+                time.sleep(left)
+            pipeline, why = None, "첫 프레임이 오지 않았습니다"
+            try:
+                pipeline = _new_pipeline()
+                pipeline.start(self._build_config(opened))
+                if pipeline.try_wait_for_frames(self._MAC_FIRST_FRAME_MS)[0]:
+                    self._pipeline, self._active, self._opened = pipeline, set(streams), opened
+                    self._running_profile = self._read_active_profiles(pipeline, opened)
+                    if "depth" in opened:
+                        self.depth_units_m = self._read_depth_units(pipeline)
+                    self._start_thread()
+                    return True
+            except Exception as exc:
+                why = str(exc)
+            logger.warning("RealSense %s 시작 %d/%d 실패 (%s): %s", self.serial, attempt,
+                           self._MAC_START_TRIES, sorted(opened), why)
+            try:
+                if pipeline is not None:
+                    pipeline.stop()
+            except Exception:
+                pass
+            self._released_at = time.monotonic()
+            # librealsense 가 장치를 이미 15초 기다린 답이다 — 또 시도하면 rsd 의 RPC(한 줄)가 그만큼 더 막힌다
+            if "No device connected" in why:
+                break
+        logger.error("RealSense %s pipeline start failed (%s)", self.serial, sorted(opened))
+        return False
+
+    def _publish_only(self, streams: set[str], keep_segments: bool) -> None:
+        """도는 파이프라인은 그대로 두고 발행할 스트림만 바꾼다."""
+        from piper_rs.publish import stop as stop_publish
+
+        dropped, self._active = self._active - streams, set(streams)
+        if not dropped:
+            return
+        # ⚠ 읽기 루프가 바뀐 `_active` 를 **처음부터** 본 한 바퀴를 마친 뒤에 닫는다 — 먼저 닫으면 돌던 바퀴가 한 장 더
+        #   발행해 세그먼트를 되살린다(`_stop_pipeline` 의 순서 규칙과 같다)
+        seen, deadline = self._loop_seq, time.monotonic() + 1.5
+        while self._running and self._loop_seq < seen + 2 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        for stream in dropped:
+            stop_publish(f"rs:{self.serial}:{stream}", unlink_segment=not keep_segments)
+        with self._lock:
+            for stream in dropped:
+                self._latest.pop(stream, None)
 
     def _read_depth_units(self, pipeline) -> float:
         """raw 한 단위가 몇 미터인가. **장치에 묻는다.**
@@ -455,7 +658,8 @@ class _RSDevice:
         )
 
     def _stop_pipeline(self, unlink_segments: bool = True,
-                       device_gone: bool = False) -> None:
+                       device_gone: bool = False, unlink: set[str] = frozenset()) -> None:
+        """파이프라인을 멈춘다. `unlink_segments` 가 거짓이어도 `unlink` 의 스트림은 세그먼트를 지운다."""
         from piper_rs.publish import stop as stop_publish
 
         stopping = set(self._active)
@@ -477,7 +681,7 @@ class _RSDevice:
             t.join(timeout=2)
         self._thread = None
         for stream in stopping:
-            stop_publish(f"rs:{self.serial}:{stream}", unlink_segment=unlink_segments)
+            stop_publish(f"rs:{self.serial}:{stream}", unlink_segment=unlink_segments or stream in unlink)
         if self._pipeline is not None:
             # ⚠ **장치가 이미 사라졌으면 `stop()` 을 부르지 않는다.**
             #
@@ -505,7 +709,9 @@ class _RSDevice:
                 except Exception:
                     pass
             self._pipeline = None
+            self._released_at = time.monotonic()
         self._active = set()
+        self._opened = set()
         self._running_profile = {}
 
     # ── 프레임 캡처 ──
@@ -532,9 +738,12 @@ class _RSDevice:
         장치를 건드리지 않는다.
 
         포트를 모르면(빈 문자열) 판정하지 않는다 — 모르는 것과 없는 것은 다르다.
+        macOS 에는 sysfs 가 없어 **늘 모른다** — 뽑힌 것은 "프레임이 오지 않습니다"(약 5초)가 잡는다.
         """
         from pathlib import Path
 
+        if sys.platform == "darwin":
+            return True
         node = (self.usb_port or "").split(":")[0]
         if not node:
             return True
@@ -586,6 +795,7 @@ class _RSDevice:
         empty = 0
         next_presence = 0.0
         while self._running and self._pipeline is not None:
+            self._loop_seq += 1
             now = time.monotonic()
             if now >= next_presence:
                 next_presence = now + self._PRESENCE_S
@@ -829,13 +1039,130 @@ class _RSDevice:
                     # 그 함수의 조기 반환이 `issubset` 이라 "이미 그 이상을 켜고
                     # 있으면 그대로"가 되기 때문이다. 늘릴 때만 재구성한다.
                     # 그래서 여기서는 명시적으로 접었다 편다 (세그먼트는 유지).
-                    self._stop_pipeline(unlink_segments=False)
-                    self._ensure_streams(held)
+                    # macOS 는 접지 않는다 — 발행만 줄인다(`_ensure_streams_mac`). 썸네일 세그먼트는 남긴다
+                    if sys.platform != "darwin":
+                        self._stop_pipeline(unlink_segments=False)
+                    self._ensure_streams(held, keep_segments=True)
                 else:
                     # 아무도 안 쥐면 통째로 정지.
                     # **세그먼트는 남긴다** — 스캔 썸네일이 그 한 장이다.
                     self._stop_pipeline(unlink_segments=False)
             return got
+
+
+def _uvc_model(product: str) -> str:
+    """USB 제품 문자열 → 모델 ("Intel(R) RealSense(TM) Depth Camera 435" → "D435") — librealsense 의 이름과 맞춘다."""
+    m = re.search(r"Camera\s+(\w+)", product or "")
+    if not m:
+        return product or "RealSense"
+    name = m.group(1).upper()
+    return f"D{name}" if name[:1].isdigit() else name
+
+
+class _UVCColorDevice(_RSDevice):
+    """macOS 의 RealSense 한 대 — **컬러만**, librealsense 없이 UVC 로 (`piper_rs.uvc_color`).
+
+    참조 수·발행·끊김 판정·썸네일은 `_RSDevice` 그대로다. 바뀌는 것은 여닫기와 읽기뿐이고 `_pipeline` 자리에
+    `ColorStream` 이 들어간다. 시리얼은 **USB 시리얼**이다 — librealsense 가 주는 시리얼은 깊이 쪽 인터페이스로
+    묻는 값이라 못 읽는다. 그래서 같은 카메라라도 Linux 와 id 가 다르다.
+    """
+
+    # 요청이 없을 때의 모드 (없으면 640×480@30, 그것도 없으면 첫 모드)
+    DEFAULT_MODE = (1280, 720, 30)
+    # ⚠ 첫 프레임은 0.45초·0.95초·3.1초 중 하나로 온다 — 연결 48번, 최대 3.15초(실측 2026-12-04, 1080p·480p, 앞
+    #   스트림을 1초·5초 유지). 짧게 기다리고 다시 열면 시계만 처음으로 돌아가 첫 시도가 3초면 25~30%, 1.5초면
+    #   60% 실패했다. 넉넉히 기다리고, 다시 열기는 한 번만 남긴다
+    _START_TRIES = 2
+    _FIRST_FRAME_MS = 5000
+
+    def __init__(self, found) -> None:
+        fn = found.function
+        usable = fn is not None and fn.ep is not None
+        super().__init__(found.serial, _uvc_model(found.product), found.port, {"color"} if usable else set())
+        self.found = found
+        if usable:
+            self._profiles["color"] = sorted(fn.modes)
+
+    def usb_speed_mbps(self) -> int:
+        return self.found.mbps
+
+    def supported(self, stream: str) -> list[tuple[int, int, int]]:
+        return self._profiles.get(stream, [])
+
+    def _mode(self) -> tuple[int, int, int] | None:
+        got = self.resolve("color", self._request("color"))
+        if got:
+            return got
+        modes = self.supported("color")
+        for m in (self.DEFAULT_MODE, (640, 480, 30)):
+            if m in modes:
+                return m
+        return modes[0] if modes else None
+
+    def _ensure_streams(self, streams: set[str], keep_segments: bool = False) -> bool:
+        from piper_rs import uvc_color
+
+        streams = {s for s in streams if s in self.available}
+        mode = self._mode() if streams else None
+        if mode is None:
+            return False
+        if self._pipeline is not None and self._running_profile.get("color") == mode and self._segments_alive(streams):
+            return True
+        self._stop_pipeline(unlink_segments=False)
+        for attempt in range(1, self._START_TRIES + 1):
+            stream, gone = None, False
+            try:
+                t0 = time.monotonic()
+                stream = uvc_color.ColorStream(self.found, mode)
+                if stream.read(self._FIRST_FRAME_MS) is not None:
+                    self._pipeline, self._active, self._running_profile = stream, {"color"}, {"color": mode}
+                    self._start_thread()
+                    logger.info("RealSense %s 컬러 %dx%d@%d — 첫 프레임 %.2f초 (시도 %d)", self.serial, *mode,
+                                time.monotonic() - t0, attempt)
+                    return True
+                why = f"첫 프레임이 오지 않았습니다 ({stream.stats()})"
+            except uvc_color.DeviceGone as exc:
+                why, gone = str(exc), True               # 다시 해도 소용없다
+            except Exception as exc:
+                why = str(exc)
+            if stream is not None:
+                stream.stop()
+            logger.warning("RealSense %s 컬러 시작 %d/%d 실패 (%dx%d@%d): %s", self.serial, attempt,
+                           self._START_TRIES, *mode, why)
+            if gone:
+                break
+        return False
+
+    def _read_loop(self) -> None:
+        from piper_rs import uvc_color
+        from piper_rs.publish import publish_frame
+
+        stream, empty = self._pipeline, 0
+        while self._running and stream is not None and self._pipeline is stream:
+            self._loop_seq += 1
+            try:
+                frame = stream.read(1000)
+            except uvc_color.DeviceGone as exc:
+                self._declare_lost(str(exc))
+                return
+            except Exception as exc:
+                logger.debug("RealSense %s read error: %s", self.serial, exc)
+                frame = None
+                time.sleep(0.1)
+            if frame is None:
+                empty += 1
+                if empty >= self._MAX_EMPTY:
+                    self._declare_lost("프레임이 오지 않습니다")
+                    return
+                continue
+            empty = 0
+            if self._output.get("color"):
+                from piper_cam.fit import fit_frame
+
+                frame = fit_frame(frame, self._output["color"])
+            with self._lock:
+                self._latest["color"] = frame
+            publish_frame(f"rs:{self.serial}:color", frame)
 
 
 class RealSenseHub:
@@ -845,24 +1172,22 @@ class RealSenseHub:
         # 마지막 프로파일 적용 결과 — 연결 안에서 적용하므로 응답에 실을 수 없다.
         self._last_apply: dict[str, dict] = {}
 
-    def _available_streams(self, device) -> set[str]:
-        """디바이스 센서 프로파일에서 제공 가능한 스트림 종류 추출."""
-        avail: set[str] = set()
-        try:
-            for sensor in device.query_sensors():
-                for p in sensor.get_stream_profiles():
-                    if not p.is_video_stream_profile():
-                        continue
-                    st = p.stream_type()
-                    if st == rs.stream.color:
-                        avail.add("color")
-                    elif st == rs.stream.depth:
-                        avail.add("depth")
-                    elif st == rs.stream.infrared:
-                        avail.add("infrared")
-        except Exception as exc:
-            logger.warning("query stream profiles failed: %s", exc)
-        return avail
+    def _stream_profiles(self, serial: str, device) -> tuple[set[str], dict]:
+        """스캔이 본 장치의 제공 스트림과, 캐시에 넣을 프로파일(끝까지 읽었을 때만).
+
+        ⚠ macOS 에서 **스트리밍 중인** 장치는 다시 열지 않는다 (`_RSDevice.supported`) — 지난
+        스캔이 본 스트림을 그대로 쓴다. 연결이 파이프라인을 세우는 중일 수 있어 `_op_lock` 을 잡는다.
+        """
+        with self._lock:
+            known = self._devices.get(serial)
+        if known is not None and sys.platform == "darwin":
+            with known._op_lock:
+                if known._pipeline is not None:
+                    return set(known.available), {}
+                profiles, ok = _read_profiles(device)
+        else:
+            profiles, ok = _read_profiles(device)
+        return set(profiles), (profiles if ok else {})
 
     def lost(self) -> list[dict]:
         """**데몬이 판정한** 사라진 스트림들. 게이트웨이가 추론하지 않게 하려는 것이다.
@@ -880,15 +1205,33 @@ class RealSenseHub:
 
     def scan(self) -> list[dict]:
         """연결된 RealSense를 스트림별 엔트리로 반환."""
+        if _use_uvc():
+            return self._scan_uvc()
         if not _RS_AVAILABLE:
             return []
         entries: list[dict] = []
+        # ⚠ macOS: 스트리밍 중인 장치가 있으면 **열거하지 않는다.** 열거한 목록의 장치를 열어 정보를 읽고 놓자 도는
+        #   스트림이 끊겼다 — 호출은 성공하고 컬러·깊이가 그 뒤로 0fps 다(실측 2026-11-13, root, D435). 놓는 순간
+        #   libusb 가 장치 전체를 다시 열거하기 때문으로 본다(`_ensure_streams_mac`). 카메라가 굳어 다시 꽂아야
+        #   풀린 적도 있다. 도는 장치는 지난 스캔이 본 그대로 돌려준다 — 그동안 둘째 RealSense 는 못 찾는다
+        #   (feature/mac-host.md §6).
+        if sys.platform == "darwin":
+            with self._lock:
+                streaming = [d for d in self._devices.values() if d._pipeline is not None]
+            if streaming:
+                return [e for d in streaming for e in self._entries(d)]
         try:
-            ctx = rs.context()
+            ctx = _context()
             devices = ctx.query_devices()
         except Exception as exc:
             logger.warning("RealSense enumeration failed: %s", exc)
-            return []
+            # ⚠ macOS 는 스트리밍 중엔 열거부터 실패한다(`_context`). 프레임이 나오는 장치는 있는 것이다 —
+            #   빈 목록을 돌려주면 돌던 카메라가 화면에서 사라진다
+            if sys.platform != "darwin":
+                return []
+            with self._lock:
+                streaming = [d for d in self._devices.values() if d._pipeline is not None]
+            return [e for d in streaming for e in self._entries(d)]
 
         seen_serials: set[str] = set()
         for device in devices:
@@ -899,20 +1242,25 @@ class RealSenseHub:
                     usb_port = _short_usb_port(device.get_info(rs.camera_info.physical_port))
                 except Exception:
                     usb_port = ""
+                try:
+                    usb_type = device.get_info(rs.camera_info.usb_type_descriptor)
+                except Exception:
+                    usb_type = ""
             except Exception as exc:
                 logger.warning("RealSense device info failed: %s", exc)
                 continue
             seen_serials.add(serial)
-            available = self._available_streams(device)
+            available, profiles = self._stream_profiles(serial, device)
             model = name.replace("Intel RealSense ", "").strip() or name
             with self._lock:
                 dev = self._devices.get(serial)
                 if dev is None:
-                    dev = _RSDevice(serial, model, usb_port, available)
+                    dev = _RSDevice(serial, model, usb_port, available, usb_type)
                     self._devices[serial] = dev
                 else:
                     dev.model = model
                     dev.usb_port = usb_port
+                    dev.usb_type = usb_type
                     dev.available = available
                     # ⚠ **다시 보이면 잃어버림 판정을 지운다.** 안 지우면 스캔이
                     # 살려낸 카메라를 게이트웨이 감시가 lost() 를 보고 2초 안에
@@ -923,22 +1271,62 @@ class RealSenseHub:
                     if dev.lost_at:
                         logger.info("RealSense %s 가 다시 보입니다 — 잃어버림 해제", serial)
                         dev.lost_at = 0.0
-            for stream in STREAM_TYPES:
-                if stream not in available:
-                    continue
-                entries.append({
-                    "id": make_id(serial, stream),
-                    "name": f"{model} {stream.capitalize()}",
-                    "usb_port": usb_port,
-                    # ⚠ **USB 2.0 이면 대역폭이 모자란다.** 두 대를 같이 쓰거나
-                    # depth 를 켜면 프레임이 끊기고 장치가 물린다. 사용자가
-                    # 화면에서 바로 알아야 하므로 스캔 결과에 싣는다.
-                    "usb_speed_mbps": dev.usb_speed_mbps() if dev else 0,
-                    "cam_type": "realsense",
-                    "serial": serial,
-                    "stream_type": stream,
-                })
+                dev._profiles.update(profiles)
+            dev._released_at = time.monotonic()      # 방금 열어 읽고 놓았다 — 바로 시작하면 다시 열거되는 중이다(macOS)
+            entries += self._entries(dev)
         return entries
+
+    def _scan_uvc(self) -> list[dict]:
+        """macOS — USB 목록에서 RealSense 를 찾는다. 이미 본 장치는 다시 열지 않는다(`uvc_color.list_devices`)."""
+        from piper_rs import uvc_color
+
+        try:
+            found = uvc_color.list_devices()
+        except Exception as exc:
+            logger.warning("RealSense enumeration failed: %s", exc)
+            with self._lock:
+                streaming = [d for d in self._devices.values() if d._pipeline is not None]
+            return [e for d in streaming for e in self._entries(d)]
+        entries: list[dict] = []
+        for f in found:
+            if not f.serial:
+                continue
+            with self._lock:
+                dev = self._devices.get(f.serial)
+                if not isinstance(dev, _UVCColorDevice):
+                    dev = _UVCColorDevice(f)
+                    self._devices[f.serial] = dev
+                    if not dev.available:
+                        logger.warning("RealSense %s (%s) 는 컬러를 따로 내는 기능이 없어 macOS 에서는 못 씁니다",
+                                       f.serial, f.product)
+                else:
+                    dev.found = f              # 다시 꽂으면 USB 자리가 바뀐다 — 다음 열기는 새 자리로
+                    dev.usb_port = f.port
+                    if dev.lost_at:
+                        logger.info("RealSense %s 가 다시 보입니다 — 잃어버림 해제", f.serial)
+                        dev.lost_at = 0.0
+            entries += self._entries(dev)
+        return entries
+
+    def _color_only(self, serial: str) -> bool:
+        """macOS 의 컬러 전용 장치인가 — 컨트롤·내부 파라미터·리셋이 없다."""
+        return isinstance(self._device(serial), _UVCColorDevice)
+
+    @staticmethod
+    def _entries(dev: _RSDevice) -> list[dict]:
+        """장치 하나 → 제공 스트림별 스캔 엔트리."""
+        return [{
+            "id": make_id(dev.serial, stream),
+            "name": f"{dev.model} {stream.capitalize()}",
+            "usb_port": dev.usb_port,
+            # ⚠ **USB 2.0 이면 대역폭이 모자란다.** 두 대를 같이 쓰거나
+            # depth 를 켜면 프레임이 끊기고 장치가 물린다. 사용자가
+            # 화면에서 바로 알아야 하므로 스캔 결과에 싣는다.
+            "usb_speed_mbps": dev.usb_speed_mbps(),
+            "cam_type": "realsense",
+            "serial": dev.serial,
+            "stream_type": stream,
+        } for stream in STREAM_TYPES if stream in dev.available]
 
     def _device(self, serial: str) -> _RSDevice | None:
         with self._lock:
@@ -1047,6 +1435,8 @@ class RealSenseHub:
         serial, stream = parsed
         if stream != "color":
             return {"ok": False, "error": "회색 카드 보정은 컬러 스트림에만 합니다"}
+        if self._color_only(serial):
+            return {"ok": False, "error": "macOS 의 RealSense 는 노출·화이트밸런스를 바꿀 수 없어 회색 카드 보정을 못 합니다"}
         if adjust not in ("exposure", "gain"):
             return {"ok": False, "error": f"모르는 보정 손잡이: {adjust!r}"}
         dev = self._device(serial)
@@ -1338,6 +1728,8 @@ class RealSenseHub:
         dev = self._device(serial)
         if dev is None:
             return False, f"RealSense {serial} not found (rescan)"
+        if self._color_only(serial):
+            return False, "macOS 의 RealSense 는 하드웨어 리셋을 못 합니다 — 다시 꽂으세요"
         ok = _run_guarded(
             lambda: self._hardware_reset_impl(dev), 8.0, False, f"hardware_reset({cam_id})"
         )
@@ -1383,8 +1775,22 @@ class RealSenseHub:
     # ── 컨트롤 (librealsense sensor option) ──
 
     def _find_device(self, serial: str):
+        # ⚠ macOS: 스트리밍 중이면 파이프라인이 연 장치에 묻는다 — 다른 context 로는 못 연다
+        #   (`_RSDevice.supported`)
+        dev = self._device(serial) if sys.platform == "darwin" else None
+        if isinstance(dev, _UVCColorDevice):
+            return None                        # librealsense 로 열면 그 순간 macOS 와 다툰다
+        pipeline = dev._pipeline if dev is not None else None
+        if pipeline is not None:
+            try:
+                return pipeline.get_active_profile().get_device()
+            except Exception as exc:
+                logger.warning("RealSense device lookup failed: %s", exc)
+                return None
+        if dev is not None:
+            dev._released_at = time.monotonic() + 1.0     # 부른 쪽이 곧 놓는다 — 그 뒤에 시작하게 여유를 둔다(macOS)
         try:
-            for d in rs.context().query_devices():
+            for d in _context().query_devices():
                 if d.get_info(rs.camera_info.serial_number) == serial:
                     return d
         except Exception as exc:
@@ -1424,8 +1830,8 @@ class RealSenseHub:
         모양으로 틀린다 — 틀린 줄도 모르게 된다. 장치가 스스로 신고하는 값만 쓴다.
         """
         parsed = parse_id(cam_id)
-        if not parsed:
-            return None
+        if not parsed or self._color_only(parsed[0]):
+            return None                        # macOS 의 컬러 경로는 보정값을 못 읽는다 — 지어내지 않는다
         return _run_guarded(lambda: self._intrinsics_impl(*parsed), 3.0, None,
                             f"intrinsics({cam_id})")
 
@@ -1461,10 +1867,9 @@ class RealSenseHub:
 
     def list_controls(self, cam_id: str) -> list[dict]:
         """해당 스트림 센서가 지원하는 option을 v4l2 컨트롤과 동일한 dict 형태로 반환."""
-        if not _RS_AVAILABLE:
-            return []
         parsed = parse_id(cam_id)
-        if not parsed:
+        # macOS 의 컬러 경로에는 컨트롤이 없다(`_UVCColorDevice`) — 웹캠의 AVFoundation 과 같다
+        if not _RS_AVAILABLE or not parsed or self._color_only(parsed[0]):
             return []
         return _run_guarded(
             lambda: self._list_controls_impl(*parsed), 3.0, [], f"list_controls({cam_id})"
@@ -1519,10 +1924,8 @@ class RealSenseHub:
         return controls
 
     def set_control(self, cam_id: str, name: str, value: float) -> bool:
-        if not _RS_AVAILABLE:
-            return False
         parsed = parse_id(cam_id)
-        if not parsed:
+        if not _RS_AVAILABLE or not parsed or self._color_only(parsed[0]):
             return False
         return _run_guarded(
             lambda: self._set_control_impl(*parsed, name, value),
@@ -1566,7 +1969,7 @@ class RealSenseHub:
         `*_locked` 를 직접 쓴다 — v4l2 쪽과 계획 로직은 그대로 공유한다.
         """
         parsed = parse_id(cam_id)
-        if not parsed:
+        if not parsed or self._color_only(parsed[0]):
             return {}
         serial, stream = parsed
 

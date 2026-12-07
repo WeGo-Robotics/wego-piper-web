@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  piper-valkey — 버스(Linux 의 redis-server 자리). 127.0.0.1:6379 (feature/mac-host.md §4-5).
+  Valkey 는 Redis 7.2 에서 갈라진 BSD 판이다 — 데몬·게이트웨이의 redis-py 가 그대로 붙는다.
+
+  /Library/LaunchDaemons 에 두되 **로그인 사용자로** 돈다(UserName). LaunchAgent 가 아닌 까닭:
+  root 인 rsd 가 부팅 때부터 버스를 찾고, 로그아웃이 사용자 유닛을 내려도 버스는 남아야 한다.
+
+  piper-valkey.sh 가 @@로 감싼 자리를 채운다. 직접 쓰지 않는다.
+    @@USER@@       돌릴 사용자 (설치한 사람)
+    @@VALKEY@@     빌드해 넣은 자리 (bin/valkey-server · valkey.conf)
+    @@LOG_DIR@@    로그 디렉토리
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.wego.piper.valkey</string>
+  <key>UserName</key>
+  <string>@@USER@@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@@VALKEY@@/bin/valkey-server</string>
+    <string>@@VALKEY@@/valkey.conf</string>
+  </array>
+  <key>KeepAlive</key>
+  <true/>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>@@LOG_DIR@@/piper-valkey.log</string>
+  <key>StandardErrorPath</key>
+  <string>@@LOG_DIR@@/piper-valkey.log</string>
+</dict>
+</plist>

@@ -123,6 +123,9 @@ _jump_repair = JumpRepair()
 # 마지막 액션을 유지한다. 정책이 하나면 이름 하나짜리 표일 뿐 아무것도 달라지지 않는다.
 from policy_slots import PolicySwitch, action_dim, parse_extra
 _slots: dict[str, Any] = {}
+
+# MPS(Mac) — 3차원 입력 linear 를 2차원으로 펴서 곱한다 (mps_linear.py, feature/mac-host.md §2). mps 일 때만 건다
+from mps_linear import flatten_linear
 _switch = PolicySwitch()
 
 # 단계별 파킹 컨트롤러 (추론 종료 후 원점 복귀)
@@ -535,6 +538,8 @@ def main() -> None:
 
     # ── 2. 정책 로드 ── 더 올릴 정책이 있으면 이름마다 (feature/multi-policy.md). 첫 정책이 지금 정책이다
     device = get_safe_torch_device(args.device)
+    if device.type == "mps":
+        flatten_linear()
     _first = _load_policy(args.policy_name, args.policy_path, args.device, args.use_amp)
     _first.start_pose = _start_pose
     _slots[_first.name] = _first
@@ -905,8 +910,12 @@ def main() -> None:
                     _model_chunk = action_chunk.shape[1]
                     _apc = _model_chunk if _actions_per_chunk <= 0 else max(1, min(_actions_per_chunk, _model_chunk))
                     action_chunk = action_chunk[0, :_apc, :]
-                    # 정규화 원본 — 다음 추론의 RTC 가 이걸 이어 받는다 (후처리한 큐로는 못 잇는다)
-                    raw_chunk = action_chunk.float().cpu().numpy()
+                    # CPU 로 **한 번** 옮긴다 — 장치에 둔 채 아래에서 행마다 후처리하면 행마다 장치↔CPU 를 오간다
+                    # (MPS 청크 하나에 14~20ms, Mac mini 실측 — feature/mac-host.md §2)
+                    action_chunk = action_chunk.float().cpu()
+                    # 정규화 원본 — 다음 추론의 RTC 가 이걸 이어 받는다 (후처리한 큐로는 못 잇는다).
+                    # 복사한다 — 위 텐서와 메모리를 같이 쓰면 후처리가 행을 제자리에서 고칠 때 같이 바뀐다
+                    raw_chunk = action_chunk.numpy().copy()
 
                 # postprocessor 적용 (unnormalize) + 액션 큐에 추가
                 new_queue = []

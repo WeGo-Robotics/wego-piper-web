@@ -28,13 +28,16 @@ from __future__ import annotations
 import mmap
 import os
 import struct
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 MAGIC = 0x50495043          # "PIPC"
 VERSION = 1
 
-SHM_DIR = Path("/dev/shm")
+# 세그먼트 디렉토리. Linux 는 tmpfs `/dev/shm`. macOS 에는 그게 없어 설치기가 만든 RAM 디스크를 가리킨다
+# (feature/mac-host.md §4-1). ⚠ 만드는 쪽과 읽는 쪽이 **같은 값**을 봐야 한다 — 유닛을 같은 환경으로 띄운다.
+SHM_DIR = Path(os.environ.get("PIPER_SHM_DIR") or "/dev/shm")
 NAME_PREFIX = "piper.cam."
 
 # 헤더는 캐시라인(64B)에 맞춘다 — 슬롯 시작이 정렬돼야 memcpy 가 빠르다.
@@ -217,8 +220,12 @@ def create(name: str, layout: Layout) -> tuple[int, mmap.mmap]:
         reuse = False
     # 점으로 시작 — `list_segments` 의 glob 에 안 잡힌다
     target = path if reuse else path.with_name(f".{path.name}.{os.getpid()}.new")
-    fd = os.open(target, os.O_CREAT | os.O_RDWR, 0o600)
+    fd = os.open(target, os.O_CREAT | os.O_RDWR, 0o644)
     try:
+        # ⚠ **누구나 읽을 수 있어야 한다(0644)** — 팔 세그먼트(arm.py)와 같은 규칙이다. Mac 은 쓰는 rsd 가 root,
+        #   읽는 게이트웨이가 일반 사용자다(feature/mac-host.md §4-4). umask 가 깎지 못하게 fchmod 로 못박고,
+        #   이미 있던 0600 파일도 다시 쓸 때 고쳐진다. 쓰기는 여전히 소유자만이다.
+        os.fchmod(fd, 0o644)
         os.ftruncate(fd, layout.total_bytes)
         buf = mmap.mmap(fd, layout.total_bytes)
         buf[:HEADER_SIZE] = layout.pack_header(pid=os.getpid())
@@ -319,6 +326,19 @@ def pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+def dir_problem() -> str | None:
+    """세그먼트 디렉토리를 쓸 수 없으면 그 사유, 쓸 수 있으면 None. 데몬이 기동 때 본다 — 사유가 있으면
+    `exit 1` 하고 유닛이 다시 띄우기를 기다린다(redis 가 없을 때와 같다).
+
+    macOS 의 RAM 디스크는 로그인 때 만든다(feature/mac-host.md §4-1). 아직 안 붙었는데 그 자리에 보통
+    디렉토리가 있으면 거기 쓰게 된다 — 부트 디스크다. 그래서 Mac 에서는 마운트 지점인지까지 본다."""
+    if not SHM_DIR.is_dir():
+        return f"{SHM_DIR} 이 없습니다"
+    if sys.platform == "darwin" and not os.path.ismount(SHM_DIR):
+        return f"{SHM_DIR} 이 RAM 디스크가 아닙니다 — piper-shm 이 아직 만들지 않았습니다"
+    return None
 
 
 def dead_segments(legacy_prefix: str | None = None) -> list[str]:

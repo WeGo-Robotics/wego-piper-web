@@ -13,6 +13,12 @@ D405 의 UVC 컨트롤 질의가 커널 D-state 로 프로세스를 통째로 �
 - **프레임**: 연결된 카메라를 `/dev/shm` 세그먼트에 **항상** 발행한다
 - **제어**: 버스 RPC (스캔·연결·컨트롤). 프레임은 RPC 로 다니지 않는다
 
+## macOS
+
+v4l2 대신 AVFoundation 으로 찾고 OpenCV 의 AVFoundation 백엔드로 연다(`piper_cam/avf.py`, id 는 `avf:<uniqueID>`).
+카메라 권한 때문에 로그인 세션의 LaunchAgent 가 `PiperCamera.app` 을 띄우고, 그 실행기가 권한을 받은 뒤 이 데몬을
+**자식으로** 띄운다(feature/mac-host.md §4-3). SSH 에서 바로 띄우면 스캔은 되고 연결은 권한 거부로 실패한다.
+
 환경변수: `PIPER_REDIS_URL`
 """
 
@@ -28,6 +34,13 @@ from piper_bus import contract as C
 from piper_bus.client import Bus, self_report
 from piper_cam import V4l2Hub
 from piper_cam import publish
+
+# macOS — AVFoundation 의 장치 연결·분리 알림은 메인 런루프로 온다. 요청 루프가 돌 때마다 한 번씩 돌린다(`avf.pump`)
+if sys.platform == "darwin":
+    from piper_cam.avf import pump as _pump
+else:
+    def _pump() -> None:
+        pass
 
 logging.basicConfig(
     level=logging.INFO,
@@ -64,6 +77,7 @@ def serve(bus: Bus, hub: V4l2Hub) -> None:
         # 읽는 곳이 없는 카메라를 닫는다 — 루프는 요청이 없어도 1초마다 돈다(`timeout=1`).
         # ⚠ `continue` 들보다 **앞**에 둔다. 요청이 없을 때가 정확히 닫을 때다.
         tick_daemon(bus, hub.disconnect)
+        _pump()
         now = time.monotonic()
         if now - last_beat > C.DAEMON_ALIVE_TTL_MS / 3000:
             try:
@@ -113,6 +127,14 @@ def main() -> int:
     if not bus.ping():
         logger.error("Redis 에 연결할 수 없습니다 (%s)",
                      os.environ.get("PIPER_REDIS_URL", "기본값"))
+        return 1
+
+    # 세그먼트를 쓸 자리가 없으면 내려간다 — Mac 은 부팅 때 root 가 붙이는 RAM 디스크다 (piper_shm.dir_problem)
+    from piper_shm import dir_problem
+
+    bad = dir_problem()
+    if bad:
+        logger.error("세그먼트 디렉토리를 쓸 수 없습니다: %s", bad)
         return 1
 
     hub = V4l2Hub()
