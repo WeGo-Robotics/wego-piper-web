@@ -17,6 +17,9 @@ dependencies = [
     # 정책 스펙(`policies/*.yaml`). 주석이 달린다는 게 YAML 을 고른 이유라
     # JSON 으로 타협하지 않았다 (feature/policy-ui-spec.md).
     "pyyaml>=6.0",
+    # 플러그인 `requires` 의 버전 범위(PEP 440) — SDK 매니페스트가 쓴다. huggingface-hub 를 따라 이미
+    # 들어와 있지만, 게이트웨이가 직접 기대므로 적어 둔다 (feature/plugin-external-repo.md §3-2)
+    "packaging",
     # 외부 LLM 판단 클라이언트 (feature/llm-integration.md)
     "anthropic>=0.122",
     # 게이트웨이 SSH 키를 프로세스 안에서 만든다 — 이미지에 `ssh-keygen` 이 없다

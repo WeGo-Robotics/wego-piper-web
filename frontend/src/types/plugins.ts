@@ -69,6 +69,17 @@ export type PluginStatus = {
   limits_applied?: boolean
 }
 
+export type PluginInstallRecord = {
+  at: number
+  version: string
+  /** 설치된 폴더 내용의 sha256 (`piper_plugin.manifest.tree_hash`) — zip 이든 폴더든 같은 코드면 같다 */
+  hash: string
+  kind: 'zip' | 'path'
+  file?: string | null
+  zip_sha256?: string
+  path?: string
+}
+
 /** `GET /api/plugins/{name}/deps` — `python: venv | venv-isolated` 의 의존 상태 */
 export type PluginDeps = {
   python: 'system' | 'venv' | 'venv-isolated'
@@ -87,6 +98,11 @@ export type PluginInfo = PluginStatus & {
   saved: { config: PluginConfigValues; cameras: Record<string, string>; inputs?: Record<string, string>; arms?: Record<string, string> }
   /** 업데이트 설치의 결과 — 새로 깐 것이면 없다 */
   updated?: { from: string | null; to: string; deps_reset: boolean }
+  /** 게이트웨이 버전이 매니페스트 `requires.piper` 에 드나. false 면 설치·시작이 거절된다,
+   *  null 은 판정 못 함(릴리스가 아닌 개발 빌드) — feature/plugin-external-repo.md §3-2 */
+  compat?: { ok: boolean | null; message: string; spec: string | null }
+  /** 설치 기록 — 언제·무엇으로·어느 내용. 번들·이 기능 전에 깐 것엔 없다 */
+  install?: PluginInstallRecord | null
   /** 기본 인스턴스가 첫 줄 */
   instances?: PluginStatus[]
 }

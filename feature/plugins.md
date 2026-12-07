@@ -110,6 +110,8 @@ Python, 시퀀스는 데이터"로([episode-orchestrator](episode-orchestrator.m
    깔면 그게 통째로 사라졌다. 코딩 에이전트가 "고치고 다시 깔기" 를 가장 자주 돌기 때문이다(§7-2).
    의존은 바뀐 것만 무효로 한다 — `python:` 이 바뀌면 venv 삭제, `requirements.txt` 만 바뀌면 `.deps-ok`
    만 삭제(둘 다 시작이 409 로 [의존 설치] 를 다시 요구). 도는 인스턴스가 하나라도 있으면 409.
+   **이 저장소 밖(별도 git 저장소)에서 만드는 길** — SDK 배포·호환 선언 `requires`·`pack`/`push`·로봇 없이
+   돌리기 — 은 [plugin-external-repo.md](plugin-external-repo.md). 출처는 거기서도 이 둘뿐이다.
 3. **별도 프로세스.** yolod 와 같이 `make_process("piper-plugin-<name>")`. 플러그인이
    죽어도 게이트웨이는 산다. 동시 실행 가능(플러그인마다 소유자 하나).
 4. **SDK 는 선택.** `piper_plugin` 패키지(bus·shm 와 같은 설치 패키지)가 편의를 주지만,
@@ -182,6 +184,9 @@ resources:
 
 ui: false                              # ui/ (정적 폴더) | server (소켓에 HTTP 서버) — §8-2. 있으면 "UI 보기" 버튼이 생긴다
 
+requires:                              # (선택) 게이트웨이 버전 조건 — 범위 밖이면 설치·시작 거절 (plugin-external-repo.md §3-2)
+  piper: ">=0.5.30"                    # 따옴표 필수(PEP 440). 플러그인은 게이트웨이에 깔린 SDK 로 돈다
+
 outputs:                               # 화면 위젯 힌트 — 없어도 버스에 있는 것은 다 보인다
   previews: ["det_watch"]              # bus put_preview 이름
   detections: ["watch"]                # bus put_detections 이름
@@ -231,7 +236,8 @@ ext API 를 재사용하지 않는 이유: 그 계약은 외부 소비자를 모
   `requirements.txt` 를 깐다 — 무거운 것은 상속, 플러그인 고유 의존만 추가. `python: venv-isolated` 는
   시스템 패키지를 **상속하지 않는다** — 다른 torch 버전·TensorRT·특정 CUDA 빌드처럼
   게이트웨이의 것과 충돌하는 의존이 있을 때. 토치를 다시 까는 수 GB 와 시간을 먹으므로
-  카드가 설치 전에 그 사실을 말한다. 설치는 화면
+  카드가 설치 전에 그 사실을 말한다. 단 SDK 세 패키지만은 isolated 도 **게이트웨이 것을 링크로 잇고**
+  그 의존만 venv 에 깐다 — 플러그인이 SDK 를 따로 깔 수는 없다([plugin-external-repo.md](plugin-external-repo.md) §3-3). 설치는 화면
   버튼 + 로그 스트림(학습 설치와 같은 UX). PyPI 가 안 닿는 호스트는 실패를 보여 주고
   `system` 으로 돌 수 있으면 돈다.
 - **자원 제한**: 유닛이면 `systemd-run -p MemoryMax= -p CPUQuota=` 로 매니페스트의
