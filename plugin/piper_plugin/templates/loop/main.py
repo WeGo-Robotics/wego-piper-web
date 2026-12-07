@@ -19,7 +19,7 @@ class Main(Plugin):
         frame, seq, ts = got                    # BGR
         self.frames += 1
         # ── 여기서 할 일을 한다 ──
-        self.publish_preview(f"{self.name}_cam", frame)
+        self.publish_preview(f"det_{self.name}", frame)   # det_ 로 시작해야 출력 탭에 보인다
         self.state(phase="running", frames=self.frames)
         self.sleep(float(self.config["interval_s"]))
 

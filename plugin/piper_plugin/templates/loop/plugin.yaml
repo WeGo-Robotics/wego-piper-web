@@ -18,6 +18,6 @@ permissions:
 resources: { gpu: false, heartbeat: false }
 
 outputs:
-  previews: ["__NAME___cam"]
+  previews: ["det___NAME__"]   # 화면은 /api/vision/preview/<이름> 으로 det_<이름> 을 읽는다
   state:
     - { key: frames, label: "프레임" }

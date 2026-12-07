@@ -2,6 +2,7 @@
 
 사람도 코딩 에이전트(Claude Code 등)도 이 파일을 읽고 플러그인을 쓴다. 설계 전체는
 [feature/plugins.md](../feature/plugins.md). 여기는 **계약 요약 · 하지 말 것 · 검증 순서**다.
+처음 만드는 사람은 [docs/plugin-developer-guide.md](../docs/plugin-developer-guide.md)(설치부터 첫 플러그인까지)부터.
 
 ## 계약 — 한 장
 
