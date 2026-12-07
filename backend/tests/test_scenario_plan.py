@@ -72,6 +72,7 @@ def test_every_template_balances_with_its_defaults(template):
     {},                                                       # 하나씩 · 연쇄 · 지시문 (기본)
     {"episode_unit": "all"},                                  # 여러 개 연속 분류
     {"round_style": "restore"},                               # 같은 배치에서 목표만 바꾸기
+    {"pick_order": "nearest"},                                # 지시문 · 연쇄 · 가까운 것부터
     {"target_by": "rule", "order_rule": "nearest"},
     {"target_by": "rule", "order_rule": "type_priority"},
 ])
@@ -206,6 +207,33 @@ def test_rule_order_is_nearest_first_then_left():
         key = [(board.dist_to_robot(p["cell"]), board.parse(p["cell"])[0]) for p in ep["layout"]]
         cell = ep["picks"][0]["cell"]
         assert (board.dist_to_robot(cell), board.parse(cell)[0]) == min(key)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_instruction_chain_can_pick_nearest_first(seed):
+    """지시문 모드에서도 가까운 것부터 — 남은 것 중 로봇에서 가장 가까운 것, 같으면 왼쪽부터.
+
+    순서 규칙의 "가까운 순" 과 달리 지시문 전용 변형(빈손·바로잡기)이 꺼지지 않는다."""
+    plan = generate("sort", THREE_SIDES, CATALOG,
+                    {"rules": THREE_RULES, "episodes": 120, "pick_order": "nearest",
+                     "variants": {"empty_target": 0.1, "wrong_bin_fix": 0.05}}, seed)
+    _assert_balanced(plan)
+    b = Board.from_dict(THREE_SIDES)
+    picked = [ep for ep in plan["episodes"] if ep["picks"][0].get("cell")]
+    assert picked
+    for ep in picked:
+        key = [(b.dist_to_robot(p["cell"]), b.tie_key(p["cell"])) for p in ep["layout"]]
+        cell = ep["picks"][0]["cell"]
+        assert (b.dist_to_robot(cell), b.tie_key(cell)) == min(key)
+        assert ep["task"] == next(r["task"] for r in THREE_RULES if r["obj"] == ep["picks"][0]["obj"])
+    s = plan["summary"]
+    assert s["variant_counts"].get("empty_target") and s["variant_counts"].get("wrong_bin_fix")
+    assert not {"empty_target", "wrong_bin_fix"} & set(s["variants_off"])
+
+
+def test_pick_order_default_keeps_old_plans():
+    """예전에 저장한 설정(`pick_order` 없음)은 예전 계획 그대로 — 기본이 고르게 섞기다."""
+    assert _gen(seed=5)["episodes"] == _gen({"pick_order": "balanced"}, seed=5)["episodes"]
 
 
 def test_all_unit_picks_follow_type_priority():

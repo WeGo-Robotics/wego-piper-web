@@ -20,6 +20,10 @@ fields:
   # restore — 같은 배치에서 목표만 바꿔 targets_per_layout 번, 담은 것은 되돌려 놓는다
   round_style: { kind: select, options: [chain, restore], default: chain }
   targets_per_layout: { kind: number, default: 3, min: 1, max: 10 }
+  # 지시문 + 연쇄에서 다음 목표를 고르는 법 (순서 규칙이면 order_rule 이 정한다, 같은 배치 반복엔 안 쓴다)
+  #   balanced — 순번마다 종류가 고르게 (지시문이 정말로 목표를 정하게)
+  #   nearest  — 남은 것 중 로봇에서 가장 가까운 것, 같으면 왼쪽부터 (먼 것을 집으러 가까운 것 위를 넘지 않게)
+  pick_order: { kind: select, options: [balanced, nearest], default: balanced }
   # instruction — 지시문이 목표를 정한다 (지시문을 보는 정책 전용)
   # rule        — 장면만으로 정해진다 (아래 order_rule)
   target_by: { kind: select, options: [instruction, rule], default: instruction }
