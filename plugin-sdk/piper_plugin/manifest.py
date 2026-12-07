@@ -236,7 +236,7 @@ def sdk_version() -> str | None:
 _REQ_NAME_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)")
 _DIRECT_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*@")
 _EGG_RE = re.compile(r"[#&]egg=([A-Za-z0-9._-]+)")
-_SUBDIR_RE = re.compile(r"[#&]subdirectory=(bus|shm|plugin)(?:[&/]|$)")
+_SUBDIR_RE = re.compile(r"[#&]subdirectory=(bus|shm|plugin-sdk|plugin)(?:[&/]|$)")
 
 
 def _normalize(name: str) -> str:
@@ -246,7 +246,7 @@ def _normalize(name: str) -> str:
 def sdk_requirements(folder: Path) -> list[str]:
     """`requirements.txt` 에서 SDK 세 패키지를 적은 줄들. 있으면 거절한다 — venv 에 깔린 SDK 가
     게이트웨이의 것을 **가려** 버스 계약이 어긋난 채 돈다. 옛·새 배포 이름, `이름 @ URL`,
-    `-e`, 이 저장소의 git 하위 폴더 URL(`…wego-piper-web…#subdirectory=plugin`) 까지 본다."""
+    `-e`, 이 저장소의 git 하위 폴더 URL(`…wego-piper-web…#subdirectory=plugin-sdk`, 개명 전 `plugin`) 까지 본다."""
     path = folder / "requirements.txt"
     if not path.is_file():
         return []

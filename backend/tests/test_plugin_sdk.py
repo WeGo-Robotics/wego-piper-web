@@ -454,6 +454,8 @@ def test_sdk_in_requirements_is_found_by_any_name(tmp_path):
         "wego-piper-shm @ https://example.com/x.whl",
         "-e git+https://example.com/a.git#egg=piper-plugin",
         "git+https://github.com/WeGo-Robotics/wego-piper-web@v0.5.30#subdirectory=bus",
+        "git+https://github.com/WeGo-Robotics/wego-piper-web@v0.5.28#subdirectory=plugin",       # 개명 전 폴더
+        "git+https://github.com/WeGo-Robotics/wego-piper-web@master#subdirectory=plugin-sdk",    # 개명 뒤 폴더
         "git+https://github.com/someone/other@v1#subdirectory=plugin",   # 남의 저장소 — 상관없다
         "-r more.txt",
         "piper-sdk==0.6.1",                  # AgileX 팔 SDK — 우리 SDK 가 아니다
@@ -461,7 +463,9 @@ def test_sdk_in_requirements_is_found_by_any_name(tmp_path):
     bad = sdk_requirements(d)
     assert bad == ["piper_plugin", "Wego.Piper_Bus>=0.5", "wego-piper-shm @ https://example.com/x.whl",
                    "-e git+https://example.com/a.git#egg=piper-plugin",
-                   "git+https://github.com/WeGo-Robotics/wego-piper-web@v0.5.30#subdirectory=bus"]
+                   "git+https://github.com/WeGo-Robotics/wego-piper-web@v0.5.30#subdirectory=bus",
+                   "git+https://github.com/WeGo-Robotics/wego-piper-web@v0.5.28#subdirectory=plugin",
+                   "git+https://github.com/WeGo-Robotics/wego-piper-web@master#subdirectory=plugin-sdk"]
     assert sdk_requirements(_plugin(tmp_path, "none")) == []
 
 

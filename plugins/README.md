@@ -4,11 +4,14 @@
 [feature/plugins.md](../feature/plugins.md). 여기는 **계약 요약 · 하지 말 것 · 검증 순서**다.
 처음 만드는 사람은 [docs/plugin-developer-guide.md](../docs/plugin-developer-guide.md)(설치부터 첫 플러그인까지)부터.
 
+> 폴더 둘: **`plugins/`**(여기) = 번들 플러그인, 각각이 플러그인 하나다 · **[`plugin-sdk/`](../plugin-sdk/)** = 그걸 쓰는
+> SDK 패키지 `piper_plugin`(클래스·`piper-plugin` 명령·`new` 의 템플릿). SDK 는 이미지에 실리고, 플러그인은 설치 때 데이터 루트로 복사된다.
+
 ## 계약 — 한 장
 
 ```
 plugins/<name>/
-  plugin.yaml      이름·설정 항목·카메라·팔 슬롯·권한·자원  (모양: piper_plugin/manifest.py)
+  plugin.yaml      이름·설정 항목·카메라·팔 슬롯·권한·자원  (모양: plugin-sdk/piper_plugin/manifest.py)
   main.py          entry. SDK 를 써도, 환경변수만 읽어도 된다 (plugins/hello 가 후자)
   requirements.txt (선택) python: venv 일 때 깐다 — **SDK(`piper_plugin`·`wego-piper-*` 등)는 적지 않는다**(설치 400)
 ```

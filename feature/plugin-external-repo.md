@@ -32,7 +32,7 @@ isolated venv 에 SDK 를 이어 주는 것만 는다. 설치 출처(zip·폴더
   **폴더 하나**가 그걸 품은 zip 을 받는다. GitHub 의 "Download ZIP"·릴리스 zip 이 그 모양(`<repo>-main/`)이다.
   이름은 매니페스트에서 읽고, `.git`·`.venv`·`.runtime`·`__pycache__` 는 빼고 깐다. 다시 올리면 409 →
   "업데이트할까?" → `replace`(설정·실행 기록·venv 유지).
-- **SDK 따로 깔기.** 저장소가 공개라 `bus`·`shm`·`plugin` 세 하위 폴더를 깨끗한 venv 에 깔 수 있다 —
+- **SDK 따로 깔기.** 저장소가 공개라 `bus`·`shm`·`plugin-sdk`(v0.5.28 까지는 `plugin`) 세 하위 폴더를 깨끗한 venv 에 깔 수 있다 —
   게이트웨이·torch 없이 깔리고 `check` 가 돈다(로컬 경로로 확인).
 - **라이선스.** 세 패키지 모두 Apache-2.0 — 외부 플러그인은 어떤 라이선스여도 된다(닫힌 코드 포함).
 
@@ -72,7 +72,7 @@ isolated venv 에 SDK 를 이어 주는 것만 는다. 설치 출처(zip·폴더
   (`v0.5.30` → `0.5.30`). 사용자의 규칙은 한 줄이 된다: **"로봇 [버전] 이 v0.5.30 이면 SDK 0.5.30"**.
 - ⚠ `stage-hostside.sh` 는 **backend 이미지를 굽는 릴리스에서만** 돈다(그때는 wheel 여덟 개 전부에 도장).
   프론트만 바뀐 릴리스엔 wheel 이 안 나온다. PyPI 게시 단계는 그와 상관없이 **매 릴리스 세 개를 태그로
-  구워** 올린다(순수 파이썬이라 싸다) — 빠진 버전이 있으면 위 한 줄 규칙이 깨진다. `plugin/*`·`bus/*`·`shm/*`
+  구워** 올린다(순수 파이썬이라 싸다) — 빠진 버전이 있으면 위 한 줄 규칙이 깨진다. `plugin-sdk/*`·`bus/*`·`shm/*`
   가 바뀌면 backend 이미지도 다시 굽게 돼 있으므로(`release.sh` 의 `need_backend`) 올린 SDK 와 그 릴리스
   게이트웨이가 품은 SDK 는 내용이 같다.
 - 게시는 `release.sh` 의 한 단계(`twine upload`, 토큰은 빌드 기계 환경)로 넣는다 — 손으로 올리지 않는다.
@@ -147,7 +147,7 @@ piper-plugin new . --template loop          # 폴더 이름(acme-sorter)이 곧 
   | `CLAUDE.md` | `@AGENTS.md` 한 줄 (Claude Code 는 `CLAUDE.md` 를 읽고, 다른 에이전트는 `AGENTS.md` 를 읽는다) |
   | `.github/workflows/piper-plugin.yml` | `--ci github` 일 때만. `requires` 의 아래 한계 SDK 로 `check --json`, 태그면 `pack` 해서 릴리스에 zip 첨부 |
 
-- **계약 문서의 정본을 SDK 패키지로 옮긴다** — `plugin/piper_plugin/CONTRACT.md`(package data),
+- **계약 문서의 정본을 SDK 패키지로 옮긴다** — `plugin-sdk/piper_plugin/CONTRACT.md`(package data),
   `piper-plugin docs` 가 그걸 출력한다. 깔린 SDK 버전의 계약이 나오므로 외부 저장소의 문서가 낡지 않는다.
   `plugins/README.md` 는 이 저장소에만 해당하는 것(번들 예제 표·저장 훅)만 남기고 정본을 가리킨다.
   계약 안의 링크는 GitHub 절대 주소로 쓴다(패키지 밖에서 상대 경로는 죽는다).
@@ -217,7 +217,7 @@ PyPI 에 올리는 **세 개만** 바꾼다: `piper_bus` → `wego-piper-bus`, `
 
 | 자리 | 무엇 |
 |---|---|
-| `bus/`·`shm/`·`plugin/pyproject.toml` | `name`, plugin 의 `dependencies` |
+| `bus/`·`shm/`·`plugin-sdk/pyproject.toml` | `name`, plugin 의 `dependencies` |
 | `robot/`·`cam/`·`rs/`·`so101/`·`sim/`·`vendor/lerobot_robot_pipershm/`·`vendor/lerobot_camera_pipershm/` 의 `pyproject.toml` | `dependencies` 의 `piper-shm`·`piper-bus` |
 | `bus/piper_bus/client.py` `dist_versions` | 데몬 자기 보고가 `piper-{폴더}` 로 배포 이름을 짓는다 — bus·shm 은 표로 |
 | `backend/app/services/version.py` | `OUR_WHEELS`·`CONTAINER_DISTS` 의 `piper-bus`·`piper-shm` |
@@ -285,12 +285,12 @@ zip 을 화면에서 올리는 길은 그대로 남는다 — `push` 가 없어�
 
 | 파일 | 무엇 |
 |---|---|
-| `plugin/piper_plugin/__main__.py` | ☑ `new` 바이트코드. `new .`·`--ci`, `pack`·`push`·`docs`, `run --no-bus`, 폴더 이름 경고 |
-| `plugin/piper_plugin/manifest.py` | `requires`, `load_manifest(strict_name=)`, requirements 의 SDK 이름 검사 |
-| `plugin/piper_plugin/camera.py` | `FileCamera` |
-| `plugin/piper_plugin/plugin.py` | `--no-bus` 의 메모리 버스 (테스트 `FakeBus` 승격) |
-| `plugin/piper_plugin/CONTRACT.md` · `templates/_repo/` (신규) | 계약 정본, `AGENTS.md`·`CLAUDE.md`·`.gitignore`·워크플로 틀 |
-| `plugin/pyproject.toml` | package-data 에 `CONTRACT.md`·`_repo` 틀, PyPI 메타(설명·주소) |
+| `plugin-sdk/piper_plugin/__main__.py` | ☑ `new` 바이트코드. `new .`·`--ci`, `pack`·`push`·`docs`, `run --no-bus`, 폴더 이름 경고 |
+| `plugin-sdk/piper_plugin/manifest.py` | `requires`, `load_manifest(strict_name=)`, requirements 의 SDK 이름 검사 |
+| `plugin-sdk/piper_plugin/camera.py` | `FileCamera` |
+| `plugin-sdk/piper_plugin/plugin.py` | `--no-bus` 의 메모리 버스 (테스트 `FakeBus` 승격) |
+| `plugin-sdk/piper_plugin/CONTRACT.md` · `templates/_repo/` (신규) | 계약 정본, `AGENTS.md`·`CLAUDE.md`·`.gitignore`·워크플로 틀 |
+| `plugin-sdk/pyproject.toml` | package-data 에 `CONTRACT.md`·`_repo` 틀, PyPI 메타(설명·주소) |
 | `backend/app/services/plugins.py` | ☑ 설치 때 `requires` 대조·출처 기록, ☑ isolated venv 에 SDK 링크(`_link_gateway_sdk_step`) |
 | `backend/app/services/version.py` · `backend/pyproject.toml` | 게이트웨이 버전 → `packaging.Version` (git describe 의 앞 태그). `packaging` 은 지금 pip 를 따라 들어와 있을 뿐이라 의존에 명시 |
 | `frontend/src/pages/Plugins*.tsx` | "호환 안 됨" 카드, 상세의 출처 해시. 문장은 `t('…')` + `en` |

@@ -188,7 +188,7 @@ export default function AgentLinkPanel() {
             </p>
           </div>
           <Block title={t('1. 설치')} text={link.install}
-                 note={t('저장소 체크아웃이 있으면 pip install -e "plugin/[mcp]" 도 같습니다.')} />
+                 note={t('저장소 체크아웃이 있으면 pip install -e "plugin-sdk/[mcp]" 도 같습니다.')} />
           {rec.mcp ? (<>
             {rec.mcp.add && <Block title={t('2. MCP 등록')} text={fill(rec.mcp.add)} />}
             <Block title={rec.mcp.add ? t('설정 파일로 둘 때 — {path}', { path: rec.mcp.config_path })

@@ -54,6 +54,7 @@ cam/*.egg-info/
 shm/*.egg-info/
 robot/*.egg-info/
 custom_policies/*.egg-info/
+plugin-sdk/*.egg-info/
 custom_policies/**/__pycache__/
 
 # 검출 가중치 (검출기가 첫 실행 때 내려받는다)
