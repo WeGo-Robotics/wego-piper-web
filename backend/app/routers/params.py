@@ -74,11 +74,21 @@ async def resume_inference():
     return {"status": "resumed"}
 
 
+class Reset(BaseModel):
+    pause: bool = False
+
+
 @router.post("/reset")
-async def reset_inference():
-    """로봇을 초기 자세(없으면 기본 파킹 자세)로 복귀시키고 액션 버퍼/필터 상태를 초기화한 뒤 새로 시작."""
-    await param_bridge.send_params({"reset": True})
-    return {"status": "reset"}
+async def reset_inference(body: Reset | None = None):
+    """로봇을 초기 자세(없으면 기본 파킹 자세)로 복귀시키고 액션 버퍼/필터 상태를 초기화한 뒤 새로 시작.
+
+    `pause=true` 면 복귀한 뒤 **일시정지로 기다린다** — 재개(`/resume`)가 첫 추론처럼 새로 시작한다. 화면의
+    원위치+리셋이 이쪽이다. 본문이 없으면 예전처럼 스스로 재개한다 — grasp-guard 의 복구(리셋 → 같은 지시문으로
+    다시)·apple-sort 가 그걸 전제로 한다. 복귀 도중에 온 재개·일시정지는 복귀가 끝난 뒤에 먹는다(받은 순서대로).
+    """
+    pause = body is not None and body.pause
+    await param_bridge.send_params({"reset": {"pause": True} if pause else True})
+    return {"status": "reset", "pause": pause}
 
 
 class ManualAction(BaseModel):

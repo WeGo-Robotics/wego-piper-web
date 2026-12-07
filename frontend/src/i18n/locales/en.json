@@ -1744,7 +1744,7 @@
   "로봇까지 (mm)": "To robot (mm)",
   "로봇에서 가까운 순 (같으면 왼쪽부터)": "Nearest to the robot first (ties: left first)",
   "로봇에서 가까운 순 (같으면 위쪽부터)": "Nearest to the robot first (ties: top first)",
-  "로봇을 기록된 초기 자세(없으면 기본 파킹 자세)로 되돌리고 액션 버퍼를 비운 뒤 추론을 새로 시작합니다. 팔이 크게 움직이고, 초기 자세의 그리퍼가 열려 있으면 쥐고 있던 물건을 놓칩니다. 진행할까요?": "The robot returns to its recorded start pose (or the default parking pose if there is none), the action buffer is cleared, and inference restarts. The arm will move a lot, and if the gripper is open in the start pose it drops whatever it is holding. Proceed?",
+  "로봇을 기록된 초기 자세(없으면 기본 파킹 자세)로 되돌리고 액션 버퍼를 비운 뒤 일시정지로 기다립니다. '추론 재개'를 누르면 처음부터 새로 시작합니다. 팔이 크게 움직이고, 초기 자세의 그리퍼가 열려 있으면 쥐고 있던 물건을 놓칩니다. 진행할까요?": "The robot returns to its recorded start pose (or the default parking pose if there is none), the action buffer is cleared, and inference waits paused. Press 'Resume inference' to start over from the beginning. The arm will move a lot, and if the gripper is open in the start pose it drops whatever it is holding. Proceed?",
   "로봇을 움직이지 않고 이미지를 엔코더에만 통과시켜, 여러 장면에서 같은 영역이 비슷한 특징으로 잡히는지 확인합니다.": "Passes images through the encoder only, without moving the robot, to check whether the same region gets similar features across different scenes.",
   "로봇이 선택되지 않았습니다. 로봇 페이지에서 먼저 선택하세요.": "No robot selected. Select one on the Robots page first.",
   "로봇팔": "Robot arm",

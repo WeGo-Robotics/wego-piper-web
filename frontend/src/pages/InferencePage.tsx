@@ -579,8 +579,9 @@ export default function InferencePage() {
     // window.confirm은 브라우저 이벤트 루프를 블로킹해 E-stop heartbeat(500ms)가 멈추고,
     // 2초 타임아웃에 걸려 추론이 강제 종료된다. 논블로킹 React 모달로 확인받는다.
     setShowResetConfirm(false)
-    await api.post('/params/reset').catch(() => {})
-    setPaused(false)
+    // 복귀 뒤 일시정지로 기다린다 — 판을 정리하고 '추론 재개' 를 누르면 첫 추론부터 새로 시작한다
+    await api.post('/params/reset', { pause: true }).catch(() => {})
+    setPaused(true)
   }
   const handleParamChange = (key: string, value: number | boolean) => {
     setParams((prev) => ({ ...prev, [key]: value }))
@@ -970,7 +971,7 @@ export default function InferencePage() {
             onClick={(e) => e.stopPropagation()}>
             <h3 className="text-lg font-semibold">{t('원위치 + 리셋')}</h3>
             <p className="text-sm text-neutral-300">
-              {t('로봇을 기록된 초기 자세(없으면 기본 파킹 자세)로 되돌리고 액션 버퍼를 비운 뒤 추론을 새로 시작합니다. 팔이 크게 움직이고, 초기 자세의 그리퍼가 열려 있으면 쥐고 있던 물건을 놓칩니다. 진행할까요?')}
+              {t('로봇을 기록된 초기 자세(없으면 기본 파킹 자세)로 되돌리고 액션 버퍼를 비운 뒤 일시정지로 기다립니다. \'추론 재개\'를 누르면 처음부터 새로 시작합니다. 팔이 크게 움직이고, 초기 자세의 그리퍼가 열려 있으면 쥐고 있던 물건을 놓칩니다. 진행할까요?')}
             </p>
             <div className="flex justify-end gap-2">
               <button onClick={() => setShowResetConfirm(false)}
