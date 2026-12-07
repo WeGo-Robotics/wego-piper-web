@@ -86,12 +86,14 @@ git clone --depth 1 --branch $TAG https://github.com/WeGo-Robotics/wego-piper-we
 
 python3 -m venv ~/.venvs/piper-plugin-dev      # 파이썬 3.10 이상
 source ~/.venvs/piper-plugin-dev/bin/activate
-pip install --no-compile ~/piper-src/bus ~/piper-src/shm ~/piper-src/plugin
+pip install --no-compile ~/piper-src/bus ~/piper-src/shm ~/piper-src/plugin   # 다음 릴리스부터 plugin-sdk
 pip install opencv-python-headless             # 프리뷰 인코딩에 쓴다 — SDK 의존에 빠져 있다
 
 piper-plugin --help                            # new · check · run 이 보이면 끝
 ```
 
+- **SDK 폴더 이름은 v0.5.28 까지 `plugin/`, 그다음 릴리스부터 `plugin-sdk/` 다.** 번들 플러그인이 든
+  `plugins/` 와 헷갈려 바꿨다. 깔리는 패키지(`piper_plugin`)와 명령(`piper-plugin`)은 그대로다.
 - ⚠ **`--no-compile` 을 빼지 않는다** (v0.5.28 까지). 빼면 `piper-plugin new` 가 `UnicodeDecodeError`
   로 죽고 반쯤 만든 폴더가 남는다. 그다음 릴리스에서 고쳐졌다.
 - `opencv-python-headless` 를 안 깔면 `publish_preview()` 를 부르는 순간 `No module named 'cv2'` 가 난다.
@@ -330,7 +332,7 @@ self.stop("할 일 끝")                     # teardown() 을 거쳐 끝낸다
 
 ## 5. `plugin.yaml` 항목
 
-모양의 정본은 SDK 의 [manifest.py](../plugin/piper_plugin/manifest.py) 다. `check` 와 게이트웨이가 같은 모델을 쓴다.
+모양의 정본은 SDK 의 [manifest.py](../plugin-sdk/piper_plugin/manifest.py) 다. `check` 와 게이트웨이가 같은 모델을 쓴다.
 
 | 항목 | 뜻 |
 |---|---|
@@ -436,7 +438,8 @@ self.stop("할 일 끝")                     # teardown() 을 거쳐 끝낸다
 
 | 무엇 | 언제 | 바뀐 뒤 |
 |---|---|---|
-| `new` 의 바이트코드 버그 | v0.5.28 다음 릴리스 | `--no-compile` 없이 깔아도 된다 |
+| SDK 폴더 이름 | v0.5.28 다음 릴리스 | `plugin/` → `plugin-sdk/` — git 하위 폴더 설치·`pip install -e` 경로가 바뀐다 |
+| `new` 의 바이트코드 버그 | 같음 | `--no-compile` 없이 깔아도 된다 |
 | `loop` 틀의 프리뷰 이름 | 같음 | 처음부터 `det_<이름>` — §3-3 의 손질이 필요 없다 |
 | `requires` 검사 | 같음 | 범위 밖 게이트웨이는 **설치 때** 거절, 카드에 "호환 안 됨". 릴리스 SDK 로 `new` 하면 자동으로 채워진다 |
 | `requirements.txt` 의 SDK 거절 | 같음 | `check` 오류, 설치 400 |

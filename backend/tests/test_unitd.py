@@ -94,11 +94,18 @@ def test_the_release_bundle_ships_so101_and_sim_wheels_and_their_outside_deps_ar
     고치면 wheel 이 안 실리거나 릴리스가 안 뜬다. mujoco 는 플랫폼 wheel 이라 번들에
     못 싣고 apply.sh 가 PyPI 에서 깐다 — **실패해도 핵심 데몬 설치는 끝난다.**"""
     stage = (REPO / "deploy" / "stage-hostside.sh").read_text()
-    staged = set(re.search(r"for p in ([a-z0-9 ]+); do", stage).group(1).split())
+    staged = set(re.search(r"for p in ([a-z0-9 -]+); do", stage).group(1).split())
     release = (REPO / "deploy" / "release.sh").read_text()
-    mapped = set(re.findall(r"WHEEL_PKGS\+=\((\w+)\)", release))
-    assert staged == mapped, f"wheel 목록 불일치: {staged ^ mapped}"
+    # 판정표 한 줄 = `<폴더>/*) … WHEEL_PKGS+=(<이름>)`. 폴더와 이름이 다를 수 있다(plugin-sdk → plugin)
+    mapped = dict(re.findall(r"^\s*([a-z0-9_-]+)/\*\).*WHEEL_PKGS\+=\((\w+)\)", release, re.M))
+    assert staged == set(mapped), f"wheel 목록 불일치: {staged ^ set(mapped)}"
     assert {"so101", "sim"} <= staged
+    # 이름은 매니페스트 `wheels=` 에 실리고, apply.sh·버전 화면이 `piper-<이름>` 으로 배포를 찾는다 — 그 폴더
+    # 자신의 배포여야 한다. 폴더 이름을 줄여 `sdk` 로 쓰면 AgileX 의 `piper-sdk` 를 잡고 조용히 통과한다
+    norm = lambda n: re.sub(r"[-_.]+", "-", n).lower()   # noqa: E731 — PEP 503
+    for folder, name in mapped.items():
+        dist = re.search(r'^name = "([^"]+)"', (REPO / folder / "pyproject.toml").read_text(), re.M).group(1)
+        assert norm(f"piper-{name}") == norm(dist), f"{folder}/: 판정표 이름 {name} → piper-{name} ≠ 배포 {dist}"
     apply = (REPO / "deploy" / "apply.sh").read_text()
     dep = apply.split("mujoco feetech-servo-sdk", 1)[1][:400]
     assert "warn" in dep and "exit" not in dep, "선택 의존 실패가 설치를 멈춘다"

@@ -15,7 +15,7 @@ _DAEMONS = _REPO / "daemons"
 sys.path.insert(0, str(_DAEMONS))
 # 검출 데몬은 플러그인이 됐고 로더는 SDK 로 들어갔다 (feature/plugins.md §13-4)
 _DETECTOR_MAIN = _REPO / "plugins" / "detector" / "main.py"
-_LOADER = _REPO / "plugin" / "piper_plugin" / "detector.py"
+_LOADER = _REPO / "plugin-sdk" / "piper_plugin" / "detector.py"
 
 
 def _catalog():
@@ -200,7 +200,7 @@ def test_the_adapter_covers_everything_the_daemons_use():
     used_model, used_result = set(), set()
     # 페이로드·자기소개(`model_meta`)는 SDK 로 옮겨 갔다 (feature/plugins.md §13-3) — 호출부가 셋이다
     sources = [_DETECTOR_MAIN, _DAEMONS / "detector_prelabel.py",
-               _REPO / "plugin" / "piper_plugin" / "detections.py"]
+               _REPO / "plugin-sdk" / "piper_plugin" / "detections.py"]
     for path in sources:
         # ⚠ **주석·docstring 을 걷어내고 본다.** 이 파일들은 "예전에는
         #   `model.info()` 에서 읽었다" 같은 설명을 남기는데, 그걸 요구로 세면

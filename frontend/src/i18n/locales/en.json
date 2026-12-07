@@ -3176,7 +3176,7 @@
   "저장소": "Hub",
   "저장소 안에서 열면 .mcp.json 과 스킬(piper-plugin · piper-episode)이 이미 있다 — 환경변수 PIPER_API_TOKEN 만 두면 된다.": "Opened inside the repository, .mcp.json and the skills (piper-plugin · piper-episode) are already there — just set the PIPER_API_TOKEN environment variable.",
   "저장소 이름에는 영문·숫자·밑줄·점·하이픈만 쓸 수 있습니다": "The repository name may only contain letters, digits, underscores, dots and hyphens",
-  "저장소 체크아웃이 있으면 pip install -e \"plugin/[mcp]\" 도 같습니다.": "With a repository checkout, pip install -e \"plugin/[mcp]\" works the same.",
+  "저장소 체크아웃이 있으면 pip install -e \"plugin-sdk/[mcp]\" 도 같습니다.": "With a repository checkout, pip install -e \"plugin-sdk/[mcp]\" works the same.",
   "저장소를 안 정했습니다": "No repo was set",
   "저장하고 다음": "Save and next",
   "저장하고 다음 →": "Save and next →",

@@ -36,7 +36,7 @@
 | 재료 | 어디 | 비고 |
 |---|---|---|
 | 미션 수준 외부 API | [routers/external.py](../backend/app/routers/external.py) — 미션 제출·조회·취소, 플러그인 시작·정지, 상태, 검출, detectord, heartbeat, E-stop | Bearer `PIPER_API_TOKEN`, 미설정 503. `test_auth_covers_every_route` 가 모든 라우트의 인증을 구조적으로 강제 |
-| 플러그인 터미널 루프 | [piper_plugin/__main__.py](../plugin/piper_plugin/__main__.py) — `new`·`check`·`run`(`--dry-run`, `--api`) | 게이트웨이가 켜는 것과 같은 진입점 |
+| 플러그인 터미널 루프 | [piper_plugin/__main__.py](../plugin-sdk/piper_plugin/__main__.py) — `new`·`check`·`run`(`--dry-run`, `--api`) | 게이트웨이가 켜는 것과 같은 진입점 |
 | 에이전트용 문서 | [plugins/README.md](../plugins/README.md) — 계약 한 장·하지 말 것·검증 순서 | §7-2 가 정한 "에이전트가 읽는 파일" |
 | 저널 | `GET /api/system/logs?unit&level&since&format=text` — 유닛 목록은 `log_unit_options()` 계약, 컨테이너에서는 unitd 가 읽어 준다 | 같은 메시지는 `count` 로 접힌다 |
 | 버전·서비스·활동·E-stop | `GET /api/system/version`·`/services`(낡은 코드 표식)·`GET /api/activity`·`estop_bridge.status()` | 상태바·서비스 패널이 이미 쓴다 |
@@ -143,7 +143,7 @@
 
 ### 4-3. MCP 서버 `piper-mcp` — REST 위의 어댑터, stdio
 
-**위치** — `plugin/piper_plugin/mcp.py`, 콘솔 스크립트 `piper-mcp`, 선택 의존 `piper_plugin[mcp]`(`mcp` SDK).
+**위치** — `plugin-sdk/piper_plugin/mcp.py`, 콘솔 스크립트 `piper-mcp`, 선택 의존 `piper_plugin[mcp]`(`mcp` SDK).
 게이트웨이 이미지에는 넣지 않는다 — 서버는 **에이전트가 도는 기계**(개발 PC·노트북)에서 돌고 로봇과는 REST 로
 말한다. SDK 가 `lerobot` 을 import 하지 않는 규칙도 그대로다.
 
@@ -185,7 +185,7 @@ HTTP(게이트웨이에 마운트)는 클라이언트 사망을 못 보고 게�
 `status → mission(dry_run) → cancel` 왕복, 그리고 **CLI 를 kill 했을 때 estopd 저널에 `heartbeat_timeout` 이
 2.5초 안에** 남는 것.
 
-**☑ 구현 (2026-10-27)** — [piper_plugin/mcp.py](../plugin/piper_plugin/mcp.py), 콘솔 `piper-mcp`, 선택 의존
+**☑ 구현 (2026-10-27)** — [piper_plugin/mcp.py](../plugin-sdk/piper_plugin/mcp.py), 콘솔 `piper-mcp`, 선택 의존
 `piper_plugin[mcp]`(`mcp>=1.2` — v1 FastMCP·v2 MCPServer 둘 다 받는다), 저장소 루트 `.mcp.json`(토큰은
 `${PIPER_API_TOKEN:-}` 로 환경변수 참조). 핵심(`PiperMcp`·`HeartbeatPump`)은 SDK 없이 import 되고 테스트된다 —
 [test_piper_mcp.py](../backend/tests/test_piper_mcp.py). 설계와 같은 점: 도구 12개 = ext v1 1:1, heartbeat 는 도구가
@@ -335,8 +335,8 @@ tool_result·result)으로 바꿔 WS 로 흘리고 `--resume <session_id>` 로 �
 | `frontend/src/components/SystemMessages.tsx`·`SystemLogPanel.tsx` | [에이전트용 컨텍스트 복사] | 1 |
 | `backend/tests/test_agent_context.py` (신규) | 비밀 문자열 부재·절 순서 | 1 |
 | `.claude/skills/piper-plugin/SKILL.md`·`.claude/settings.json`(hooks)·`tools/hooks/plugin-check.sh`·`.gitignore`·`AGENTS.md` | 스킬·훅 | 2 |
-| `plugin/piper_plugin/__main__.py` | `check --json` | 2 |
-| `plugin/piper_plugin/mcp.py` (신규)·`plugin/pyproject.toml`(`[mcp]` extra, `piper-mcp`)·`.mcp.json` | MCP 서버 | 3 |
+| `plugin-sdk/piper_plugin/__main__.py` | `check --json` | 2 |
+| `plugin-sdk/piper_plugin/mcp.py` (신규)·`plugin-sdk/pyproject.toml`(`[mcp]` extra, `piper-mcp`)·`.mcp.json` | MCP 서버 | 3 |
 | `backend/app/routers/external.py` | 읽기 전용 다섯 | 4 |
 | `backend/app/routers/datasets.py`·`debug_logs.py` | `bundle`, 디버그 런 `keyframes/` | 5 |
 | `feature/external-api.md` §2·§4 | 표면 표에 읽기 전용 추가, "MCP 서버" 행을 이 문서로 | 3·4 |
