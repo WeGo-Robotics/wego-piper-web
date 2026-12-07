@@ -34,7 +34,7 @@ say "외부 패키지 (requirements-mac.txt)"
 "$UV" pip install -q --python "$PY" -r "$HERE/requirements-mac.txt" </dev/null
 
 # 로컬 패키지 — Linux install.sh 와 같은 목록·순서. 한 번에 넘겨야 서로를 이름(piper-shm 등)으로 찾는다
-PKGS="bus shm plugin robot cam rs so101 sim phase custom_policies
+PKGS="bus shm plugin-sdk robot cam rs so101 sim phase custom_policies
       vendor/wego_piper vendor/lerobot_robot_piper
       vendor/lerobot_robot_pipershm vendor/lerobot_camera_pipershm
       backend"
