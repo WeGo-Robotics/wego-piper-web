@@ -1,4 +1,4 @@
-"""직접 편집한 인자(`/inference/start-custom`)의 `--action-space`·`--delta-spec`·`--target-spec` 을 **wrapper 가 읽는 대로** 읽나.
+"""직접 편집한 인자(`/inference/start-custom`)의 `--action-space`·`--delta-spec`·`--target-spec`·`--extra-policies` 를 **wrapper 가 읽는 대로** 읽나.
 
 검사가 띄어 쓴 첫 값만 봤다. argparse 는 `--flag=값` 도 받고 같은 플래그가 여럿이면 **마지막 것**을 쓰고
 줄여 쓴 플래그까지 알아들으므로, 검사한 것과 다른 것이 돌 수 있었다. 액션 공간이 어긋나면 팔이 영점 자세로
@@ -25,6 +25,7 @@ _REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO / "wrapper"))
 import target_input as W  # noqa: E402
 from delta_action import DeltaRestorer  # noqa: E402
+from policy_slots import parse_extra  # noqa: E402
 
 # joint2 는 학습 상한이 없다 — 데이터가 한 프레임짜리 에피소드뿐이면 변환기가 None 으로 둔다
 DELTA = {"delta_names": ["joint1.pos", "joint2.pos"], "clamp": {"joint1.pos": 3.0, "joint2.pos": None}}
@@ -68,8 +69,11 @@ def ckpt(tmp_path, monkeypatch):
 
     home = tmp_path / "lerobot"
     monkeypatch.setattr(settings, "lerobot_dir", home)
+    made: dict[str, str] = {}
 
     def make(kind: str) -> str:
+        if kind in made:
+            return made[kind]
         meta = home / f"org/x_{kind}" / "meta"
         meta.mkdir(parents=True)
         (meta / "info.json").write_text("{}")
@@ -80,7 +84,8 @@ def ckpt(tmp_path, monkeypatch):
         c = tmp_path / kind / "pretrained_model"
         c.mkdir(parents=True)
         (c / "train_config.json").write_text(json.dumps({"dataset": {"repo_id": f"org/x_{kind}", "root": None}}))
-        return str(c)
+        made[kind] = str(c)
+        return made[kind]
     return make
 
 
@@ -279,7 +284,107 @@ def test_the_trained_spec_still_starts(ckpt, flags):
     assert _start(ckpt("target"), flags) == ""
 
 
-# ── 4. 줄여 쓴 플래그 ────────────────────────────────────────────────────
+# ── 4. 더 올린 정책 ──────────────────────────────────────────────────────
+# 버스로 바꾸는 순간 그 정책이 돈다 — 첫 정책과 같은 사고가 난다. wrapper 는 표식만 대조하므로 절대 체크포인트와
+# 첫 실행(표식이 아직 없다)은 여기서만 잡힌다.
+
+def _with_extra(ckpt, *items, raw=None) -> str:
+    """첫 정책은 절대 체크포인트 그대로 두고 `--extra-policies` 만 고친다."""
+    value = raw if raw is not None else json.dumps(list(items))
+    return _start(ckpt("plain"), ["--extra-policies", value])
+
+
+def _slot(path, name="b", **kw):
+    return {"name": name, "path": path, **kw}
+
+
+@pytest.mark.parametrize("kind, fields", [
+    ("delta", {}),                                                    # 빠지면 wrapper 는 절대로 읽는다
+    ("delta", {"action_space": "absolute", "delta_spec": DELTA}),
+    ("delta", {"action_space": "", "delta_spec": DELTA}),
+    ("plain", {"action_space": "delta_v1", "delta_spec": DELTA}),
+])
+def test_an_extra_policy_runs_in_its_own_action_space(ckpt, kind, fields):
+    path = ckpt(kind)
+    read = parse_extra(json.dumps([_slot(path, **fields)]), "main")[0]["action_space"]
+    assert read != A.resolve(Path(path))["action_space"], "wrapper 가 이렇게 읽지 않는다 — 시험이 틀렸다"
+    assert "정책 b 의 액션 공간이 어긋납니다" in _with_extra(ckpt, _slot(path, **fields))
+
+
+@pytest.mark.parametrize("delta_spec, word", [
+    (None, "b.delta_spec (--extra-policies) 이 없습니다"),
+    ({**DELTA, "delta_names": ["joint1.pos"]}, "채널이 학습과 다릅니다"),
+    ({**DELTA, "clamp": {**DELTA["clamp"], "joint1.pos": 9.0}}, "낮추기만"),
+    (json.dumps(DELTA), "읽을 수 없습니다"),                         # 문자열로 적었다 — wrapper 는 객체로 쓴다
+])
+def test_an_extra_delta_policy_keeps_its_channels_and_limits(ckpt, delta_spec, word):
+    fields = {"action_space": "delta_v1", **({"delta_spec": delta_spec} if delta_spec is not None else {})}
+    detail = _with_extra(ckpt, _slot(ckpt("delta"), **fields))
+    assert word in detail and "--extra-policies" in detail
+
+
+@pytest.mark.parametrize("kind, target_spec, word", [
+    ("target", None, "b.target_spec (--extra-policies) 이 없습니다"),
+    ("target", OTHER, "학습 사양과 다릅니다"),
+    ("target", {**SPEC, "aspect": 0.5625}, "학습 사양과 다릅니다"),
+    ("plain", SPEC, "받지 않는데"),
+])
+def test_an_extra_target_policy_keeps_its_spec(ckpt, kind, target_spec, word):
+    fields = {"target_spec": target_spec} if target_spec is not None else {}
+    assert word in _with_extra(ckpt, _slot(ckpt(kind), **fields))
+
+
+def test_an_extra_policy_whose_dataset_is_gone_is_refused(ckpt, tmp_path):
+    ckpt("plain")                                                     # lerobot_dir 를 잡는다
+    gone = tmp_path / "gone" / "pretrained_model"
+    gone.mkdir(parents=True)
+    (gone / "train_config.json").write_text(json.dumps({"dataset": {"repo_id": "org/lost_delta", "root": None}}))
+    assert "찾을 수 없어" in _with_extra(ckpt, _slot(str(gone)))
+
+
+def test_an_extra_policy_with_a_broken_checkpoint_is_refused(ckpt, monkeypatch):
+    bad = ckpt("delta")
+    monkeypatch.setattr(M, "checkpoint_dim_problem", lambda p: "차원이 어긋납니다" if p == bad else None)
+    assert "차원이 어긋납니다" in _with_extra(ckpt, _slot(bad, action_space="delta_v1", delta_spec=DELTA))
+
+
+@pytest.mark.parametrize("raw", ["{깨짐", "{}", "[1]", '"x"'])
+def test_unreadable_extra_policies_are_refused_before_the_devices(ckpt, raw):
+    """wrapper 도 로봇을 만들기 전에 죽지만, 그 전에 팔을 준비하고 리셋할 이유가 없다."""
+    assert "--extra-policies 를 읽을 수 없습니다" in _with_extra(ckpt, raw=raw)
+
+
+def test_the_last_extra_policies_is_the_one_checked(ckpt):
+    good = json.dumps([_slot(ckpt("delta"), action_space="delta_v1", delta_spec=DELTA)])
+    bad = json.dumps([_slot(ckpt("delta"))])
+    assert "어긋납니다" in _start(ckpt("plain"), ["--extra-policies", good, f"--extra-policies={bad}"])
+    assert _start(ckpt("plain"), ["--extra-policies", bad, f"--extra-policies={good}"]) == ""
+
+
+@pytest.mark.parametrize("items", [
+    [],
+    [_slot("{plain}")],
+    [_slot("{plain}", action_space="absolute")],
+    [_slot("{delta}", action_space="delta_v1", delta_spec=DELTA)],
+    [_slot("{delta}", action_space="delta_v1", delta_spec={**DELTA, "clamp": {"joint1.pos": 1.0}})],
+    [_slot("{target}", target_spec=SPEC)],
+    [_slot("{delta}", "b", action_space="delta_v1", delta_spec=DELTA), _slot("{target}", "c", target_spec=SPEC)],
+])
+def test_extra_policies_written_as_the_gateway_writes_them_still_start(ckpt, items):
+    items = [{**x, "path": ckpt(x["path"].strip("{}"))} for x in items]
+    assert _with_extra(ckpt, *items) == ""
+    for x, read in zip(items, parse_extra(json.dumps(items), "main")):
+        assert read["action_space"] == A.resolve(Path(x["path"]))["action_space"]
+
+
+def test_the_gateway_writes_what_start_custom_accepts(ckpt):
+    """`/inference/start` 가 싣는 `--extra-policies` 를 그대로 넣으면 지나간다 — 검사가 자기 출력을 막지 않는다."""
+    extras = [{"name": n, "path": ckpt(k), "space": A.resolve(Path(ckpt(k))), "target": B.resolve(Path(ckpt(k))),
+               "start_pose": None, "reads": {}} for n, k in (("b", "delta"), ("c", "target"), ("d", "plain"))]
+    assert _with_extra(ckpt, raw=M._extra_policies_arg(extras)) == ""
+
+
+# ── 5. 줄여 쓴 플래그 ────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("wrapper, full, short", [
     ("lerobot_wrapper.py", ["--policy-path", "a", "--robot-type", "t", "--robot-port", "p"], extra)
