@@ -77,6 +77,28 @@ def unknown_message(info: dict) -> str:
             f"수 없어 목표 칸을 만들 수 없습니다. 시작하지 않습니다 — 데이터셋을 되돌리세요")
 
 
+def spec_problem(raw: str, info: dict, flag: str = "--target-spec") -> str | None:
+    """손으로 고친 `--target-spec` 을 판정(`resolve`)과 대조한다. 돌리면 안 되면 거절 이유, 되면 None.
+
+    빈 값은 wrapper 도 "사양 없음" 으로 읽는다. 비교하는 셋은 wrapper 의 `same_spec` 과 같다 — 첫 실행에는 표식이
+    없어 wrapper 가 대조할 것이 없다. `flag` 는 문장에 쓸 자리 이름이다(`action_space.spec_problem` 과 같다).
+    """
+    wanted = info.get("input") == TARGET_V1
+    if wanted and not raw:
+        return (f"이 체크포인트는 목표 위치를 입력으로 받는데 인자에 {flag} 이 없습니다. "
+                f"편집 전 명령의 {flag} 을 그대로 두세요")
+    if raw and not wanted:
+        return f"이 체크포인트는 목표 위치를 입력으로 받지 않는데 인자에 {flag} 이 있습니다. {flag} 을 지우세요"
+    if not raw:
+        return None
+    try:
+        given = json.loads(raw)
+        same = all(given.get(k) == info["spec"].get(k) for k in ("names", "freqs", "aspect"))
+    except (ValueError, AttributeError):
+        same = False
+    return None if same else f"{flag} 이 이 체크포인트의 학습 사양과 다릅니다. 편집 전 명령의 {flag} 을 그대로 두세요"
+
+
 def target_dims(info: dict) -> int:
     """state 뒤에 붙은 목표 칸 수. 목표 입력이 아니면 0."""
     return len((info.get("spec") or {}).get("names") or []) if info.get("input") == TARGET_V1 else 0

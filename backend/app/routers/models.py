@@ -694,6 +694,48 @@ def _arm_flag_values(args: list[str]) -> list[str] | None:
     return [port] if port else []
 
 
+def _extra_policies_problem(raw: str) -> str | None:
+    """직접 편집한 `--extra-policies` 를 정책마다 첫 정책과 같은 규칙으로 대조한다. 돌리면 안 되면 거절 이유.
+
+    wrapper(`_check_slot_markers`)는 표식만 대조한다 — 절대 체크포인트와 첫 실행(표식이 아직 없다)은 여기서만
+    잡힌다. 칸을 읽는 규칙은 wrapper 의 `policy_slots.parse_extra` 와 같다(빈 액션 공간 = 절대). 이름·카메라·액션
+    길이처럼 wrapper 가 로봇을 만들기 전에 거절하는 것은 그쪽에 둔다.
+    """
+    if not raw:
+        return None
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        items = None
+    if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
+        return "--extra-policies 를 읽을 수 없습니다 — 정책 객체의 JSON 배열이어야 합니다. 편집 전 명령의 --extra-policies 를 그대로 두세요"
+    for x in items:
+        name, path = str(x.get("name") or ""), str(x.get("path") or "")
+        if not path:
+            continue                                   # wrapper 가 로봇을 만들기 전에 거절한다
+        if problem := checkpoint_dim_problem(path):
+            return problem
+        info = action_space.resolve(Path(path))
+        if info["action_space"] == action_space.UNKNOWN:
+            return action_space.unknown_message(info)
+        given = x.get("action_space") or action_space.ABSOLUTE
+        if given != info["action_space"]:
+            return (f"정책 {name} 의 액션 공간이 어긋납니다 — 체크포인트는 {info['action_space']}, "
+                    f"--extra-policies 에는 {given}. 편집 전 명령의 --extra-policies 를 그대로 두세요")
+        if info["action_space"] == action_space.DELTA_V1 and (problem := action_space.spec_problem(
+                json.dumps(x["delta_spec"]) if x.get("delta_spec") else "", info["spec"] or {},
+                flag=f"{name}.delta_spec (--extra-policies)")):
+            return problem
+        tinfo = target_input.resolve(Path(path))
+        if tinfo["input"] == target_input.UNKNOWN:
+            return target_input.unknown_message(tinfo)
+        if problem := target_input.spec_problem(
+                json.dumps(x["target_spec"]) if x.get("target_spec") else "", tinfo,
+                flag=f"{name}.target_spec (--extra-policies)"):
+            return problem
+    return None
+
+
 @router.post("/inference/start")
 async def start_inference(body: InferenceStartRequest):
     require_idle(Activity.INFERENCE)
@@ -837,24 +879,11 @@ async def start_inference_custom(body: InferenceStartCustomRequest):
         tinfo = target_input.resolve(Path(ckpt))
         if tinfo["input"] == target_input.UNKNOWN:
             raise HTTPException(400, target_input.unknown_message(tinfo))
-        raw_spec = _flag_value(body.args, "--target-spec")   # 빈 값은 wrapper 도 "사양 없음" 으로 읽는다
-        wanted = tinfo["input"] == target_input.TARGET_V1
-        if wanted and not raw_spec:
-            raise HTTPException(400, "이 체크포인트는 목표 위치를 입력으로 받는데 인자에 --target-spec 이 없습니다. "
-                                     "편집 전 명령의 --target-spec 을 그대로 두세요")
-        if raw_spec and not wanted:
-            raise HTTPException(400, "이 체크포인트는 목표 위치를 입력으로 받지 않는데 인자에 --target-spec 이 있습니다. "
-                                     "--target-spec 을 지우세요")
-        if raw_spec:
-            try:
-                given = json.loads(raw_spec)
-                # wrapper 의 `same_spec` 과 같은 셋. 첫 실행에는 표식이 없어 wrapper 가 대조할 것이 없다
-                same = all(given.get(k) == tinfo["spec"].get(k) for k in ("names", "freqs", "aspect"))
-            except (ValueError, AttributeError):
-                same = False
-            if not same:
-                raise HTTPException(400, "--target-spec 이 이 체크포인트의 학습 사양과 다릅니다. "
-                                         "편집 전 명령의 --target-spec 을 그대로 두세요")
+        if problem := target_input.spec_problem(_flag_value(body.args, "--target-spec"), tinfo):
+            raise HTTPException(400, problem)
+    # 더 올린 정책도 같은 규칙 — 버스로 바꾸는 순간 그 정책이 돈다
+    if problem := _extra_policies_problem(_flag_value(body.args, "--extra-policies")):
+        raise HTTPException(400, problem)
 
     # ⚠ **카메라는 `/inference/start` 와 같은 길로 준비한다.** 예전에는 전송 방식을 안 보고 전부 끊었다 —
     # `shm` 에서는 추론이 읽을 카메라도, 추론과 상관없는 카메라(바코드·검출)도 같이 죽는다.

@@ -90,8 +90,10 @@ def resolve(ckpt: Path) -> dict:
     return {"action_space": ABSOLUTE, "spec": None, "dataset": repo_id, "source": "default"}
 
 
-def spec_problem(raw: str, trained: dict) -> str | None:
+def spec_problem(raw: str, trained: dict, flag: str = "--delta-spec") -> str | None:
     """손으로 고친 `--delta-spec` 을 학습 사양과 대조한다. 돌리면 안 되면 거절 이유, 되면 None.
+
+    `flag` 는 문장에 쓸 자리 이름 — 더 올린 정책이면 `--extra-policies` 안의 그 정책 칸이다.
 
     wrapper 의 표식 대조는 액션 공간만 본다 — 채널·상한을 고친 것은 여기서만 잡힌다.
 
@@ -101,28 +103,28 @@ def spec_problem(raw: str, trained: dict) -> str | None:
       그대로 보낸다. 음수·NaN 은 wrapper 의 `np.clip` 이 모든 스텝을 그 값으로 만든다.
     """
     if not raw:
-        return "이 체크포인트는 델타 액션인데 인자에 --delta-spec 이 없습니다. 편집 전 명령의 --delta-spec 을 그대로 두세요"
+        return f"이 체크포인트는 델타 액션인데 인자에 {flag} 이 없습니다. 편집 전 명령의 {flag} 을 그대로 두세요"
     try:
         given = json.loads(raw)
     except ValueError:
         given = None
     if not isinstance(given, dict) or not isinstance(given.get("clamp") or {}, dict):
-        return "--delta-spec 을 읽을 수 없습니다. 편집 전 명령의 --delta-spec 을 그대로 두세요"
+        return f"{flag} 을 읽을 수 없습니다. 편집 전 명령의 {flag} 을 그대로 두세요"
     names, asked = list(trained.get("delta_names") or []), given.get("delta_names")
     if asked != names:
-        return (f"--delta-spec 의 델타 채널이 학습과 다릅니다 — 학습 {names}, 인자 {asked}. "
-                f"편집 전 명령의 --delta-spec 을 그대로 두세요")
+        return (f"{flag} 의 델타 채널이 학습과 다릅니다 — 학습 {names}, 인자 {asked}. "
+                f"편집 전 명령의 {flag} 을 그대로 두세요")
     limits = given.get("clamp") or {}
     for name in names:
         was, now = (trained.get("clamp") or {}).get(name), limits.get(name)
         if now is None:
             if was is None:
                 continue
-            return f"--delta-spec 의 상한은 학습 값보다 낮추기만 할 수 있습니다 — {name}: 학습 {was}, 인자 없음"
+            return f"{flag} 의 상한은 학습 값보다 낮추기만 할 수 있습니다 — {name}: 학습 {was}, 인자 없음"
         if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now) or now < 0:
-            return f"--delta-spec 의 상한은 0 이상의 수여야 합니다 — {name}: {now}"
+            return f"{flag} 의 상한은 0 이상의 수여야 합니다 — {name}: {now}"
         if was is not None and now > was:
-            return f"--delta-spec 의 상한은 학습 값보다 낮추기만 할 수 있습니다 — {name}: 학습 {was}, 인자 {now}"
+            return f"{flag} 의 상한은 학습 값보다 낮추기만 할 수 있습니다 — {name}: 학습 {was}, 인자 {now}"
     return None
 
 
