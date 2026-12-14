@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../services/api'
-import { useT } from '../i18n'
+import { fmt, useT } from '../i18n'
 import { useSystemMessage } from '../components/SystemMessages'
 import { useWebSocket, type WsMessage } from '../hooks/useWebSocket'
 import { useLiveFrames } from '../hooks/useCameraLive'
@@ -180,7 +180,7 @@ export default function PluginDetailPage() {
                 className="px-3 py-1 text-sm rounded bg-neutral-700 hover:bg-neutral-600 text-neutral-200 disabled:opacity-50">{t('재시작')}</button>
             </>
           ) : (
-            <button onClick={() => void start()} disabled={busy || !!info?.error}
+            <button onClick={() => void start()} disabled={busy || !!info?.error || info?.compat?.ok === false}
               className="px-3 py-1 text-sm rounded bg-neutral-700 hover:bg-green-600 text-white disabled:opacity-50">{t('시작')}</button>
           )}
           {m?.ui && (
@@ -198,12 +198,22 @@ export default function PluginDetailPage() {
       {info?.error && (
         <div className="rounded border border-red-800 bg-red-950/40 p-3 text-sm text-red-300 break-all">{info.error}</div>
       )}
+      {info?.compat?.ok === false && (
+        <div className="rounded border border-red-800 bg-red-950/40 p-3 text-sm text-red-300">
+          {info.compat.message} — {t('게이트웨이를 올리거나 이 게이트웨이에 맞는 플러그인 버전을 설치하라')}
+        </div>
+      )}
       {m && (
         <div className="flex items-center gap-3 flex-wrap text-xs text-neutral-500">
           <span className="font-mono">{name} · v{m.version}{info?.bundled ? ` · ${t('번들')}` : ''}</span>
           {m.resources.gpu && <span className="px-1.5 py-0.5 rounded bg-amber-900/60 text-amber-300">GPU</span>}
           {m.mission && <span className="px-1.5 py-0.5 rounded bg-indigo-900/60 text-indigo-300">{t('미션')}</span>}
           <ScopeBadges permissions={m.permissions} />
+          {info?.install && (
+            <span className="font-mono" title={info.install.kind === 'zip' ? (info.install.file ?? 'zip') : (info.install.path ?? '')}>
+              {t('설치 {when} · {hash}', { when: fmt.dateTime(info.install.at * 1000, { hour12: false }), hash: info.install.hash.slice(0, 12) })}
+            </span>
+          )}
           {info?.state === 'error' && <span className="text-red-400">{t('마지막 실행이 실패했다 — 로그 탭을 보라')}</span>}
           {(info?.instance || !info?.bundled) && !running && (
             <button onClick={() => void remove()} className="ml-auto text-neutral-600 hover:text-red-400">{info?.instance ? t('인스턴스 삭제') : t('삭제')}</button>

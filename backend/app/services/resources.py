@@ -12,6 +12,7 @@
 import logging
 import shutil
 import subprocess
+import sys
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,16 @@ def cuda_present() -> bool:
 
     return bool(glob.glob("/dev/nvidia[0-9]*") or glob.glob("/dev/nvhost-gpu")
                 or shutil.which("nvidia-smi"))
+
+
+def mps_present() -> bool:
+    """Apple GPU(MPS)를 쓸 수 있는 기계인가 — Apple 실리콘 Mac (feature/mac-host.md §4-6).
+
+    torch 를 import 하지 않는다(게이트웨이가 가볍게 묻는다). Intel Mac 과 Mac 의 Linux VM(도커)은
+    아니다 — 도커 컨테이너 안에는 MPS 가 없다."""
+    import platform
+
+    return platform.system() == "Darwin" and platform.machine() == "arm64"
 
 
 def gpus() -> list[dict]:
@@ -84,6 +95,8 @@ _prev_cpu: tuple[int, int] | None = None
 def cpu_pct() -> float | None:
     """전체 코어 평균 CPU 사용률(%). 직전 호출 이후 구간 기준. 못 읽으면 None."""
     global _prev_cpu
+    if sys.platform == "darwin":
+        return _cpu_pct_psutil()
     try:
         with open("/proc/stat") as f:
             parts = f.readline().split()
@@ -104,6 +117,23 @@ def cpu_pct() -> float | None:
     if dt <= 0:
         return None
     return round(((total - idle) - prev[0]) / dt * 100, 1)
+
+
+_psutil_primed = False
+
+
+def _cpu_pct_psutil() -> float | None:
+    """macOS 에는 /proc/stat 이 없다 — psutil 의 같은 뜻(직전 호출 이후 구간). 첫 호출은 기준점만 잡고 None."""
+    global _psutil_primed
+    try:
+        import psutil
+    except ImportError:
+        return None
+    v = psutil.cpu_percent(interval=None)
+    if not _psutil_primed:
+        _psutil_primed = True
+        return None
+    return round(v, 1)
 
 
 def disk(path: str) -> dict | None:

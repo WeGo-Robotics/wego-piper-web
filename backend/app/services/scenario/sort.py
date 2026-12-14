@@ -119,12 +119,16 @@ def generate(ctx: Context) -> Generated:
 
     order_idx = {i.id: n for n, i in enumerate(ctx.catalog)}
 
-    def rule_key(p: tuple[str, str]):
+    def near_key(p: tuple[str, str]):
+        """로봇에서 가까운 순, 같으면 `Board.tie_key`(왼쪽·위쪽부터), 그래도 같으면 물체 목록 순."""
         t, c = p
-        d = board.dist_to_robot(c)
+        return (board.dist_to_robot(c), board.tie_key(c), order_idx[t])
+
+    def rule_key(p: tuple[str, str]):
         if ctx.fields["order_rule"] == "nearest":
-            return (d, board.tie_key(c), order_idx[t])
-        return (order_idx[t], d, board.tie_key(c))
+            return near_key(p)
+        t, c = p
+        return (order_idx[t], board.dist_to_robot(c), board.tie_key(c))
 
     def pick(p: tuple[str, str]) -> dict:
         return {"obj": p[0], "cell": p[1], "dest": rules[p[0]]["dest"]}
@@ -324,10 +328,14 @@ def generate(ctx: Context) -> Generated:
         in_zones: list[tuple[str, str]] = []
         pos = 0
         while remaining:
-            if target_by == "instruction":
-                p = pick_least(remaining, lambda p: (order.score((pos, p[0])), target.score(p)), rng)
-            else:
+            if target_by == "rule":
                 p = min(remaining, key=rule_key)
+            elif ctx.fields["pick_order"] == "nearest":
+                # 지시문은 그대로 종류를 말한다 — 빈손·바로잡기 변형도 그대로 쓴다. 순서 규칙의 "가까운 순" 과
+                # 집는 것은 같지만, 그쪽은 지시문 모드 전용 변형이 꺼진다.
+                p = min(remaining, key=near_key)
+            else:
+                p = pick_least(remaining, lambda p: (order.score((pos, p[0])), target.score(p)), rng)
             eps.append(episode(remaining, in_zones, [pick(p)], rules[p[0]]["task"], reset=pos == 0))
             order.add((pos, p[0]))
             remaining.remove(p)

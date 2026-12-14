@@ -115,7 +115,9 @@ export default function PluginsPage() {
 
   const installZip = async (file: File) => {
     await install(async (replace) => {
-      const res = await fetch(`/api/plugins/install/zip${replace ? '?replace=true' : ''}`, { method: 'POST', body: file })
+      // 파일 이름은 설치 기록에만 남는다 — 본문이 raw 라 따라가지 않는다
+      const q = new URLSearchParams({ filename: file.name, ...(replace ? { replace: 'true' } : {}) })
+      const res = await fetch(`/api/plugins/install/zip?${q}`, { method: 'POST', body: file })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) throw Object.assign(new Error(tb((body as { detail?: string }).detail) || `HTTP ${res.status}`), { status: res.status })
       return body as PluginInfo
@@ -160,6 +162,7 @@ export default function PluginsPage() {
           {plugins.map((p) => {
             const m = p.manifest
             const running = isRunning(p.state)
+            const incompatible = p.compat?.ok === false
             const kvPreview = m?.outputs.state.slice(0, 2).map((s) => [s.label || s.key, p.kv?.[s.key]] as const)
               .filter(([, v]) => v !== undefined && v !== null) ?? []
             return (
@@ -174,12 +177,14 @@ export default function PluginsPage() {
                   </div>
                   {m?.resources.gpu && <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-900/60 text-amber-300">GPU</span>}
                   {m?.mission && <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-900/60 text-indigo-300">{t('미션')}</span>}
+                  {incompatible && <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-900/60 text-red-300">{t('호환 안 됨')}</span>}
                 </div>
                 {p.error ? (
                   <p className="text-xs text-red-300 break-all">{p.error}</p>
                 ) : (
                   <p className="text-xs text-neutral-400 line-clamp-2">{m?.description}</p>
                 )}
+                {incompatible && <p className="text-xs text-red-300">{p.compat?.message}</p>}
                 {m && <ScopeBadges permissions={m.permissions} />}
                 {kvPreview.length > 0 && (
                   <div className="text-xs text-neutral-300 flex gap-3 flex-wrap">
@@ -215,7 +220,7 @@ export default function PluginsPage() {
                   </div>
                 )}
                 <div className="flex items-center gap-2 pt-1">
-                  <button onClick={() => void toggle(p)} disabled={busy !== null || !!p.error}
+                  <button onClick={() => void toggle(p)} disabled={busy !== null || !!p.error || (incompatible && !running)}
                     className={`px-3 py-1 text-sm rounded text-white disabled:opacity-50 ${running ? 'bg-neutral-700 hover:bg-red-600' : 'bg-neutral-700 hover:bg-green-600'}`}>
                     {running ? t('정지') : t('시작')}
                   </button>

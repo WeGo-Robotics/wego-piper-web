@@ -42,12 +42,6 @@ from piper_bus.client import Bus, self_report
 # 장치 확장(feature/pika.md §2)은 옆 파일 — 이 데몬은 스크립트로 돌아 daemons/ 가 패키지가 아니다
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import unitd_ext as X  # noqa: E402
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] unitd: %(message)s",
-    stream=sys.stdout,
-)
 logger = logging.getLogger("unitd")
 
 REPO = Path(__file__).resolve().parents[1]
@@ -697,6 +691,14 @@ def serve(bus: Bus, hub: UnitHub) -> None:
 
 
 def main() -> int:
+    # ⚠ 모듈 자리에 두지 않는다 — 게이트웨이가 로그 파서를 쓰려고 이 모듈을 import 한다(`services/syslog._unitd`). 거기서
+    #   루트 로거를 잡으면 **게이트웨이 로그가 전부 "unitd:" 로 찍힌다**(Mac 실측 2026-11-30).
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] unitd: %(message)s",
+        stream=sys.stdout,
+    )
+
     def _bye(signum, _frame):
         global _running
         _running = False

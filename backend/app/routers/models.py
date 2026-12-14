@@ -80,13 +80,13 @@ async def remove_model_path(body: PathRequest):
 # ⚠ `GET /{model_id:path}` 보다 **앞**에 있어야 한다 — 뒤에 두면 `inference/devices` 가 모델 id 로 읽힌다
 @router.get("/inference/devices")
 async def inference_devices():
-    """로컬 추론이 쓸 수 있는 장치. 화면이 GPU 없는 기계에서 CUDA 를 못 고르게 한다.
+    """로컬 추론이 쓸 수 있는 장치. 화면이 GPU 없는 기계에서 CUDA 를, Mac 이 아닌 기계에서 MPS 를 못 고르게 한다.
 
     **로컬 모드에만 해당한다** — 서버(gRPC) 모드의 장치는 서버 기계의 것이라 여기서 알 수 없다.
     """
     from app.services import resources
 
-    return {"cuda": resources.cuda_present()}
+    return {"cuda": resources.cuda_present(), "mps": resources.mps_present()}
 
 
 # ⚠ 이것도 `GET /{model_id:path}` 보다 **앞**에 있어야 한다 — 뒤에 있을 때는 "Model not found"(404) 가 나갔고,
@@ -212,6 +212,15 @@ def _build_args_for(body, robot_type: str, robot_port: str | None) -> list[str]:
     # 전송 방식에 맞는 드라이버로 바꾼다. **여기서 바꿔야** 미리보기와 실행이 같다 —
     # 한쪽에만 걸면 화면에 보이는 명령이 실제로 도는 것과 달라진다.
     robot_type = resolve_robot_type(robot_type)
+    # ⚠ **이 기계에 없는 MPS 로 로컬 wrapper 를 띄우지 않는다.** 화면은 선택지를 꺼 두지만 CLI 직접 편집·프리셋·
+    #   외부 API 는 화면을 안 거친다 — 미리보기와 실행이 이 함수를 같이 타니 여기 한 곳에서 막는다. 서버 모드는 정책
+    #   서버가 Mac 에 있을 수 있어(이 기계에선 모른다) 막지 않는다.
+    if body.device == "mps" and body.inference_mode != "server":
+        from app.services import resources
+
+        if not resources.mps_present():
+            raise HTTPException(400, "이 기계에는 MPS(Apple GPU)가 없습니다 — Apple 실리콘 Mac 에서 돌리거나, "
+                                     "서버 모드로 Mac 에 띄운 정책 서버를 쓰세요")
     cameras = build_cameras_json(body.camera_mapping)
     # 액션 공간 — 두 모드 모두 먼저 본다. 서버 모드에 델타를 걸면 미리보기에서부터 거절된다
     space = _action_space_for(body)
@@ -583,8 +592,8 @@ class InferenceStartRequest(BaseModel):
     params: dict = {}
     inference_mode: str = "local"  # "local" | "server"
     # 정책을 올릴 장치. 로컬은 wrapper `--device`, 서버는 `--policy-device` 로 간다.
-    # 기본은 예전 그대로 cuda — GPU 가 없는 기계에서는 사람이 cpu 를 고른다.
-    device: Literal["cuda", "cpu"] = "cuda"
+    # 기본은 예전 그대로 cuda — GPU 가 없는 기계에서는 사람이 cpu 를, Mac 이면 mps 를 고른다(화면이 내려 준다).
+    device: Literal["cuda", "mps", "cpu"] = "cuda"
     server_address: str = "127.0.0.1:8088"
     policy_type: str = "act"
     actions_per_chunk: int = 100
@@ -608,7 +617,7 @@ class InferencePreviewRequest(BaseModel):
     robot_ports: list[str] = []
     camera_mapping: dict[str, str] = {}
     inference_mode: str = "local"
-    device: Literal["cuda", "cpu"] = "cuda"
+    device: Literal["cuda", "mps", "cpu"] = "cuda"
     server_address: str = "127.0.0.1:8088"
     policy_type: str = "act"
     aggregate_fn: str = "weighted_average"
@@ -640,13 +649,13 @@ class InferenceStartCustomRequest(BaseModel):
     args: list[str]  # 직접 편집된 CLI 인자 리스트
 
 
-def _flag_value(args: list[str], *flags: str) -> str:
-    """직접 편집한 추론 인자에서 값을 찾는다 (`--flag v` · `--flag=v` 둘 다). 없으면 빈 문자열.
+def _flag_value(args: list[str], *flags: str, default: str = "") -> str:
+    """직접 편집한 추론 인자에서 값을 찾는다 (`--flag v` · `--flag=v` 둘 다). 없으면 `default`.
 
     같은 플래그가 여럿이면 **마지막 것** — wrapper 의 argparse 가 그걸 쓴다. 다르게 읽으면 여기서
-    검사하고 준비한 것과 다른 것이 돈다.
+    검사하고 준비한 것과 다른 것이 돈다. 줄여 쓴 이름(`--action`)은 wrapper 가 거절한다(`allow_abbrev=False`).
     """
-    found = ""
+    found = default
     for i, a in enumerate(args):
         for flag in flags:
             if a == flag and i + 1 < len(args):
@@ -683,6 +692,48 @@ def _arm_flag_values(args: list[str]) -> list[str] | None:
         return ports
     port = _flag_value(args, "--robot-port")
     return [port] if port else []
+
+
+def _extra_policies_problem(raw: str) -> str | None:
+    """직접 편집한 `--extra-policies` 를 정책마다 첫 정책과 같은 규칙으로 대조한다. 돌리면 안 되면 거절 이유.
+
+    wrapper(`_check_slot_markers`)는 표식만 대조한다 — 절대 체크포인트와 첫 실행(표식이 아직 없다)은 여기서만
+    잡힌다. 칸을 읽는 규칙은 wrapper 의 `policy_slots.parse_extra` 와 같다(빈 액션 공간 = 절대). 이름·카메라·액션
+    길이처럼 wrapper 가 로봇을 만들기 전에 거절하는 것은 그쪽에 둔다.
+    """
+    if not raw:
+        return None
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        items = None
+    if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
+        return "--extra-policies 를 읽을 수 없습니다 — 정책 객체의 JSON 배열이어야 합니다. 편집 전 명령의 --extra-policies 를 그대로 두세요"
+    for x in items:
+        name, path = str(x.get("name") or ""), str(x.get("path") or "")
+        if not path:
+            continue                                   # wrapper 가 로봇을 만들기 전에 거절한다
+        if problem := checkpoint_dim_problem(path):
+            return problem
+        info = action_space.resolve(Path(path))
+        if info["action_space"] == action_space.UNKNOWN:
+            return action_space.unknown_message(info)
+        given = x.get("action_space") or action_space.ABSOLUTE
+        if given != info["action_space"]:
+            return (f"정책 {name} 의 액션 공간이 어긋납니다 — 체크포인트는 {info['action_space']}, "
+                    f"--extra-policies 에는 {given}. 편집 전 명령의 --extra-policies 를 그대로 두세요")
+        if info["action_space"] == action_space.DELTA_V1 and (problem := action_space.spec_problem(
+                json.dumps(x["delta_spec"]) if x.get("delta_spec") else "", info["spec"] or {},
+                flag=f"{name}.delta_spec (--extra-policies)")):
+            return problem
+        tinfo = target_input.resolve(Path(path))
+        if tinfo["input"] == target_input.UNKNOWN:
+            return target_input.unknown_message(tinfo)
+        if problem := target_input.spec_problem(
+                json.dumps(x["target_spec"]) if x.get("target_spec") else "", tinfo,
+                flag=f"{name}.target_spec (--extra-policies)"):
+            return problem
+    return None
 
 
 @router.post("/inference/start")
@@ -816,33 +867,23 @@ async def start_inference_custom(body: InferenceStartCustomRequest):
         info = action_space.resolve(Path(ckpt))
         if info["action_space"] == action_space.UNKNOWN:
             raise HTTPException(400, action_space.unknown_message(info))
-        flagged = (body.args[body.args.index("--action-space") + 1]
-                   if "--action-space" in body.args[:-1] else action_space.ABSOLUTE)
+        flagged = _flag_value(body.args, "--action-space", default=action_space.ABSOLUTE)
         if flagged != info["action_space"]:
             raise HTTPException(400, f"액션 공간이 어긋납니다 — 체크포인트는 {info['action_space']}, 인자는 {flagged}. "
                                      f"편집 전 명령의 --action-space·--delta-spec 을 그대로 두세요")
+        # 채널·상한도 — 표식은 액션 공간만 대조해서 wrapper 가 못 막는다. 채널 하나를 빼면 그 관절이 영점으로 간다
+        if info["action_space"] == action_space.DELTA_V1 and (
+                problem := action_space.spec_problem(_flag_value(body.args, "--delta-spec"), info["spec"] or {})):
+            raise HTTPException(400, problem)
         # 목표 입력도 — 사양을 빼면 wrapper 가 길이로 막지만, 다른 사양으로 바꾸면 목표가 엉뚱한 칸에 들어간다
         tinfo = target_input.resolve(Path(ckpt))
         if tinfo["input"] == target_input.UNKNOWN:
             raise HTTPException(400, target_input.unknown_message(tinfo))
-        has_flag = "--target-spec" in body.args[:-1]
-        wanted = tinfo["input"] == target_input.TARGET_V1
-        if wanted and not has_flag:
-            raise HTTPException(400, "이 체크포인트는 목표 위치를 입력으로 받는데 인자에 --target-spec 이 없습니다. "
-                                     "편집 전 명령의 --target-spec 을 그대로 두세요")
-        if has_flag and not wanted:
-            raise HTTPException(400, "이 체크포인트는 목표 위치를 입력으로 받지 않는데 인자에 --target-spec 이 있습니다. "
-                                     "--target-spec 을 지우세요")
-        if has_flag:
-            try:
-                given = json.loads(body.args[body.args.index("--target-spec") + 1])
-                same = (given.get("names") == tinfo["spec"].get("names")
-                        and given.get("freqs") == tinfo["spec"].get("freqs"))
-            except (ValueError, AttributeError):
-                same = False
-            if not same:
-                raise HTTPException(400, "--target-spec 이 이 체크포인트의 학습 사양과 다릅니다. "
-                                         "편집 전 명령의 --target-spec 을 그대로 두세요")
+        if problem := target_input.spec_problem(_flag_value(body.args, "--target-spec"), tinfo):
+            raise HTTPException(400, problem)
+    # 더 올린 정책도 같은 규칙 — 버스로 바꾸는 순간 그 정책이 돈다
+    if problem := _extra_policies_problem(_flag_value(body.args, "--extra-policies")):
+        raise HTTPException(400, problem)
 
     # ⚠ **카메라는 `/inference/start` 와 같은 길로 준비한다.** 예전에는 전송 방식을 안 보고 전부 끊었다 —
     # `shm` 에서는 추론이 읽을 카메라도, 추론과 상관없는 카메라(바코드·검출)도 같이 죽는다.

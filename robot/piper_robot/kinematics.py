@@ -166,20 +166,29 @@ def endpoint_xyz(q_rad: np.ndarray, geom: "Geometry | None" = None) -> np.ndarra
     return link_transforms(q_rad, g)[:, g.tip_index, :3, 3]
 
 
-def lowest_z(q_rad: np.ndarray, geom: "Geometry | None" = None) -> np.ndarray:
+def lowest_z(q_rad: np.ndarray, geom: "Geometry | None" = None, tool=None) -> np.ndarray:
     """팔 전체에서 **가장 낮은 점**의 높이 (T,), base_link 기준 m.
 
     그리퍼까지 포함한다 — 바닥에 먼저 닿는 것이 그리퍼다. 덮개 반지름을 빼므로
     실제보다 **낮게** 나온다: 틀리는 방향이 안전한 쪽이다.
+
+    `tool` 은 팔 끝에 단 외부 그리퍼다(`end_effector.Tool`). 구워 둔 PIPER 그리퍼의
+    점은 그대로 두고 **더한다** — 외부 그리퍼가 더 짧아도 안전한 쪽으로만 틀린다.
     """
-    g = geometry()
-    tf = link_transforms(q_rad)
+    g = geom or geometry()
+    tf = link_transforms(q_rad, g)
     # 점의 월드 z = (그 링크 회전의 z행)·p + (그 링크 원점의 z)
     out = np.full(len(tf), np.inf)
     for k, pts in g.by_link:
         z = tf[:, k, 2, :3] @ pts.T + tf[:, k, 2, 3][:, None]
         np.minimum(out, z.min(axis=1), out=out)
-    return out - g.radius
+    out -= g.radius
+    if tool is not None:
+        pts, radius = tool.spheres
+        k = g.tip_index
+        z = tf[:, k, 2, :3] @ pts.T + tf[:, k, 2, 3][:, None] - radius
+        np.minimum(out, z.min(axis=1), out=out)
+    return out
 
 
 def norm_to_rad(state: np.ndarray) -> np.ndarray:

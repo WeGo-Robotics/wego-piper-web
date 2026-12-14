@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  piper-rsd — RealSense 데몬. **root** 로 돈다 (feature/mac-host.md §4-4).
+  macOS 의 librealsense 는 USB 전원 상태를 바꾸려고 root 를 요구한다(실측 2026-11-04: 일반 사용자는
+  `failed to set power state`·segfault). 그래서 이 유닛만 /Library/LaunchDaemons 에 둔다.
+
+  설치기가 @@로 감싼 자리를 채운다. 직접 쓰지 않는다.
+    @@PYTHON@@     데몬 venv 의 python
+    @@REPO@@       저장소 경로
+    @@SHM_DIR@@    piper-shm 이 부팅 때 만드는 RAM 디스크 (1777, noowners)
+    @@LOG_DIR@@    로그 디렉토리
+  launchd 에는 After= 가 없다 — redis·RAM 디스크가 아직이면 rsd 가 exit 1 하고 KeepAlive 가 10초 뒤 다시 띄운다.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.wego.piper.rsd</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@@PYTHON@@</string>
+    <string>@@REPO@@/daemons/rsd.py</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PIPER_REDIS_URL</key>
+    <string>redis://127.0.0.1:6379/0</string>
+    <key>PIPER_SHM_DIR</key>
+    <string>@@SHM_DIR@@</string>
+    <key>PYTHONUNBUFFERED</key>
+    <string>1</string>
+    <!-- root 가 사용자 소유의 환경·저장소에 __pycache__ 를 만들면 그 안은 root 소유라 사용자가 못 지운다 (제거기가 멈췄다, 2026-12-04) -->
+    <key>PYTHONDONTWRITEBYTECODE</key>
+    <string>1</string>
+  </dict>
+  <key>KeepAlive</key>
+  <true/>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- 안 달면 App Nap·타이머 병합으로 백그라운드 타이머가 늘어진다 (§4-5) -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <!-- root 가 만드는 세그먼트를 로그인 사용자가 읽는다 — 0644 는 세그먼트가 fchmod 로 못박지만 umask 도 맞춘다 -->
+  <key>Umask</key>
+  <integer>18</integer>
+  <key>StandardOutPath</key>
+  <string>@@LOG_DIR@@/piper-rsd.log</string>
+  <key>StandardErrorPath</key>
+  <string>@@LOG_DIR@@/piper-rsd.log</string>
+</dict>
+</plist>

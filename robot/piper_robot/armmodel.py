@@ -62,10 +62,16 @@ class Solution:
 class ArmModel:
     """한 팔의 FK·IK. 지오메트리 파일 하나에서 전부 나온다."""
 
-    def __init__(self, name: str, geom: K.Geometry, limits: np.ndarray) -> None:
+    def __init__(self, name: str, geom: K.Geometry, limits: np.ndarray, tool=None) -> None:
         self.name = name
         self.geom = geom
         self.limits = limits
+        #: 팔 끝에 단 외부 그리퍼(`end_effector.Tool`). 있으면 FK·IK 의 말단이 **집게 중심**이다
+        self.tool = tool
+
+    def with_tool(self, tool) -> "ArmModel":
+        """같은 팔에 그리퍼를 단 모델. `None` 이면 자기 자신 — `load` 는 캐시라 고쳐 쓰면 모두가 바뀐다."""
+        return self if tool is None else ArmModel(self.name, self.geom, self.limits, tool)
 
     # ── 만들기 ──
 
@@ -118,9 +124,9 @@ class ArmModel:
         return int((self.geom.qidx >= 0).sum())
 
     def fk(self, q_rad: np.ndarray) -> np.ndarray:
-        """관절각 → 말단 4x4."""
-        return K.link_transforms(np.atleast_2d(q_rad), self.geom)[
-            0, self.geom.tip_index]
+        """관절각 → 말단 4x4. 외부 그리퍼가 달려 있으면 집게 중심이다."""
+        T = K.link_transforms(np.atleast_2d(q_rad), self.geom)[0, self.geom.tip_index]
+        return T if self.tool is None else T @ self.tool.T
 
     def end_pose(self, q_rad: np.ndarray) -> dict[str, int]:
         """관절각 → SDK 단위 6D 자세."""
@@ -128,7 +134,7 @@ class ArmModel:
 
     def lowest_z(self, q_rad: np.ndarray) -> float:
         """이 자세에서 팔의 최저점 (m). 바닥 검사에 쓴다."""
-        return float(K.lowest_z(np.atleast_2d(q_rad), self.geom)[0])
+        return float(K.lowest_z(np.atleast_2d(q_rad), self.geom, self.tool)[0])
 
     def near_gimbal_lock(self, q_rad: np.ndarray) -> bool:
         return K.near_gimbal_lock(q_rad, self.geom)
@@ -145,10 +151,17 @@ class ArmModel:
 
     def ik(self, target: np.ndarray, seed: np.ndarray) -> Solution:
         """말단 4x4 → 관절각. **`seed` 에서 출발한다** — 이어짐이 거기서 나온다."""
-        r = K.ik(target, seed, self.limits, geom=self.geom, weights=self.weights,
+        tool = self.tool
+        flange = target if tool is None else target @ np.linalg.inv(tool.T)
+        r = K.ik(flange, seed, self.limits, geom=self.geom, weights=self.weights,
                  tol_mm=self.tol_mm, tol_deg=self.tol_deg)
-        return Solution(bool(r["ok"]), np.asarray(r["q"]), int(r["iters"]),
-                        float(r["pos_mm"]), float(r["rot_deg"]))
+        q = np.asarray(r["q"])
+        pos_mm = float(r["pos_mm"])
+        if tool is not None:
+            # ⚠ 잔차는 **집게 중심에서** 잰다. 플랜지에서 자세가 1° 남으면 190mm 앞에서는 3.3mm 다 —
+            #   플랜지 값을 그대로 주면 부르는 쪽이 실제보다 잘 맞은 줄 안다
+            pos_mm = float(np.linalg.norm(self.fk(q)[:3, 3] - target[:3, 3]) * 1000.0)
+        return Solution(bool(r["ok"]), q, int(r["iters"]), pos_mm, float(r["rot_deg"]))
 
     def home(self) -> np.ndarray:
         """시드가 없을 때의 출발점. 한계의 가운데다 — 어느 가지에도 안 치우친다."""

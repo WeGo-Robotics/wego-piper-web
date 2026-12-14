@@ -176,6 +176,9 @@ class RelaySession:
         self._ik_iters = 0
         self._leader_model = None
         self._follower_model = None
+        #: 바닥 검사용 모델 — 외부 그리퍼가 달렸으면 그 끝까지 본다(feature/pika.md §6).
+        #: ⚠ IK 에는 안 쓴다: 리더의 **손목** 자세를 옮기는 모드라, 집게 중심으로 풀면 그만큼 밀린다
+        self._floor_model = None
         #: POSE 모드에서 왜 안 보내고 있나. 화면이 그대로 보여준다.
         self._blocked = ""
         # ── 크로스 모델 (SO-101 리더 등) — 정합(클러치) 상태 ──
@@ -284,6 +287,10 @@ class RelaySession:
                     from piper_robot.armmodel import ArmModel
                     self._leader_model = ArmModel.load(leader_arm)
                     self._follower_model = ArmModel.load(follower_arm)
+                    self._floor_model = self._follower_model
+                    if follower_arm == "piper":
+                        from app.services import end_effector
+                        self._floor_model = end_effector.model_for(follower)
                     # ⚠ 쓰기 경로는 아직 **PIPER 전용**이다 — 명령 세그먼트가
                     #   PIPER 6축+그리퍼다. 관절 수가 같은 팔로워만 실린다.
                     why = _transport_mismatch(self._follower_model)
@@ -597,7 +604,7 @@ class RelaySession:
         #    (온보드 IK 를 쓰던 때는 몰라서 리더 자세로 대신 봤다.)
         floor = _call("get_safety") or {}
         if floor.get("enabled") and floor.get("min_z_cm") is not None:
-            low_cm = below_floor(fm, sol.q, ref, float(floor["min_z_cm"]))
+            low_cm = below_floor(self._floor_model or fm, sol.q, ref, float(floor["min_z_cm"]))
             if low_cm is not None:
                 self._block(f"팔로워가 바닥 한계 아래로 갑니다 "
                             f"({low_cm:.1f}cm < {floor['min_z_cm']}cm)")

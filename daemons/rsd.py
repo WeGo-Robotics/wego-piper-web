@@ -24,6 +24,7 @@ lease 협상도, `_release_all_cameras()` 같은 해제 춤도 필요 없다
 환경변수: `PIPER_REDIS_URL`
 """
 
+import faulthandler
 import logging
 import os
 import signal
@@ -61,6 +62,10 @@ _METHODS = {
     # 쓰는 곳이 없으면 일정 시간 뒤 닫는다 — 카메라별 옵션 (유휴 자동 종료)
     "set_idle", "hold",
 }
+
+
+# 요청 하나가 이보다 오래 걸리면 스택을 남긴다 — 회색 카드 보정이 4초 안팎이라 넉넉히
+_STACK_DUMP_S = 15.0
 
 
 def heartbeat(bus: Bus, name: str, stop: threading.Event) -> None:
@@ -122,6 +127,10 @@ def serve(bus: Bus, hub: RealSenseHub) -> None:
         if method not in _METHODS:
             bus.rpc_reply(rid, False, error=f"알 수 없는 메서드: {method}")
             continue
+        # 요청 하나가 이만큼 넘게 안 끝나면 모든 스레드의 스택을 표준오류(유닛 로그)에 남긴다 — Mac D435 1080p 의 끊기가
+        # 두 번 멈췄는데(10초 넘게·40초 넘게, 실측 2026-12-04, 둘 다 첫 시도가 실패해 다시 연 연결 뒤) 로그엔 아무것도
+        # 없었다. 다시 나면 어디서 멈췄는지 남는다
+        faulthandler.dump_traceback_later(_STACK_DUMP_S, exit=False)
         try:
             result = getattr(hub, method)(*args)
             # tuple 은 JSON 에서 list 가 된다 — 호출부가 인덱싱하므로 그대로 둔다
@@ -129,6 +138,8 @@ def serve(bus: Bus, hub: RealSenseHub) -> None:
         except Exception as exc:
             logger.warning("%s 실패: %s", method, exc)
             bus.rpc_reply(rid, False, error=str(exc))
+        finally:
+            faulthandler.cancel_dump_traceback_later()
     stop.set()
 
 
@@ -144,6 +155,14 @@ def main() -> int:
     bus = Bus()
     if not bus.ping():
         logger.error("Redis 에 연결할 수 없습니다 (%s)", os.environ.get("PIPER_REDIS_URL", "기본값"))
+        return 1
+
+    # 세그먼트를 쓸 자리가 없으면 내려간다 — Mac 은 부팅 때 root 가 붙이는 RAM 디스크다 (piper_shm.dir_problem)
+    from piper_shm import dir_problem
+
+    bad = dir_problem()
+    if bad:
+        logger.error("세그먼트 디렉토리를 쓸 수 없습니다: %s", bad)
         return 1
 
     hub = RealSenseHub()
@@ -187,4 +206,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    code = main()
+    # ⚠ macOS 는 마지막 librealsense context 를 놓을 때 segfault 한다(piper_rs.hub._context) — 정리는 위에서
+    #   끝났으니 인터프리터 정리를 건너뛴다. 안 그러면 내려갈 때마다 크래시 리포트가 쌓인다
+    if sys.platform == "darwin":
+        logging.shutdown()
+        os._exit(code)
+    raise SystemExit(code)

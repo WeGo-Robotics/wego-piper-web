@@ -712,6 +712,75 @@ async def set_gripper_stroke(body: GripperStrokeRequest):
     return out
 
 
+# ── 끝단 — 외부 그리퍼 (feature/pika.md §6) ──
+
+
+@router.get("/grips")
+async def list_grips():
+    """고를 수 있는 외부 그리퍼 — 지금 상태가 오는 것과 장치 확장이 낸다고 선언한 것."""
+    import asyncio
+
+    from app.services import end_effector
+
+    return {"grips": await asyncio.to_thread(end_effector.grips)}
+
+
+@router.get("/end-effector")
+async def get_end_effector(iface: str):
+    """이 팔 끝에 무엇이 달렸나. `config` 가 null 이면 PIPER 그리퍼다."""
+    import asyncio
+
+    from app.services import end_effector
+
+    out = await asyncio.to_thread(end_effector.get, iface)
+    if out is None:
+        raise HTTPException(503, "로봇 데몬이 응답하지 않습니다 — 떠 있나요? (옛 버전이면 재시작하세요)")
+    if out.get("supported") is False:
+        raise HTTPException(404, "이 팔은 끝단 설정을 지원하지 않습니다")
+    return out
+
+
+class EndEffectorRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    iface: str
+    #: null = PIPER 그리퍼로 되돌린다
+    grip: str | None = None
+    stroke_mm: float | None = None
+    tcp_mm: list[float] | None = None
+
+
+@router.put("/end-effector")
+async def set_end_effector(body: EndEffectorRequest):
+    """외부 그리퍼를 달거나(grip·stroke_mm·tcp_mm) 떼어 낸다(grip=null).
+
+    ⚠ **팔을 움직이는 활동 중에는 거절한다** — 행정과 같은 이유다. 집게 중심은 바닥 필터와 IK 의 말단이기도 하다.
+    리더에는 안 단다: 리더의 그리퍼 자리는 사람이 쥔 핸들이다."""
+    import asyncio
+
+    from app.services import end_effector
+
+    arm = robot_manager.arms.get(body.iface)
+    if body.grip is not None and arm is not None and arm.role == "leader":
+        raise HTTPException(400, "외부 그리퍼는 팔로워에 답니다 — 리더의 그리퍼 자리는 사람이 쥐는 핸들입니다")
+    _refuse_while_the_arm_moves("끝단 설정")
+    cfg = None
+    if body.grip is not None:
+        # 설정 파일이 데몬마다 따로라(robotd · simd) 여기서 한 번 더 본다
+        owner = await asyncio.to_thread(end_effector.owner, body.grip)
+        if owner not in (None, body.iface):
+            raise HTTPException(409, f"{body.grip} 는 이미 {owner} 에 달려 있습니다")
+        cfg = {"kind": "external", "grip": body.grip, "stroke_mm": body.stroke_mm, "tcp_mm": body.tcp_mm}
+    out = await asyncio.to_thread(end_effector.set_, body.iface, cfg)
+    if out is None:
+        raise HTTPException(503, "로봇 데몬이 응답하지 않습니다 — 떠 있나요? (옛 버전이면 재시작하세요)")
+    if out.get("supported") is False:
+        raise HTTPException(404, "이 팔은 끝단 설정을 지원하지 않습니다")
+    if out.get("error"):
+        raise HTTPException(400, out["error"])
+    return out
+
+
 class GripperEndRequest(BaseModel):
     iface: str
     clear: bool = False

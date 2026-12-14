@@ -11,6 +11,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -25,6 +26,8 @@ REPO = Path(__file__).resolve().parents[1]
 _running = True
 
 _METHODS = {"scan", "attach", "release", "release_all", "estop", "info", "lost",
+            # 외부 그리퍼 (feature/pika.md §6)
+            "get_end_effector", "set_end_effector", "enable_torque", "disable_torque",
             "cube_pos", "reset_cube", "reset", "cube_from_view", "set_light", "go_to",
             # 탑뷰 높이 (feature/sim-topview-height.md)
             "camera_z", "set_camera_z", "camera_view",
@@ -53,9 +56,24 @@ def owns_segment(name: str) -> bool:
     return name.rsplit(".", 1)[0].startswith("sim_")
 
 
+def watch_estop(bus: Bus, hub: SimHub) -> None:
+    """E-stop 알림 → 외부 그리퍼의 모터를 끈다 (robotd `watch_estop` 과 같은 이유로 **우리가 듣는다**).
+
+    시뮬 팔에 **진짜 그리퍼**를 달 수 있게 된 뒤로 이 데몬도 움직이는 물건을 쥔다."""
+    for event in bus.estop_events():
+        try:
+            hit = hub.disable_grippers()
+        except Exception as exc:
+            logger.error("E-stop 그리퍼 끄기 실패: %s", exc)
+        else:
+            if hit:
+                logger.warning("E-stop(%s) → 외부 그리퍼 끔: %s", event.get("reason", "?"), hit)
+
+
 def serve(bus: Bus, hub: SimHub) -> None:
     global _running
     logger.info("시뮬 데몬 시작")
+    threading.Thread(target=watch_estop, args=(bus, hub), daemon=True, name="estop-watch").start()
     last_beat = 0.0
     from piper_cam.idle import tick_daemon
 

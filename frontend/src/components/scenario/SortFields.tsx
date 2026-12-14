@@ -84,6 +84,9 @@ export default function SortFields({
   const targetBy = String(fields.target_by ?? 'instruction')
   const rules = (fields.rules as SortRule[] | undefined) ?? []
   const noLanguage = language === false
+  // 거리가 같은 칸의 순서 — 로봇이 위·아래면 왼쪽부터, 왼쪽·오른쪽이면 위쪽부터 (`Board.tie_key`)
+  const side = board.robot_side ?? 'top'
+  const nearTie = side === 'top' || side === 'bottom' ? 'left' : 'up'
 
   // 정책이 지시문을 안 보면 지시문 모드를 쓸 수 없다 — 백엔드도 거절한다(같은 장면·다른 목표 = 모순 데이터)
   useEffect(() => {
@@ -144,8 +147,7 @@ export default function SortFields({
             onChange={e => setFields({ order_rule: e.target.value })}>
             <option value="type_priority">{t('물체 목록 순서대로 (같은 종류는 가까운 순)')}</option>
             <option value="nearest">
-              {(board.robot_side ?? 'top') === 'top' || board.robot_side === 'bottom'
-                ? t('로봇에서 가까운 순 (같으면 왼쪽부터)') : t('로봇에서 가까운 순 (같으면 위쪽부터)')}
+              {nearTie === 'left' ? t('로봇에서 가까운 순 (같으면 왼쪽부터)') : t('로봇에서 가까운 순 (같으면 위쪽부터)')}
             </option>
           </select>
         </label>
@@ -156,6 +158,22 @@ export default function SortFields({
           <h4 className="text-xs font-semibold text-neutral-400">{t('라운드 모양')}</h4>
           <Choice name="sortStyle" value="chain" current={style} onPick={v => setFields({ round_style: v })}
             title={t('연쇄')} desc={t('담은 것은 상자에 남고 다음 목표로 — 라운드 크기만큼 에피소드')} />
+          {style === 'chain' && (
+            <label className="block text-xs text-neutral-400 pl-6">{t('집는 순서')}
+              <select value={String(fields.pick_order ?? 'balanced')} className={input}
+                onChange={e => setFields({ pick_order: e.target.value })}>
+                <option value="balanced">{t('고르게 섞기 (기본)')}</option>
+                <option value="nearest">
+                  {nearTie === 'left' ? t('로봇에서 가까운 순 (같으면 왼쪽부터)') : t('로봇에서 가까운 순 (같으면 위쪽부터)')}
+                </option>
+              </select>
+              {fields.pick_order === 'nearest' && (
+                <span className="block mt-0.5 text-neutral-500">
+                  {t('먼 것을 집으러 가까운 것 위를 넘지 않는다. 다만 지시문이 늘 가장 가까운 것을 가리켜 장면만으로 답이 정해지므로, 모델이 지시문을 덜 볼 수 있다')}
+                </span>
+              )}
+            </label>
+          )}
           <Choice name="sortStyle" value="restore" current={style} onPick={v => setFields({ round_style: v })}
             title={t('같은 배치에서 목표만 바꾸기')}
             desc={t('담은 것을 되돌려 놓고 같은 배치에서 다른 것을 집는다 — 모델이 목표 입력을 무시하지 못하게')} />

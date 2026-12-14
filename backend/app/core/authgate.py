@@ -21,6 +21,7 @@
 | `/health` | 헬스체크는 컴포즈·감시가 본다 |
 | `/api/ext/v1/*` | 자기 Bearer 토큰이 이미 있다(`external.py`) |
 | `OPTIONS` | CORS 프리플라이트는 본 요청이 아니다 |
+| 프론트 정적 파일 | 게이트웨이가 dist 를 줄 때만(Mac). Linux 는 nginx 가 관문 앞에서 준다 — 같은 범위다 |
 """
 
 from __future__ import annotations
@@ -45,7 +46,13 @@ def _open(scope) -> bool:
     if scope.get("method") == "OPTIONS":
         return True
     path = scope.get("path", "")
-    return any(path.startswith(p) for p in OPEN_PREFIXES)
+    if any(path.startswith(p) for p in OPEN_PREFIXES):
+        return True
+    # 게이트웨이가 프론트까지 줄 때(Mac 네이티브) 그 정적 파일은 연다 — Linux 에서 nginx 가 관문 앞에서 주던 것과 같다.
+    # 로그인 화면이 이 SPA 다. 막으면 아무도 못 들어온다 (app/core/frontend.py)
+    from app.core import frontend
+
+    return frontend.SERVING and frontend.is_frontend_path(path)
 
 
 def _bearer(scope) -> str | None:

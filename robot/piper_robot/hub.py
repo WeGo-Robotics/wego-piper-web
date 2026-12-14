@@ -50,14 +50,63 @@ class RobotHub:
 
     def connect(self, iface: str) -> tuple[bool, str]:
         arm = self.arms.get(iface)
-        return arm.connect() if arm else (False, f"Unknown interface: {iface}")
+        if arm is None:
+            return False, f"Unknown interface: {iface}"
+        ok, msg = arm.connect()
+        if ok:
+            self._fit(arm)
+        return ok, msg
+
+    # ── 끝단 (외부 그리퍼, feature/pika.md §6) ──
+
+    def _fit(self, arm: Arm) -> None:
+        """설정대로 팔 끝을 잇는다 — 연결할 때와 설정이 바뀔 때. 저장소가 정본이고 `arm.ext` 는 그 결과다."""
+        from piper_robot import end_effector
+        from piper_robot.extgrip import ExternalGripper
+
+        cfg = end_effector.store().get(arm.iface)
+        old, arm.ext = arm.ext, (ExternalGripper(cfg) if cfg else None)
+        if old is not None:
+            old.close()
+
+    def get_end_effector(self, iface: str) -> dict:
+        from piper_robot import end_effector
+
+        arm = self.arms.get(iface)
+        if arm is None:
+            return {"iface": iface, "supported": False}
+        return {"iface": iface, "supported": True, "config": end_effector.store().get(iface),
+                "status": arm.ext.status() if arm.ext is not None else None}
+
+    def set_end_effector(self, iface: str, cfg: dict | None) -> dict:
+        """끝단을 바꾼다. **다음 읽기·명령부터** 그 그리퍼다.
+
+        ⚠ 정규화 값의 뜻이 바뀐다 — 움직이는 활동 중에 막는 것은 게이트웨이의 일이다(`set_gripper_stroke` 와 같다)."""
+        from piper_robot import end_effector, publish
+
+        arm = self.arms.get(iface)
+        if arm is None:
+            return {"iface": iface, "supported": False}
+        try:
+            end_effector.store().set(iface, cfg)
+        except (end_effector.EndEffectorError, OSError) as exc:
+            return {**self.get_end_effector(iface), "error": str(exc)}
+        self._fit(arm)
+        publish.arm_bridge_manager.refresh_tool(arm)
+        return self.get_end_effector(iface)
 
     def disconnect(self, iface: str) -> bool:
         arm = self.arms.get(iface)
         if arm is None:
             return False
         arm.disconnect()
+        self._unfit(arm)
         return True
+
+    def _unfit(self, arm: Arm) -> None:
+        old, arm.ext = arm.ext, None
+        if old is not None:
+            old.close()
 
     def release_all(self) -> bool:
         released = False
@@ -65,6 +114,7 @@ class RobotHub:
             if arm.connected:
                 arm.disconnect()
                 released = True
+            self._unfit(arm)
         return released
 
     def info(self, iface: str) -> dict:
@@ -364,6 +414,8 @@ class RobotHub:
         arm = self.arms.get(iface)
         if arm is None:
             return {"ok": False, "error": f"{iface} 를 모릅니다"}
+        if joint == "gripper" and arm.ext is not None:
+            return {"ok": False, "error": "외부 그리퍼를 단 팔입니다 — 그리퍼 영점은 그 장치의 확장 화면에서 합니다"}
         return arm.set_hardware_zero(joint)
 
     # ── 안전 설정 ──
@@ -401,6 +453,13 @@ class RobotHub:
         데드맨(연결 끊김)은 반대로 그 자리에 선다 — `safety.filter_goal` 참고.
         """
         done, skipped = [], []
+        # 외부 그리퍼가 **먼저**다 — shm 한 번이라 CAN 이 막혀 있어도 즉시 나간다
+        for arm in list(self.arms.values()):
+            try:                                # 여기서 새면 아래 토크 차단까지 못 간다
+                if arm.ext is not None:
+                    arm.ext.disable()
+            except Exception as exc:
+                logger.error("%s 외부 그리퍼 끄기 실패: %s", getattr(arm, "iface", "?"), exc)
         for iface, arm in list(self.arms.items()):
             # ⚠ **마스터 팔은 건드리지 않는다.**
             #

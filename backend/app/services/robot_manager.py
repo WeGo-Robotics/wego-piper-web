@@ -567,9 +567,16 @@ class SimArmInfo(ArmInfo):
         return True
 
     def enable_torque(self) -> bool:
+        # 시뮬 팔에는 토크가 없다. 외부 그리퍼를 달았으면 E-stop 잠금이 여기서 풀린다 (feature/pika.md §6)
+        from app.services import sim_robot_client as sim
+
+        sim.call("enable_torque", self.iface)
         return True
 
     def disable_torque(self) -> bool:
+        from app.services import sim_robot_client as sim
+
+        sim.call("disable_torque", self.iface)
         return True
 
     def go_parking(self, target: dict | None = None) -> bool:

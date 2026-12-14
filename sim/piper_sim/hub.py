@@ -90,6 +90,7 @@ class SimHub:
         if b and b.running:
             raise SimError(f"{name} 은 이미 연결돼 있습니다")
         b = SimArmBridge(name, self._world())
+        self._fit(b)
         b.start()
         self.bridges[name] = b
         return self.info(name)
@@ -98,7 +99,71 @@ class SimHub:
         b = self.bridges.pop(arm_name, None)
         if b is not None:
             b.stop()
+            if b.ext is not None:
+                b.ext.close()
+                b.ext = None
         return b is not None
+
+    # ── 끝단 (외부 그리퍼, feature/pika.md §6) — robotd 와 같은 동사·같은 모듈 ──
+
+    def _store(self):
+        from piper_robot import end_effector
+
+        return end_effector.store(end_effector.SIM_PATH)
+
+    def _fit(self, b: SimArmBridge) -> None:
+        from dataclasses import replace
+
+        from piper_robot import end_effector
+        from piper_robot.extgrip import ExternalGripper
+
+        cfg = self._store().get(b.arm_name)
+        old, b.ext = b.ext, (ExternalGripper(cfg) if cfg else None)
+        if old is not None:
+            old.close()
+        b.safety = replace(b.safety, tool=end_effector.tool_of(cfg))
+
+    def get_end_effector(self, arm_name: str) -> dict:
+        b = self.bridges.get(arm_name)
+        if b is None:
+            return {"iface": arm_name, "supported": False}
+        return {"iface": arm_name, "supported": True, "config": self._store().get(arm_name),
+                "status": b.ext.status() if b.ext is not None else None}
+
+    def set_end_effector(self, arm_name: str, cfg: dict | None) -> dict:
+        from piper_robot.end_effector import EndEffectorError
+
+        b = self.bridges.get(arm_name)
+        if b is None:
+            return {"iface": arm_name, "supported": False}
+        try:
+            self._store().set(arm_name, cfg)
+        except (EndEffectorError, OSError) as exc:
+            return {**self.get_end_effector(arm_name), "error": str(exc)}
+        self._fit(b)
+        return self.get_end_effector(arm_name)
+
+    def enable_torque(self, arm_name: str) -> bool:
+        """시뮬 팔에는 토크가 없다 — 외부 그리퍼의 E-stop 잠금을 푸는 자리다(실팔과 같은 손짓)."""
+        b = self.bridges.get(arm_name)
+        if b is not None and b.ext is not None:
+            b.ext.enable()
+        return b is not None
+
+    def disable_torque(self, arm_name: str) -> bool:
+        b = self.bridges.get(arm_name)
+        if b is not None and b.ext is not None:
+            b.ext.disable()
+        return b is not None
+
+    def disable_grippers(self) -> list[str]:
+        """E-stop — 외부 그리퍼의 모터만 끈다. 시뮬 팔은 데드맨이 세운다."""
+        hit = []
+        for a, b in list(self.bridges.items()):
+            if b.ext is not None:
+                b.ext.disable()
+                hit.append(a)
+        return hit
 
     def release_all(self) -> bool:
         for a in list(self.bridges):
@@ -204,6 +269,10 @@ class SimHub:
             old[1].set()
             old[0].join(timeout=1.0)
         w = self._world()
+        if b.ext is not None:
+            b.ext.enable()                       # 파킹은 잠금을 풀고 간다 (robotd go_parking 과 같다)
+            if "gripper" in norm_goal:
+                b.ext.send_um(b.ext.stroke_um * float(norm_goal["gripper"]) / 100.0)
         stop = threading.Event()
         self._ramp_result[arm_name] = None
 

@@ -7,7 +7,7 @@
 > `self.arm()`(shm 상태 구독·발행자 재시작 추종), 범위 `robot.read`(말단 자세), 상세의 팔 선택기.
 > 1단계: `services/plugins.py`·`core/plugin_scopes.py`·`routers/plugins.py`(`/api/plugins/*`), authgate 의
 > Bearer 분기, `Activity.PLUGIN`·`PLUGIN_GPU`, 번들 `plugins/hello`.
-> 2단계: SDK [`plugin/piper_plugin`](../plugin/piper_plugin/)(`Plugin`·`MissionPlugin`·`Decision`·`robot`·`camera`·
+> 2단계: SDK [`plugin-sdk/piper_plugin`](../plugin-sdk/piper_plugin/)(`Plugin`·`MissionPlugin`·`Decision`·`robot`·`camera`·
 > `detections`), `piper-plugin new|check|run` + 템플릿 셋, 번들 `detect-and-start`·`zone-guard`,
 > [plugins/README.md](../plugins/README.md), 검출 페이로드·JPEG 인코딩이 SDK 로 합쳐짐,
 > `GET /api/models/inference/policy`, 명령 큐(`commands` → `on_command`).
@@ -110,6 +110,8 @@ Python, 시퀀스는 데이터"로([episode-orchestrator](episode-orchestrator.m
    깔면 그게 통째로 사라졌다. 코딩 에이전트가 "고치고 다시 깔기" 를 가장 자주 돌기 때문이다(§7-2).
    의존은 바뀐 것만 무효로 한다 — `python:` 이 바뀌면 venv 삭제, `requirements.txt` 만 바뀌면 `.deps-ok`
    만 삭제(둘 다 시작이 409 로 [의존 설치] 를 다시 요구). 도는 인스턴스가 하나라도 있으면 409.
+   **이 저장소 밖(별도 git 저장소)에서 만드는 길** — SDK 배포·호환 선언 `requires`·`pack`/`push`·로봇 없이
+   돌리기 — 은 [plugin-external-repo.md](plugin-external-repo.md). 출처는 거기서도 이 둘뿐이다.
 3. **별도 프로세스.** yolod 와 같이 `make_process("piper-plugin-<name>")`. 플러그인이
    죽어도 게이트웨이는 산다. 동시 실행 가능(플러그인마다 소유자 하나).
 4. **SDK 는 선택.** `piper_plugin` 패키지(bus·shm 와 같은 설치 패키지)가 편의를 주지만,
@@ -182,6 +184,9 @@ resources:
 
 ui: false                              # ui/ (정적 폴더) | server (소켓에 HTTP 서버) — §8-2. 있으면 "UI 보기" 버튼이 생긴다
 
+requires:                              # (선택) 게이트웨이 버전 조건 — 범위 밖이면 설치·시작 거절 (plugin-external-repo.md §3-2)
+  piper: ">=0.5.30"                    # 따옴표 필수(PEP 440). 플러그인은 게이트웨이에 깔린 SDK 로 돈다
+
 outputs:                               # 화면 위젯 힌트 — 없어도 버스에 있는 것은 다 보인다
   previews: ["det_watch"]              # bus put_preview 이름
   detections: ["watch"]                # bus put_detections 이름
@@ -231,7 +236,8 @@ ext API 를 재사용하지 않는 이유: 그 계약은 외부 소비자를 모
   `requirements.txt` 를 깐다 — 무거운 것은 상속, 플러그인 고유 의존만 추가. `python: venv-isolated` 는
   시스템 패키지를 **상속하지 않는다** — 다른 torch 버전·TensorRT·특정 CUDA 빌드처럼
   게이트웨이의 것과 충돌하는 의존이 있을 때. 토치를 다시 까는 수 GB 와 시간을 먹으므로
-  카드가 설치 전에 그 사실을 말한다. 설치는 화면
+  카드가 설치 전에 그 사실을 말한다. 단 SDK 세 패키지만은 isolated 도 **게이트웨이 것을 링크로 잇고**
+  그 의존만 venv 에 깐다 — 플러그인이 SDK 를 따로 깔 수는 없다([plugin-external-repo.md](plugin-external-repo.md) §3-3). 설치는 화면
   버튼 + 로그 스트림(학습 설치와 같은 UX). PyPI 가 안 닿는 호스트는 실패를 보여 주고
   `system` 으로 돌 수 있으면 돈다.
 - **자원 제한**: 유닛이면 `systemd-run -p MemoryMax= -p CPUQuota=` 로 매니페스트의
@@ -590,7 +596,7 @@ SDK 는 `wrapper/` 처럼 lerobot 을 import 하지 않는다. 의존은 `piper_
 | `backend/app/routers/plugins.py` (신규) | `/api/plugins/*` |
 | `backend/app/services/exclusivity.py` | `Activity.PLUGIN` + LABELS + ESTOP_TARGETS + STOPPERS |
 | `backend/app/core/config.py` | `plugins_dir` |
-| `plugin/` (신규 설치 패키지 `piper_plugin`) | SDK(`Plugin`·`MissionPlugin`·`Decision`·`detector`·`detections`) + `__main__`(`new`·`check`·`run`) + 템플릿(`mission`·`loop`·`detector`, 정적 UI 틀에 E-stop 버튼) + `serve_ui` |
+| `plugin-sdk/` (신규 설치 패키지 `piper_plugin` — 처음 이름은 `plugin/`, 2026-12-07 `plugins/` 와 헷갈려 개명) | SDK(`Plugin`·`MissionPlugin`·`Decision`·`detector`·`detections`) + `__main__`(`new`·`check`·`run`) + 템플릿(`mission`·`loop`·`detector`, 정적 UI 틀에 E-stop 버튼) + `serve_ui` |
 | `plugins/README.md` (신규) | 에이전트·사람이 함께 읽는 계약 요약·금지 사항·검증 순서 (§7-2) |
 | `plugins/detect-and-start/`, `plugins/zone-guard/`, `plugins/ui-demo/` (신규) | 예제 — 저장소에 두고 설치 시 데이터 루트로 복사 |
 | `plugins/recycling/` (신규 번들) | 분리수거 루프 — 오케스트레이터 1단계의 플러그인판 (§12) |
@@ -601,7 +607,7 @@ SDK 는 `wrapper/` 처럼 lerobot 을 import 하지 않는다. 의존은 `piper_
 | `backend/app/routers/models.py` | `GET /api/models/inference/policy` — 정책 종류(`takes_language`)를 플러그인이 묻는 길 |
 | `plugins/detector/` (신규 번들) | yolod 의 플러그인판 — 모델 목록 × 카메라 목록, 한 프로세스 (§13) |
 | ~~`daemons/yolod.py`~~ | **삭제** (3b). `_payload`·`detections_text`·`_model_meta` 는 SDK 로 |
-| `daemons/detector_loader.py` → `plugin/piper_plugin/detector.py` | 이동. `yolo_prelabel.py` 가 SDK 에서 import |
+| `daemons/detector_loader.py` → `plugin-sdk/piper_plugin/detector.py` | 이동. `yolo_prelabel.py` 가 SDK 에서 import |
 | `bus/piper_bus/contract.py`, `client.py` | `YOLO_META` → `VISION_META_PREFIX:<publisher>`, `put/get_vision_meta(publisher)`, `vision_meta_names()` |
 | `backend/app/routers/vision.py` | `_yolod_pm` 삭제. `start·stop·status` 는 플러그인 `detector` 위의 얇은 호환층(한 릴리스), `models·segments·snapshot·judge·detections·preview` 는 그대로 |
 | `frontend/src/pages/YoloDemoPage.tsx`, `VisionPage.tsx` | 상태·메타를 **발행자별**로 그린다. 시작/정지는 플러그인 API 로 |

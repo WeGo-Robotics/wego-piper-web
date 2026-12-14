@@ -22,7 +22,7 @@ FROM piper-web-base:${BASE_TAG}
 # 세그먼트를 읽고 같은 큐로 말해야 하므로 계약 패키지는 여기에도 들어간다.
 COPY bus/ /tmp/pkg/bus/
 COPY shm/ /tmp/pkg/shm/
-COPY plugin/ /tmp/pkg/plugin/
+COPY plugin-sdk/ /tmp/pkg/plugin-sdk/
 COPY robot/ /tmp/pkg/robot/
 COPY phase/ /tmp/pkg/phase/
 # custom_policies: 배포명 `lerobot_policy_piper` (ACT-S·SmolVLA-S·ACT-DINOv3) — lerobot-train 이 접두사로 자동 import 한다 (feature/act-s.md §2)
@@ -47,7 +47,7 @@ COPY sim/ /tmp/pkg/sim/
 # timm 은 custom_policies 의 의존성이다(ACT-DINOv3 백본) — `--no-deps` 라 따로 깐다. 순수 파이썬 3MB 이고
 # 의존성(torch·torchvision·huggingface_hub·safetensors)은 이미 있어 여기서도 `--no-deps` 다.
 # 핀은 학습 이미지(deploy/train/install-stack.sh)와 같아야 한다 — test_train_image.py 가 대조한다.
-RUN pip install --no-deps /tmp/pkg/bus /tmp/pkg/shm /tmp/pkg/plugin /tmp/pkg/robot /tmp/pkg/phase /tmp/pkg/custom_policies \
+RUN pip install --no-deps /tmp/pkg/bus /tmp/pkg/shm /tmp/pkg/plugin-sdk /tmp/pkg/robot /tmp/pkg/phase /tmp/pkg/custom_policies \
         /tmp/pkg/so101 /tmp/pkg/cam /tmp/pkg/sim \
     && pip install --no-deps "timm==1.0.30" \
     && pip install redis \

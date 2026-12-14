@@ -292,6 +292,7 @@ class DeviceWatch:
         # USB 가 커널에서 멈췄으면 **먼저** 말한다 — 아래 경보들은 그 증상이다.
         out += self._usb()
         out += self._robots()
+        out += self._grippers()
         out += self._cameras()
         # 조명 경보도 같은 목록에 합류한다 — add/clear 전이, WS 방송, 재연결 시
         # 목록 재조회까지 전부 공짜로 얻는다 (feature/lighting-watch.md §5).
@@ -328,6 +329,18 @@ class DeviceWatch:
             logger.debug("USB 정지 조회 실패: %s", exc)
         self._usb_alerts = alerts
         return list(alerts)
+
+    def _grippers(self) -> list[Alert]:
+        """외부 그리퍼(feature/pika.md §6) — 시작할 때 막지만 **도는 중에** 빠질 수 있다. 팔은 계속 가고
+        그리퍼 값만 멈춰서, 말하지 않으면 녹화가 끝난 뒤에야 안다."""
+        try:
+            from app.services import end_effector
+
+            return [Alert("robot", f"grip:{iface}", iface, "gripper", text)
+                    for iface, text in end_effector.alert_texts()]
+        except Exception as exc:
+            logger.debug("외부 그리퍼 조회 실패: %s", exc)
+            return []
 
     def _robots(self) -> list[Alert]:
         from app.services.robot_manager import (

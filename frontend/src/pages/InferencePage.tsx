@@ -161,6 +161,9 @@ function CollapsibleCard({ title, storageKey, defaultOpen = true, children }: {
   )
 }
 
+// 정책을 올릴 장치 — 백엔드 `InferenceStartRequest.device` 와 같은 값들
+type InferenceDevice = 'cuda' | 'mps' | 'cpu'
+const asInferenceDevice = (v: string | null): InferenceDevice => (v === 'cpu' || v === 'mps' ? v : 'cuda')
 type ReadyArm = { iface: string; role: string; side?: string | null; config: Record<string, unknown> }
 type ValidationResult = {
   valid: boolean; errors: string[]; warnings: string[]; robot_joints?: number
@@ -197,24 +200,26 @@ export default function InferencePage() {
     localStorage.setItem('piper.infer.cameraProfile', v)
   }
   const [validation, setValidation] = useState<ValidationResult | null>(null)
+  // 미리보기 전용 — 시작은 이 문자열이 아니라 위 설정으로 `/inference/start` 를 부른다
   const [cliArgs, setCliArgs] = useState<string>('')
-  const [cliEdited, setCliEdited] = useState(false)
   const [inferenceMode, setInferenceMode] = useState<'local' | 'server'>('local')
   // 정책을 올릴 장치. 기계마다 다른 값이라 프리셋(params)에 넣지 않고 따로 기억한다.
-  const [device, setDevice] = useState<'cuda' | 'cpu'>(() =>
-    localStorage.getItem('piper_inference_device') === 'cpu' ? 'cpu' : 'cuda')
-  // 이 기계에서 CUDA 를 쓸 수 있나. null = 아직/모름(막지 않는다). 한 번만 묻는다 — 폴링 없음
-  const [cudaAvailable, setCudaAvailable] = useState<boolean | null>(null)
+  const [device, setDevice] = useState<InferenceDevice>(() =>
+    asInferenceDevice(localStorage.getItem('piper_inference_device')))
+  // 이 기계에서 CUDA·MPS 를 쓸 수 있나. null = 아직/모름(막지 않는다). 한 번만 묻는다 — 폴링 없음
+  const [localDevices, setLocalDevices] = useState<{ cuda: boolean; mps: boolean } | null>(null)
   useEffect(() => {
-    api.get<{ cuda: boolean }>('/models/inference/devices')
-      .then((r) => setCudaAvailable(r.cuda)).catch(() => {})
+    api.get<{ cuda: boolean; mps?: boolean }>('/models/inference/devices')
+      .then((r) => setLocalDevices({ cuda: r.cuda, mps: r.mps ?? false })).catch(() => {})
   }, [])
-  // 로컬 모드에서 GPU 가 없는데 CUDA 가 골라져 있으면 CPU 로 내린다. 저장하지는 않는다 —
-  // 사람이 고른 값을 지우지 않고, GPU 가 생기면(서버 모드 포함) 원래 선택이 그대로다
-  const noLocalGpu = cudaAvailable === false && inferenceMode === 'local'
+  // 로컬 모드에서 이 기계에 없는 장치가 골라져 있으면 있는 것으로 내린다(Mac 이면 MPS, 아니면 CPU).
+  // 저장하지는 않는다 — 사람이 고른 값을 지우지 않고, 장치가 생기면(서버 모드 포함) 원래 선택이 그대로다
+  const noLocalGpu = localDevices?.cuda === false && inferenceMode === 'local'
+  const noLocalMps = localDevices?.mps === false && inferenceMode === 'local'
   useEffect(() => {
-    if (noLocalGpu && device === 'cuda') setDevice('cpu')
-  }, [noLocalGpu, device])
+    if ((noLocalGpu && device === 'cuda') || (noLocalMps && device === 'mps'))
+      setDevice(!noLocalGpu ? 'cuda' : !noLocalMps ? 'mps' : 'cpu')
+  }, [noLocalGpu, noLocalMps, device])
   /**
    * 서버 모드의 체크포인트 경로. **서버 기준 경로**다.
    *
@@ -494,7 +499,7 @@ export default function InferencePage() {
             aggregate_fn: aggregateFn, offset_correction: offsetCorrection,
             smoothing, smoothing_window: smoothingWindow, debug_mode: debugMode, start_pose: startPose,
             ...slotRequest(policyName, extraPolicies, models, selectedModelData),
-          }).then((r) => { if (!cliEdited) setCliArgs(r.command) }).catch(() => {})
+          }).then((r) => setCliArgs(r.command)).catch(() => {})
         }
       }
     }).catch(() => {})
@@ -556,20 +561,6 @@ export default function InferencePage() {
       setLogs((prev) => [...prev, t('[ERROR] 추론 시작 실패: {msg}', { msg })])
     }
   }
-  const handleResetCli = () => {
-    setCliEdited(false)
-    const model = models.find((m) => m.id === selectedModel)
-    if (model) {
-      api.post<{ command: string }>('/models/inference/preview', {
-        checkpoint_path: model.path, params,
-        inference_mode: inferenceMode, device, server_address: serverAddress,
-        policy_type: policyType, actions_per_chunk: actionsPerChunk,
-        aggregate_fn: aggregateFn, offset_correction: offsetCorrection,
-        smoothing, smoothing_window: smoothingWindow, start_pose: startPose,
-        ...slotRequest(policyName, extraPolicies, models, selectedModelData),
-      }).then((r) => setCliArgs(r.command)).catch(() => {})
-    }
-  }
   const handleStop = async () => { await api.post('/models/inference/stop') }
   // 정책 바꾸기·유지 (feature/multi-policy.md) — 확인 창은 없다: 파킹하지 않고 지금 자리에서 이어갈 뿐이다.
   // 칩은 텔레메트리가 바뀌었다고 알릴 때까지 깜박인다(`pendingSlot`)
@@ -593,8 +584,9 @@ export default function InferencePage() {
     // window.confirm은 브라우저 이벤트 루프를 블로킹해 E-stop heartbeat(500ms)가 멈추고,
     // 2초 타임아웃에 걸려 추론이 강제 종료된다. 논블로킹 React 모달로 확인받는다.
     setShowResetConfirm(false)
-    await api.post('/params/reset').catch(() => {})
-    setPaused(false)
+    // 복귀 뒤 일시정지로 기다린다 — 판을 정리하고 '추론 재개' 를 누르면 첫 추론부터 새로 시작한다
+    await api.post('/params/reset', { pause: true }).catch(() => {})
+    setPaused(true)
   }
   const handleParamChange = (key: string, value: number | boolean) => {
     setParams((prev) => ({ ...prev, [key]: value }))
@@ -816,13 +808,13 @@ export default function InferencePage() {
               <div className="flex gap-4 text-sm">
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input type="radio" name="mode" value="local" checked={inferenceMode === 'local'}
-                    onChange={() => { setInferenceMode('local'); setCliEdited(false) }}
+                    onChange={() => setInferenceMode('local')}
                     className="accent-blue-500" />
                   {t('로컬 (wrapper)')}
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input type="radio" name="mode" value="server" checked={inferenceMode === 'server'}
-                    onChange={() => { setInferenceMode('server'); setCliEdited(false) }}
+                    onChange={() => setInferenceMode('server')}
                     className="accent-blue-500" />
                   {t('서버 (gRPC)')}
                 </label>
@@ -832,18 +824,25 @@ export default function InferencePage() {
                 <span className="text-neutral-400 w-20">{t('장치')}</span>
                 <select value={device}
                   onChange={(e) => {
-                    const v = e.target.value === 'cpu' ? 'cpu' : 'cuda'
+                    const v = asInferenceDevice(e.target.value)
                     setDevice(v)
                     localStorage.setItem('piper_inference_device', v)
-                    setCliEdited(false)
                   }}
                   className="flex-1 min-w-0 px-2 py-1 rounded bg-neutral-900 border border-neutral-700 text-neutral-100">
                   <option value="cuda" disabled={noLocalGpu}>
                     CUDA (GPU){noLocalGpu ? t(' — 이 기계에서 GPU 를 찾지 못했습니다') : ''}
                   </option>
+                  <option value="mps" disabled={noLocalMps}>
+                    MPS (Apple GPU){noLocalMps ? t(' — Apple 실리콘 Mac 에서만 됩니다') : ''}
+                  </option>
                   <option value="cpu">CPU</option>
                 </select>
               </div>
+              {device === 'mps' && (
+                <p className="text-[10px] text-amber-400">
+                  {t('MPS 는 CUDA 보다 느립니다 — 청크 한 번에 ACT 약 40ms, SmolVLA 약 270ms(Mac mini M6 실측). ACT 의 temporal ensemble 은 30Hz 를 못 따라갈 수 있고, SmolVLA 는 RTC 를 켜는 것이 좋습니다.')}
+                </p>
+              )}
               {device === 'cpu' && (
                 <p className="text-[10px] text-amber-400">
                   {t.rich('CPU 추론은 느립니다 — ACT 는 카메라 2대 기준 청크당 수백 ms 이상 걸립니다. 청크 단위로만 쓰고 {b}(스텝마다 추론해 따라가지 못합니다). 끊기면 refill 임계를 30~40% 로 올리세요.', {
@@ -854,7 +853,7 @@ export default function InferencePage() {
               {inferenceMode === 'server' && (
                 <div className="space-y-2">
                   <input type="text" value={serverAddress}
-                    onChange={(e) => { setServerAddress(e.target.value); setCliEdited(false) }}
+                    onChange={(e) => setServerAddress(e.target.value)}
                     placeholder={t('서버 주소 (예: 127.0.0.1:8088)')}
                     className="w-full px-3 py-1.5 rounded bg-neutral-900 border border-neutral-700 text-sm text-neutral-100 focus:outline-none focus:border-blue-500" />
                   {/* ⚠ **서버 기준 경로다.** 모델을 로드하는 건 원격 서버라,
@@ -863,7 +862,6 @@ export default function InferencePage() {
                     onChange={(e) => {
                       setServerCheckpoint(e.target.value)
                       localStorage.setItem('piper_server_checkpoint', e.target.value)
-                      setCliEdited(false)
                     }}
                     placeholder={t('서버의 체크포인트 경로 (예: /home/사용자/outputs/train/…/pretrained_model)')}
                     className="w-full px-3 py-1.5 rounded bg-neutral-900 border border-neutral-700 text-sm text-neutral-100 focus:outline-none focus:border-blue-500" />
@@ -872,7 +870,7 @@ export default function InferencePage() {
                   </p>
                   <div className="flex items-center gap-2 text-xs">
                     <span className="text-neutral-400 w-20">Policy</span>
-                    <select value={policyType} onChange={(e) => { setPolicyType(e.target.value); setCliEdited(false) }}
+                    <select value={policyType} onChange={(e) => setPolicyType(e.target.value)}
                       className="flex-1 min-w-0 px-2 py-1 rounded bg-neutral-900 border border-neutral-700 text-neutral-100">
                       {inferable.map((p) => (
                         <option key={p.type} value={p.type}>{p.label}</option>
@@ -882,13 +880,13 @@ export default function InferencePage() {
                   <div className="flex items-center gap-2 text-xs">
                     <span className="text-neutral-400 w-20">Chunk Size</span>
                     <input type="number" value={actionsPerChunk} min={10} max={200}
-                      onChange={(e) => { setActionsPerChunk(Number(e.target.value)); setCliEdited(false) }}
+                      onChange={(e) => setActionsPerChunk(Number(e.target.value))}
                       className="w-20 px-2 py-1 rounded bg-neutral-900 border border-neutral-700 text-neutral-100 text-center" />
                     <span className="text-neutral-500">actions/chunk</span>
                   </div>
                   <div className="flex items-center gap-2 text-xs">
                     <span className="text-neutral-400 w-20">Aggregate</span>
-                    <select value={aggregateFn} onChange={(e) => { setAggregateFn(e.target.value); setCliEdited(false) }}
+                    <select value={aggregateFn} onChange={(e) => setAggregateFn(e.target.value)}
                       className="flex-1 min-w-0 px-2 py-1 rounded bg-neutral-900 border border-neutral-700 text-neutral-100">
                       <option value="weighted_average">weighted_average (0.3/0.7)</option>
                       <option value="average">average (0.5/0.5)</option>
@@ -898,13 +896,13 @@ export default function InferencePage() {
                   </div>
                   <label className="flex items-center gap-2 text-xs cursor-pointer">
                     <input type="checkbox" checked={offsetCorrection}
-                      onChange={(e) => { setOffsetCorrection(e.target.checked); setCliEdited(false) }}
+                      onChange={(e) => setOffsetCorrection(e.target.checked)}
                       className="accent-blue-500" />
                     <span className="text-neutral-400">{t('오프셋 보정 (chunk 간 점프 제거)')}</span>
                   </label>
                   <div className="flex items-center gap-2 text-xs">
                     <span className="text-neutral-400 w-20">Smoothing</span>
-                    <select value={smoothing} onChange={(e) => { setSmoothing(e.target.value); setCliEdited(false) }}
+                    <select value={smoothing} onChange={(e) => setSmoothing(e.target.value)}
                       className="flex-1 min-w-0 px-2 py-1 rounded bg-neutral-900 border border-neutral-700 text-neutral-100">
                       <option value="none">{t('none (필터 없음)')}</option>
                       <option value="moving_avg">{t('이동평균')}</option>
@@ -912,7 +910,7 @@ export default function InferencePage() {
                     </select>
                     {smoothing !== 'none' && (
                       <input type="number" value={smoothingWindow} min={3} max={20}
-                        onChange={(e) => { setSmoothingWindow(Number(e.target.value)); setCliEdited(false) }}
+                        onChange={(e) => setSmoothingWindow(Number(e.target.value))}
                         className="w-14 px-2 py-1 rounded bg-neutral-900 border border-neutral-700 text-neutral-100 text-center" />
                     )}
                   </div>
@@ -932,7 +930,7 @@ export default function InferencePage() {
               </>)}
               <label className="flex items-center gap-2 text-xs cursor-pointer">
                 <input type="checkbox" checked={debugMode}
-                  onChange={(e) => { setDebugMode(e.target.checked); setCliEdited(false) }}
+                  onChange={(e) => setDebugMode(e.target.checked)}
                   className="accent-blue-500" />
                 <span className="text-neutral-400">{t('디버그 모드 (주고받은 모든 데이터를 별도 폴더에 기록)')}</span>
               </label>
@@ -940,14 +938,13 @@ export default function InferencePage() {
 
             {/* CLI */}
             <div className="rounded-lg border border-neutral-700 bg-neutral-800 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold">{t('CLI 인자')}</h3>
-                {cliEdited && <button onClick={handleResetCli} className="text-[10px] text-neutral-400 hover:text-blue-400">{t('초기화')}</button>}
-              </div>
-              <textarea value={cliArgs} onChange={(e) => { setCliArgs(e.target.value); setCliEdited(true) }}
+              <h3 className="text-sm font-semibold">{t('CLI 인자')}</h3>
+              {/* ⚠ **읽기 전용.** 시작 버튼은 이 글이 아니라 위 설정을 보낸다 — 고칠 수 있게 두면
+                  고친 것이 조용히 버려진다. 손으로 고친 인자는 API(`/inference/start-custom`)로만 받는다. */}
+              <textarea value={cliArgs} readOnly
                 rows={4} placeholder={t('모델과 카메라를 매핑하면 CLI 명령어가 자동 생성됩니다')}
-                className="w-full px-3 py-2 rounded bg-neutral-900 border border-neutral-700 text-xs font-mono text-neutral-100 focus:outline-none focus:border-blue-500 resize-y" />
-              {cliEdited && <p className="text-[10px] text-amber-400">{t('직접 편집됨')}</p>}
+                className="w-full px-3 py-2 rounded bg-neutral-900 border border-neutral-700 text-xs font-mono text-neutral-300 focus:outline-none resize-y" />
+              <p className="text-[10px] text-neutral-500">{t('미리보기입니다 — 시작하면 위 설정으로 명령을 다시 만들어 돌립니다. 바꾸려면 위 설정을 고치세요.')}</p>
               {inferBlockedBy && (
                 <p className="text-[10px] text-amber-400">{t('{inferBlockedBy} 실행 중 — 먼저 중지하세요', { inferBlockedBy })}</p>
               )}
@@ -987,7 +984,7 @@ export default function InferencePage() {
             onClick={(e) => e.stopPropagation()}>
             <h3 className="text-lg font-semibold">{t('원위치 + 리셋')}</h3>
             <p className="text-sm text-neutral-300">
-              {t('로봇을 기록된 초기 자세(없으면 기본 파킹 자세)로 되돌리고 액션 버퍼를 비운 뒤 추론을 새로 시작합니다. 팔이 크게 움직이고, 초기 자세의 그리퍼가 열려 있으면 쥐고 있던 물건을 놓칩니다. 진행할까요?')}
+              {t('로봇을 기록된 초기 자세(없으면 기본 파킹 자세)로 되돌리고 액션 버퍼를 비운 뒤 일시정지로 기다립니다. \'추론 재개\'를 누르면 처음부터 새로 시작합니다. 팔이 크게 움직이고, 초기 자세의 그리퍼가 열려 있으면 쥐고 있던 물건을 놓칩니다. 진행할까요?')}
             </p>
             <div className="flex justify-end gap-2">
               <button onClick={() => setShowResetConfirm(false)}

@@ -13,6 +13,13 @@ from piper_shm.arm import (
     StateWriter,
 )
 from piper_shm.frames import Publisher, Subscriber
+from piper_shm.grip import (
+    GripActionReader,
+    GripActionWriter,
+    GripSegmentError,
+    GripStateReader,
+    GripStateWriter,
+)
 from piper_shm.pose import PoseReader, PoseSegmentError, PoseWriter
 from piper_shm.segment import (
     Layout,
@@ -20,6 +27,7 @@ from piper_shm.segment import (
     clear_segment_name,
     clear_segment_names,
     dead_segments,
+    dir_problem,
     has_readers,
     list_segments,
     owner_pid,
@@ -38,9 +46,13 @@ __all__ = [
     # 이름 지정 · 발행자 pid (feature/stream-based-cameras.md §5-4)
     "rule_segment_name", "set_segment_name", "clear_segment_name", "clear_segment_names",
     "segment_overrides", "owner_pid", "dead_segments", "has_readers",
+    # 디렉토리 — macOS 는 RAM 디스크 (feature/mac-host.md §4-1)
+    "dir_problem",
     # 팔 — 카메라와 달리 **양방향**이라 이름이 방향을 말한다
     "StateWriter", "StateReader", "ActionWriter", "ActionReader",
     "ArmSegmentError", "JOINTS",
     # 6자유도 자세 소스 — 장치 확장이 쓴다 (feature/pika.md §4)
     "PoseWriter", "PoseReader", "PoseSegmentError",
+    # 외부 그리퍼 — 장치 확장이 모터를 쥐고 robotd 가 잇는다 (feature/pika.md §6)
+    "GripStateWriter", "GripStateReader", "GripActionWriter", "GripActionReader", "GripSegmentError",
 ]

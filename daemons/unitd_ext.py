@@ -144,6 +144,7 @@ def validate_manifest(m, *, taken_hubs: set[str] = frozenset()) -> dict:
                 isinstance(i, str) and _PROVIDE_ID.match(i) for i in ids):
             raise ValueError(f"provides.{kind} 가 계약 모양이 아닙니다")
         clean_provides[kind] = list(ids)
+    grips = _validate_grips(m.get("grips"), clean_provides.get("grip", []))
     ui = m.get("ui")
     if ui not in (None, "server"):
         raise ValueError(f"ui 는 'server' 만 됩니다: {ui!r}")
@@ -152,7 +153,27 @@ def validate_manifest(m, *, taken_hubs: set[str] = frozenset()) -> dict:
         raise ValueError("title 은 60자 이하 문자열이어야 합니다")
     features = [f for f in (m.get("features") or []) if isinstance(f, str)]
     return {"name": name, "title": title, "contract": CONTRACT, "devices": list(dict.fromkeys(devices)),
-            "provides": clean_provides, "rpc_hub": hub, "features": features, "ui": ui}
+            "provides": clean_provides, "grips": grips, "rpc_hub": hub, "features": features, "ui": ui}
+
+
+def _validate_grips(v, ids: list[str]) -> dict[str, dict]:
+    """`grips` — 외부 그리퍼의 **화면 초기값**(행정·집게 중심). 사람이 저장해야 쓰이고, 범위는 팔을 쥔 데몬이 다시 본다.
+
+    매니페스트에 두는 이유: 장치의 치수를 아는 것은 확장이다 — 이 저장소에는 PIKA 의 숫자가 없다."""
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise ValueError("grips 는 객체여야 합니다")
+    out: dict[str, dict] = {}
+    for gid, d in v.items():
+        num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)  # noqa: E731
+        if gid not in ids:
+            raise ValueError(f"grips.{gid} 가 provides.grip 에 없습니다")
+        if (not isinstance(d, dict) or not num(d.get("stroke_mm")) or not isinstance(d.get("tcp_mm"), list)
+                or len(d["tcp_mm"]) != 3 or not all(num(x) for x in d["tcp_mm"])):
+            raise ValueError(f"grips.{gid} 는 stroke_mm(숫자)·tcp_mm(숫자 셋)이어야 합니다")
+        out[gid] = {"stroke_mm": float(d["stroke_mm"]), "tcp_mm": [float(x) for x in d["tcp_mm"]]}
+    return out
 
 
 def check_image_ref(image: str) -> str:

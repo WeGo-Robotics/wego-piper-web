@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
@@ -44,8 +45,6 @@ logger = logging.getLogger(__name__)
 REPO = Path(__file__).resolve().parents[3]
 BUNDLED_DIR = REPO / "plugins"
 UNIT_PREFIX = "piper-plugin-"
-# 설치할 때 따라오지 않는 것 — 런타임(설정·저널·venv)은 게이트웨이가 폴더 밖(`.runtime/`)에 둔다
-_INSTALL_IGNORE = shutil.ignore_patterns(".git", "__pycache__", ".venv", ".runtime")
 
 # ── 인스턴스 (feature/plugins.md §7-4) ──
 #
@@ -70,8 +69,52 @@ def instance_id(base: str, label: str) -> str:
 # ── 매니페스트 — 모양은 SDK 가 정본이다 (`piper_plugin.manifest`, `piper-plugin check` 와 같은 모델) ──
 
 from piper_plugin.manifest import (  # noqa: E402  (재노출 — 라우터·테스트가 여기서 가져간다)
-    MANIFEST, NAME_RE, CameraSlot, ConfigField, Manifest, ManifestError, Outputs, Resources, load_manifest,
+    INSTALL_IGNORE, MANIFEST, NAME_RE, CameraSlot, ConfigField, Manifest, ManifestError, Outputs, Resources,
+    load_manifest, requires_check, sdk_requirements, tree_hash,
 )
+
+# 설치할 때 따라오지 않는 것 — 런타임(설정·저널·venv)은 게이트웨이가 폴더 밖(`.runtime/`)에 둔다.
+# 목록은 SDK 가 정본이다 — `tree_hash`(설치 기록의 해시)가 같은 목록으로 잰다
+_INSTALL_IGNORE = shutil.ignore_patterns(*INSTALL_IGNORE)
+INSTALL_RECORD = "install.json"
+
+# ── 호환 (feature/plugin-external-repo.md §3-2) ──
+#
+# 플러그인은 **게이트웨이의 SDK** 로 돈다 — `requires.piper` 는 게이트웨이 버전에 대한 조건이다.
+# 버전은 목록마다 묻게 되는데 소스 기계에선 `git describe` 하위 프로세스라 잠깐 들고 있는다.
+_GW_VERSION: tuple[float, str | None] = (0.0, None)
+_GW_VERSION_TTL_S = 60.0
+
+
+def gateway_version() -> str | None:
+    global _GW_VERSION
+    at, v = _GW_VERSION
+    if time.monotonic() - at < _GW_VERSION_TTL_S and at:
+        return v
+    try:
+        from app.services import version
+
+        v = version.running_version().get("version")
+    except Exception:
+        logger.exception("게이트웨이 버전을 못 읽었다 — 플러그인 호환은 판정하지 않는다")
+        v = None
+    _GW_VERSION = (time.monotonic(), v)
+    return v
+
+
+def compat(m: Manifest) -> dict:
+    """`{ok, message, spec}` — ok 는 True(맞다·조건 없음) | False(범위 밖) | None(버전이 릴리스가 아니라 모름)."""
+    ok, why = requires_check(m, gateway_version())
+    return {"ok": ok, "message": why, "spec": m.requires.get("piper")}
+
+
+def install_record(name: str) -> dict | None:
+    """설치 기록 — 언제·무엇으로(zip 이름·폴더 경로)·어느 내용(`tree_hash`). 번들·옛 설치엔 없다."""
+    path = settings.plugins_dir / ".runtime" / name / INSTALL_RECORD
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 @dataclass
@@ -89,6 +132,8 @@ class PluginInfo:
         if self.manifest:
             d["manifest"] = self.manifest.model_dump()
             d["scopes"] = plugin_scopes.describe(self.manifest.permissions)
+            d["compat"] = compat(self.manifest)
+        d["install"] = None if self.bundled else install_record(self.name)
         if self.updated is not None:
             d["updated"] = self.updated
         return d
@@ -151,6 +196,57 @@ def _inherit_gateway_step(gateway_python: str, venv: Path) -> str:
     gw, vp = shlex.quote(gateway_python), shlex.quote(f"{venv}/bin/python")
     purelib = shlex.quote('import sysconfig;print(sysconfig.get_paths()["purelib"])')
     return f'site=$({vp} -c {purelib}) && {gw} -c {purelib} > "$site/piper_gateway.pth"'
+
+
+# isolated venv 에 게이트웨이의 SDK 를 잇는 스크립트 — **게이트웨이 파이썬**으로 돈다(그 SDK 가 정답이다,
+# feature/plugin-external-repo.md §3-3). argv: venv, venv 의 purelib.
+# - 세 패키지 폴더만 `<venv>/gateway-sdk/` 에 심볼릭 링크로 두고 그 폴더를 `.pth` 로 붙인다. 게이트웨이
+#   site-packages 를 통째로 잇지 않는다 — 그러면 isolated 가 끊으려던 torch·CUDA 가 다시 보인다.
+#   링크라서 게이트웨이를 올리면 SDK 도 같이 바뀐다(복사는 낡는다).
+# - 세 배포의 의존(자기들끼리와 extra 전용은 빼고)을 `gateway-sdk/requirements.txt` 로 쓴다. 이름을 박지
+#   않는다 — SDK 가 의존을 바꾸면 따라온다. 배포 이름도 import 이름에서 찾는다(옛 이름·`wego-` 둘 다 된다).
+# - 무엇 하나 못 찾으면 0 이 아닌 코드로 선다 — 반쯤 이은 venv 에 `.deps-ok` 가 찍히지 않게.
+_SDK_PACKAGES = ("piper_bus", "piper_shm", "piper_plugin")
+_LINK_SDK_PY = f"""\
+import importlib.util, sys
+from importlib import metadata
+from pathlib import Path
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+
+venv, site = Path(sys.argv[1]), Path(sys.argv[2])
+sdk = venv / "gateway-sdk"
+sdk.mkdir(exist_ok=True)
+owners = metadata.packages_distributions()
+dists, reqs = set(), set()
+for pkg in {_SDK_PACKAGES!r}:
+    spec = importlib.util.find_spec(pkg)
+    if spec is None or not spec.submodule_search_locations:
+        sys.exit(f"gateway python has no {{pkg}}")
+    if not owners.get(pkg):
+        sys.exit(f"gateway {{pkg}} has no distribution metadata - cannot tell its dependencies")
+    link = sdk / pkg
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(list(spec.submodule_search_locations)[0], target_is_directory=True)
+    dists.update(canonicalize_name(d) for d in owners[pkg])
+for d in sorted(dists):
+    for r in map(Requirement, metadata.requires(d) or ()):
+        if r.marker and not r.marker.evaluate({{"extra": ""}}):
+            continue
+        if canonicalize_name(r.name) not in dists:
+            reqs.add(str(r))
+(sdk / "requirements.txt").write_text("".join(r + "\\n" for r in sorted(reqs)))
+(site / "gateway_sdk.pth").write_text(str(sdk) + "\\n")
+print("gateway sdk:", ", ".join(sorted(dists)), "| deps:", " ".join(sorted(reqs)) or "-")
+"""
+
+
+def _link_gateway_sdk_step(gateway_python: str, venv: Path) -> str:
+    """isolated venv 에 게이트웨이 SDK 를 잇는 셸 한 단계 — 그 뒤 `gateway-sdk/requirements.txt` 를 깐다."""
+    gw, vp = shlex.quote(gateway_python), shlex.quote(f"{venv}/bin/python")
+    purelib = shlex.quote('import sysconfig;print(sysconfig.get_paths()["purelib"])')
+    return f'site=$({vp} -c {purelib}) && {gw} -c {shlex.quote(_LINK_SDK_PY)} {shlex.quote(str(venv))} "$site"'
 
 
 class PluginRegistry:
@@ -453,7 +549,9 @@ class PluginRegistry:
         """venv 를 만들고 `requirements.txt` 를 깐다 — 별도 프로세스(유닛)로, 로그는 플러그인 로그 채널로 흐른다.
 
         `venv` 는 `--system-site-packages`(torch·transformers 는 상속, 고유 의존만 추가),
-        `venv-isolated` 는 상속 없음(게이트웨이의 것과 충돌하는 의존 — 수 GB 와 시간을 먹는다).
+        `venv-isolated` 는 상속 없음(게이트웨이의 것과 충돌하는 의존 — 수 GB 와 시간을 먹는다). 다만 SDK 는
+        isolated 도 게이트웨이의 것을 링크로 잇고 그 의존만 venv 에 깐다 — 플러그인이 SDK 를 따로 깔 수는
+        없다(`requirements.txt` 의 SDK 는 거절, `_refuse_sdk_requirements`).
         끝에 `.deps-ok` 표지를 쓴다 — 중간에 죽은 venv 를 다 된 것으로 읽지 않는다.
         """
         name = split_instance(name)[0]
@@ -463,6 +561,7 @@ class PluginRegistry:
         m = info.manifest
         if m.python == "system":
             raise HTTPException(400, "`python: system` 은 의존을 따로 깔지 않습니다 (게이트웨이 파이썬을 쓴다)")
+        self._refuse_sdk_requirements(info.dir)
         if any(self.is_running(i) for i in self.instances(name)):
             raise HTTPException(409, "도는 중에는 의존을 바꿀 수 없습니다 — 먼저 정지하세요")
         pm = self._deps_owner(name)
@@ -481,9 +580,16 @@ class PluginRegistry:
             #   (`No module named 'cv2'`). 게이트웨이 파이썬의 site-packages 를 `.pth` 로 이어 준다 —
             #   `.pth` 경로는 venv 자기 site-packages **뒤**에 붙으므로 플러그인이 깐 의존이 이긴다.
             steps.append(_inherit_gateway_step(settings.grpc_python, venv))
+        else:
+            steps.append(_link_gateway_sdk_step(settings.grpc_python, venv))
         steps.append(f"{venv}/bin/pip install -q -U pip")
+        reqs = [f"-r {shlex.quote(str(venv / 'gateway-sdk' / 'requirements.txt'))}"] if isolated else []
         if req.is_file():
-            steps.append(f"{venv}/bin/pip install -r {req}")
+            reqs.append(f"-r {shlex.quote(str(req))}")
+        if reqs:
+            # isolated 는 SDK 의존과 플러그인 의존을 **한 번에** 푼다 — 따로 깔면 뒤의 것이 SDK 가 못 쓰는
+            # 판(예: pydantic 1)으로 조용히 바꾼다. 한 번이면 리졸버가 충돌을 설치 실패로 말한다.
+            steps.append(f"{venv}/bin/pip install {' '.join(reqs)}")
         else:
             steps.append("echo 'no requirements.txt - venv only'")   # 셸 로그 — 화면 문구가 아니다
         steps.append(f"touch {venv}/.deps-ok && echo 'deps installed'")
@@ -556,6 +662,10 @@ class PluginRegistry:
             raise HTTPException(400, "인스턴스 라벨은 영문자·숫자·_·- 만, 첫 글자는 영숫자, 1~20자")
         if self.is_running(name):
             raise HTTPException(409, f"플러그인 '{name}' 은 이미 돌고 있습니다")
+        c = compat(m)
+        if c["ok"] is False:
+            # 설치 땐 맞았는데 게이트웨이를 내렸다 — 돌리면 없는 SDK 기능을 부르다 실행 중에 죽는다
+            raise HTTPException(409, c["message"])
 
         from app.services import exclusivity
 
@@ -771,24 +881,51 @@ class PluginRegistry:
 
     # ── 설치·삭제 ──
 
-    def install_from_path(self, src: Path, replace: bool = False) -> PluginInfo:
-        """폴더 → 설치. 이미 있으면 409 — `replace` 면 **업데이트**(`_replace`)."""
+    def install_from_path(self, src: Path, replace: bool = False, source: dict | None = None) -> PluginInfo:
+        """폴더 → 설치. 이미 있으면 409 — `replace` 면 **업데이트**(`_replace`).
+
+        거절하는 것 둘 (feature/plugin-external-repo.md §3-2·§3-3): 게이트웨이 버전이 `requires.piper`
+        밖이면 400(버전이 릴리스가 아니면 경고만), `requirements.txt` 에 SDK 를 적었으면 400.
+        `source` 는 설치 기록에 남길 출처 — zip 이면 `install_from_zip` 이 넘긴다.
+        """
         src = src.expanduser().resolve()
         if not src.is_dir():
             raise HTTPException(400, f"폴더가 아닙니다: {src}")
         probe = read_manifest(src)
         if probe.manifest is None:
             raise HTTPException(400, probe.error or "매니페스트를 읽을 수 없습니다")
+        c = compat(probe.manifest)
+        if c["ok"] is False:
+            raise HTTPException(400, c["message"])
+        if c["ok"] is None:
+            logger.warning("플러그인 %s: %s — 설치는 한다", probe.manifest.name, c["message"])
+        self._refuse_sdk_requirements(src)
         dst = settings.plugins_dir / probe.manifest.name
         if dst.exists():
             if not replace:
                 raise HTTPException(409, f"이미 설치돼 있습니다: {probe.manifest.name}")
             if dst.resolve() == src:
                 raise HTTPException(400, f"설치된 폴더 자신입니다 — 고친 코드는 다른 폴더나 zip 으로 주세요: {src}")
-            return self._replace(dst, src, probe.manifest)
-        settings.plugins_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dst, ignore=_INSTALL_IGNORE)
-        return read_manifest(dst)
+            info = self._replace(dst, src, probe.manifest)
+        else:
+            settings.plugins_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(src, dst, ignore=_INSTALL_IGNORE)
+            info = read_manifest(dst)
+        self._write_install_record(probe.manifest, dst, source or {"kind": "path", "path": str(src)})
+        return info
+
+    @staticmethod
+    def _refuse_sdk_requirements(folder: Path) -> None:
+        bad = sdk_requirements(folder)
+        if bad:
+            raise HTTPException(400, f"requirements.txt 에 PIPER SDK 를 적지 마세요 — 게이트웨이의 SDK 를 가립니다: {', '.join(bad)}")
+
+    def _write_install_record(self, m: Manifest, dst: Path, source: dict) -> None:
+        rec = {"at": time.time(), "version": m.version, "hash": tree_hash(dst), **source}
+        try:
+            (self.runtime_dir(m.name) / INSTALL_RECORD).write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            logger.exception("설치 기록을 못 남겼다: %s", m.name)   # 설치 자체는 끝났다 — 기록 때문에 되돌리지 않는다
 
     def _replace(self, dst: Path, src: Path, new: Manifest) -> PluginInfo:
         """설치된 플러그인을 새 코드로 바꾼다 (feature/plugins.md §3-2).
@@ -839,7 +976,7 @@ class PluginRegistry:
                     " (의존 다시 설치 필요)" if deps_reset else "")
         return info
 
-    def install_from_zip(self, data: bytes, replace: bool = False) -> PluginInfo:
+    def install_from_zip(self, data: bytes, replace: bool = False, filename: str | None = None) -> PluginInfo:
         """zip 한 장 → 설치. 루트에 `plugin.yaml` 이 있거나, 폴더 하나가 그걸 품고 있어야 한다.
 
         경로 조작(`../`, 절대 경로)이 든 항목은 거절한다 — 압축 파일은 사용자 입력이다.
@@ -879,7 +1016,9 @@ class PluginRegistry:
             with tempfile.TemporaryDirectory(prefix="piper-plugin-stage-") as stage_root:
                 staged = Path(stage_root) / name
                 shutil.copytree(src, staged, ignore=_INSTALL_IGNORE)
-                return self.install_from_path(staged, replace=replace)
+                source = {"kind": "zip", "file": Path(filename).name[:200] if filename else None,
+                          "zip_sha256": hashlib.sha256(data).hexdigest()}
+                return self.install_from_path(staged, replace=replace, source=source)
 
     def remove(self, name: str) -> None:
         base, label = split_instance(name)

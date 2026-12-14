@@ -108,7 +108,8 @@ def test_the_gateway_route_and_the_panel_exist_with_a_warning_default():
     body = router.split('@router.get("/logs")', 1)[1].split("\n@router", 1)[0]
     assert "syslog.fetch" in body and 'format == "text"' in body and "attachment" in body
     svc = (REPO / "backend" / "app" / "services" / "syslog.py").read_text()
-    assert 'rpc_call(C.UNITD, "logs"' in svc and "from daemons.unitd import fetch_logs" in svc
+    # 로컬 길도 unitd 의 파서·허용 목록을 쓴다 — `daemons/` 는 설치 패키지가 아니라 저장소 뿌리를 경로에 넣고 가져온다
+    assert 'rpc_call(C.UNITD, "logs"' in svc and "_unitd().fetch_logs" in svc and "from daemons import unitd" in svc
     panel = (REPO / "frontend" / "src" / "components" / "SystemLogPanel.tsx").read_text()
     assert "useState<'error' | 'warning' | 'info'>(initialLevel ?? 'warning')" in panel, "기본은 경고 이상"
     for needle in ("/system/logs?", "format: 'text'", "따라가기", "오류만", "전체 piper-*"):

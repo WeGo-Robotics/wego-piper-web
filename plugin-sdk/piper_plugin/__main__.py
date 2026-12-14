@@ -18,6 +18,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from piper_plugin import manifest as manifest_mod
 from piper_plugin.env import Env
 from piper_plugin.manifest import ManifestError, load_manifest
 
@@ -33,10 +34,23 @@ def cmd_new(a) -> int:
     if not src.is_dir():
         print(f"모르는 템플릿: {a.template} ({', '.join(p.name for p in TEMPLATES.iterdir())})", file=sys.stderr)
         return 2
-    shutil.copytree(src, dst, dirs_exist_ok=True)
+    # ⚠ wheel 로 깔린 SDK 는 pip 가 템플릿의 main.py 까지 바이트컴파일해 `__pycache__/*.pyc` 가 생긴다.
+    #   그걸 같이 복사하면 아래 치환이 UnicodeDecodeError 로 죽는다 — editable 설치(이 저장소)에선 안 보였다.
+    #   이름 치환은 텍스트에만 한다 — 템플릿에 그림(ui/ 의 png 등)이 들어와도 깨지지 않게.
+    shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
     for p in dst.rglob("*"):
         if p.is_file():
-            p.write_text(p.read_text(encoding="utf-8").replace("__NAME__", dst.name), encoding="utf-8")
+            try:
+                text = p.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            p.write_text(text.replace("__NAME__", dst.name), encoding="utf-8")
+    # 이 SDK 로 만들었다 — 그보다 옛 게이트웨이엔 깔리지 않게 (feature/plugin-external-repo.md §3-2).
+    # 릴리스 wheel 일 때만. 저장소의 editable 설치(0.1.0)면 아무 숫자도 지어내지 않는다
+    sdk = manifest_mod.release_version(manifest_mod.sdk_version())
+    if sdk:
+        with (dst / "plugin.yaml").open("a", encoding="utf-8") as f:
+            f.write(f'\nrequires:\n  piper: ">={sdk}"      # 이 SDK 로 만들었다 — 더 옛 게이트웨이엔 설치되지 않는다\n')
     print(f"만들었다: {dst}  (다음: piper-plugin check {dst} → run)")
     return 0
 
@@ -45,10 +59,13 @@ def check_result(folder: Path, api_base: str | None = None) -> dict:
     """`check` 의 판정을 구조로 — 사람용 출력과 `--json` 이 같은 판정을 쓴다 (feature/agent-cli.md §4-2).
 
     `ok` 가 전부다. `errors[].where` 는 manifest(entry 파일 부재 포함 — `load_manifest` 가 본다) |
-    permissions. `scopes_checked` 가 False 면 권한 범위 이름은 게이트웨이가 시작할 때 검사한다
-    (`--api` 를 주면 지금 본다).
+    requirements | requires | permissions. `scopes_checked` 가 False 면 권한 범위 이름은 게이트웨이가
+    시작할 때 검사한다(`--api` 를 주면 지금 본다). `warnings[]` 는 막지 않는 것.
+
+    `requires` 는 `--api` 면 **그 게이트웨이 버전**과, 없으면 **깔린 SDK 버전**과 견준다 — 릴리스 wheel 의
+    SDK 버전은 게이트웨이 태그와 같은 숫자다 (feature/plugin-external-repo.md §3-1).
     """
-    out: dict = {"ok": True, "folder": str(folder), "errors": [], "scopes_checked": False}
+    out: dict = {"ok": True, "folder": str(folder), "errors": [], "warnings": [], "scopes_checked": False}
     try:
         m = load_manifest(folder)
     except ManifestError as e:
@@ -59,6 +76,27 @@ def check_result(folder: Path, api_base: str | None = None) -> dict:
                cameras=[c.key for c in m.cameras], arms=[a.key for a in getattr(m, "arms", [])],
                permissions=list(m.permissions), mission=m.mission,
                gpu=m.resources.gpu, heartbeat=m.resources.heartbeat)
+    out["warnings"].extend(manifest_mod.manifest_warnings(m))
+    bad_req = manifest_mod.sdk_requirements(folder)
+    if bad_req:
+        out["ok"] = False
+        out["errors"].append({"where": "requirements",
+                              "msg": f"requirements.txt 에 SDK 를 적지 않는다 — 게이트웨이의 SDK 를 가린다: {bad_req}"})
+    # 호환 — 견줄 버전: 게이트웨이(닿으면) 아니면 깔린 SDK
+    against, version = "sdk", manifest_mod.sdk_version()
+    if api_base:
+        from piper_plugin.api import Api
+
+        r = Api(api_base).get("/api/system/version")
+        if r.ok:
+            against, version = "gateway", ((r.json() or {}).get("gateway") or {}).get("version")
+    ok, why = manifest_mod.requires_check(m, version)
+    out["requires"] = {"spec": m.requires.get("piper"), "against": against, "version": version, "ok": ok}
+    if ok is False:
+        out["ok"] = False
+        out["errors"].append({"where": "requires", "msg": why})
+    elif ok is None:
+        out["warnings"].append(why)
     if api_base:
         from piper_plugin.api import Api
 
@@ -90,6 +128,11 @@ def cmd_check(a) -> int:
     print(f"  permissions: {out['permissions'] or '(없음)'}  gpu: {out['gpu']}  heartbeat: {out['heartbeat']}")
     for e in out["errors"]:
         print(f"✗ {e['msg']}", file=sys.stderr)
+    for w in out["warnings"]:
+        print(f"⚠ {w}")
+    req = out.get("requires") or {}
+    if req.get("spec") and req.get("ok"):
+        print(f"  requires: piper {req['spec']} — {'게이트웨이' if req['against'] == 'gateway' else 'SDK'} {req['version']} 와 맞다")
     if out["scopes_checked"]:
         if not any(e["where"] == "permissions" for e in out["errors"]):
             print("  권한 범위: 게이트웨이와 맞다")

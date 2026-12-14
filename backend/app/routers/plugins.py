@@ -170,13 +170,14 @@ async def install_plugin(body: InstallRequest):
 
 
 @router.post("/install/zip")
-async def install_zip(request: Request, replace: bool = False):
+async def install_zip(request: Request, replace: bool = False, filename: str | None = None):
     """zip 업로드(raw body) 설치 — 화면의 파일 선택이 여기로 온다. `?replace=true` 면 업데이트.
+    `?filename=` 은 설치 기록에 남길 파일 이름일 뿐이다(본문이 raw 라 이름이 따라오지 않는다).
     git URL 은 받지 않는다 (§3-2)."""
     data = await request.body()
     if not data:
         raise HTTPException(400, "본문이 비어 있습니다")
-    info = registry.install_from_zip(data, replace=replace)
+    info = registry.install_from_zip(data, replace=replace, filename=filename)
     return info.to_dict()
 
 

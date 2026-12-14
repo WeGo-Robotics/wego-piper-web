@@ -1,0 +1,191 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 940" width="1200" height="940"
+     font-family="Pretendard, 'Noto Sans KR', 'Noto Sans CJK KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">
+  <title>PIPER 플러그인이 도는 구조</title>
+  <desc>게이트웨이가 플러그인을 띄우고, 플러그인은 공유 메모리에서 카메라·팔 상태를 읽기만 하며, 팔은 게이트웨이 REST 로 켠 추론으로만 움직인다. 결과는 Redis 버스로 화면에 간다. 브라우저의 heartbeat 는 게이트웨이를 거쳐 버스에 적히고, estopd 는 그것이 끊기면 추론과 플러그인을 함께 죽인다.</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/>
+    </marker>
+    <style>
+      .box   { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.5; }
+      .store { fill: #f1f5f9; stroke: #64748b; stroke-width: 1.5; }
+      .mine  { fill: #eff6ff; stroke: #2563eb; stroke-width: 3; }
+      .warn  { fill: #fef2f2; stroke: #dc2626; stroke-width: 1.5; }
+      .dev   { fill: #e2e8f0; stroke: #64748b; stroke-width: 1.2; }
+      .t     { font-size: 17px; font-weight: 700; fill: #0f172a; }
+      .tb    { font-size: 18px; font-weight: 700; fill: #1d4ed8; }
+      .tr    { font-size: 15px; font-weight: 700; fill: #b91c1c; }
+      .s     { font-size: 14px; fill: #334155; }
+      .sr    { font-size: 14px; fill: #b91c1c; }
+      .m     { font-size: 13.5px; fill: #334155; font-family: 'JetBrains Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+      .lab   { font-size: 14px; fill: #334155; }
+      .labb  { font-size: 14.5px; font-weight: 700; fill: #1d4ed8; }
+      .labr  { font-size: 14px; font-weight: 700; fill: #b91c1c; }
+      .line  { stroke: #475569; stroke-width: 2; fill: none; }
+      .lineb { stroke: #2563eb; stroke-width: 2.5; fill: none; }
+      .num   { fill: #2563eb; }
+      .numt  { font-size: 13px; font-weight: 700; fill: #ffffff; }
+    </style>
+  </defs>
+
+  <!-- 배경: 어두운 테마에서도 읽히게 흰 카드 -->
+  <rect x="0" y="0" width="1200" height="940" rx="16" fill="#ffffff"/>
+
+  <!-- 범례 -->
+  <g font-size="13" fill="#334155">
+    <rect x="28" y="24" width="20" height="14" rx="3" class="mine" stroke-width="2"/>
+    <text x="58" y="36">내가 쓰는 코드</text>
+    <rect x="28" y="47" width="20" height="14" rx="3" class="store"/>
+    <text x="58" y="59">공유 메모리 · 버스</text>
+    <rect x="28" y="70" width="20" height="14" rx="3" class="warn"/>
+    <text x="58" y="82">E-stop · 하지 않는 것</text>
+    <circle cx="38" cy="100" r="9" class="num"/>
+    <text x="38" y="104.5" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">1</text>
+    <text x="58" y="105">플러그인이 닿는 길, 흐름 순서</text>
+  </g>
+
+  <!-- 브라우저 (로봇 PC 밖) -->
+  <rect x="340" y="22" width="520" height="86" rx="12" class="box"/>
+  <text x="600" y="54" text-anchor="middle" class="t">브라우저 — 사람</text>
+  <text x="600" y="84" text-anchor="middle" class="s">플러그인 페이지: 설정 · 시작 · 정지 · 출력 · 로그 · UI 보기(새 창)</text>
+
+  <!-- 로봇 PC 경계 -->
+  <rect x="16" y="136" width="1168" height="704" rx="18" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="8 6"/>
+  <text x="36" y="162" font-size="15" font-weight="700" fill="#64748b">로봇 PC</text>
+
+  <!-- 브라우저 ↔ 게이트웨이 -->
+  <line x1="470" y1="110" x2="470" y2="208" class="line" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <text x="482" y="166" class="lab">시작 · 정지 · 설정</text>
+  <text x="482" y="186" class="lab">출력 · 로그</text>
+  <line x1="730" y1="110" x2="730" y2="208" class="line" marker-end="url(#arr)"/>
+  <text x="742" y="166" class="lab">heartbeat (0.5초마다)</text>
+  <text x="742" y="186" class="labr">2초 끊기면 E-stop</text>
+
+  <!-- 게이트웨이 -->
+  <rect x="60" y="210" width="1080" height="88" rx="12" class="box"/>
+  <text x="84" y="242" class="t">게이트웨이 (FastAPI)</text>
+  <text x="84" y="273" class="s">플러그인 폴더를 읽어 카드로 · 프로세스를 띄운다 · 실행마다 토큰 발급 · 권한 범위 검사 · REST /api/*</text>
+
+  <!-- ④ 게이트웨이 → 추론 -->
+  <line x1="240" y1="300" x2="240" y2="382" class="line" marker-end="url(#arr)"/>
+  <circle cx="264" cy="325" r="10.5" class="num"/>
+  <text x="264" y="329.5" text-anchor="middle" class="numt">4</text>
+  <text x="282" y="330" class="labb">추론 시작 · 정지 · task</text>
+  <text x="282" y="350" class="lab">플러그인이 REST 로 부탁한 것</text>
+
+  <!-- ① 게이트웨이 → 플러그인 -->
+  <line x1="560" y1="300" x2="560" y2="368" class="lineb" marker-end="url(#arrBlue)"/>
+  <circle cx="584" cy="325" r="10.5" class="num"/>
+  <text x="584" y="329.5" text-anchor="middle" class="numt">1</text>
+  <text x="602" y="330" class="labb">띄운다</text>
+  <text x="602" y="350" class="lab">설정 · 카메라 슬롯 · 토큰</text>
+
+  <!-- ③ 플러그인 → 게이트웨이 -->
+  <line x1="820" y1="368" x2="820" y2="300" class="lineb" marker-end="url(#arrBlue)"/>
+  <circle cx="844" cy="325" r="10.5" class="num"/>
+  <text x="844" y="329.5" text-anchor="middle" class="numt">3</text>
+  <text x="862" y="330" class="labb">REST 호출</text>
+  <text x="862" y="350" class="lab">토큰 범위 안에서만 — 밖이면 403</text>
+
+  <!-- 게이트웨이 → 버스 (heartbeat·task 를 적는다) -->
+  <line x1="1124" y1="300" x2="1124" y2="580" class="line" marker-end="url(#arr)"/>
+  <text transform="translate(1134,400) rotate(90)" class="lab">heartbeat · task</text>
+
+  <!-- 추론 프로세스 -->
+  <rect x="60" y="384" width="360" height="112" rx="12" class="box"/>
+  <text x="80" y="415" class="t">추론 프로세스 (LeRobot)</text>
+  <text x="80" y="446" class="s">정책이 카메라를 보고 액션을 낸다</text>
+  <text x="80" y="470" class="s">팔을 움직이는 유일한 길</text>
+  <rect x="312" y="397" width="96" height="24" rx="12" class="warn"/>
+  <text x="360" y="414" text-anchor="middle" font-size="12.5" font-weight="700" fill="#b91c1c">E-stop 대상</text>
+
+  <!-- 내 플러그인 -->
+  <rect x="480" y="370" width="450" height="140" rx="14" class="mine"/>
+  <text x="504" y="404" class="tb">내 플러그인 — main.py + SDK</text>
+  <rect x="802" y="384" width="116" height="24" rx="12" fill="#2563eb"/>
+  <text x="860" y="401" text-anchor="middle" font-size="12.5" font-weight="700" fill="#ffffff">내가 쓰는 코드</text>
+  <text x="504" y="436"><tspan class="m">setup()</tspan><tspan class="s"> → </tspan><tspan class="m">loop()</tspan><tspan class="s"> 반복 → </tspan><tspan class="m">teardown()</tspan></text>
+  <text x="504" y="461" class="s">게이트웨이와 별도 프로세스 — 죽어도 게이트웨이는 산다</text>
+  <text x="504" y="486" class="s">무엇이 보이나 · 언제 추론을 켜고 끄나를 정한다</text>
+  <rect x="822" y="476" width="96" height="24" rx="12" class="warn"/>
+  <text x="870" y="493" text-anchor="middle" font-size="12.5" font-weight="700" fill="#b91c1c">E-stop 대상</text>
+
+  <!-- 하지 않는 것 -->
+  <rect x="950" y="384" width="156" height="112" rx="12" class="warn"/>
+  <text x="964" y="410" class="tr">하지 않는 것</text>
+  <text x="964" y="436" class="sr">✗ 장치 직접 열기</text>
+  <text x="964" y="460" class="sr">✗ 팔 직접 움직이기</text>
+  <text x="964" y="484"><tspan class="sr">✗ </tspan><tspan class="m" fill="#b91c1c" style="fill:#b91c1c">/api/auth</tspan><tspan class="sr"> 호출</tspan></text>
+
+  <!-- 추론 ↔ 공유 메모리 -->
+  <line x1="130" y1="580" x2="130" y2="498" class="line" marker-end="url(#arr)"/>
+  <text x="142" y="544" class="lab">프레임</text>
+  <line x1="330" y1="498" x2="330" y2="580" class="line" marker-end="url(#arr)"/>
+  <text x="342" y="544" class="lab">액션</text>
+
+  <!-- ② 공유 메모리 → 플러그인 -->
+  <line x1="560" y1="580" x2="560" y2="512" class="lineb" marker-end="url(#arrBlue)"/>
+  <circle cx="584" cy="533" r="10.5" class="num"/>
+  <text x="584" y="537.5" text-anchor="middle" class="numt">2</text>
+  <text x="602" y="538" class="labb">읽기만</text>
+  <text x="602" y="559" class="m">self.camera() · self.arm()</text>
+
+  <!-- ⑤ 플러그인 → 버스 -->
+  <line x1="880" y1="512" x2="880" y2="580" class="lineb" marker-end="url(#arrBlue)"/>
+  <circle cx="904" cy="533" r="10.5" class="num"/>
+  <text x="904" y="537.5" text-anchor="middle" class="numt">5</text>
+  <text x="922" y="538" class="labb">발행</text>
+  <text x="922" y="559" class="lab">상태 · 프리뷰 · 검출 → 출력 탭</text>
+
+  <!-- 공유 메모리 -->
+  <rect x="60" y="582" width="620" height="96" rx="12" class="store"/>
+  <text x="80" y="612" class="t">/dev/shm 공유 메모리</text>
+  <text x="660" y="612" text-anchor="end" font-size="13" fill="#64748b">여럿이 같이 읽는다</text>
+  <text x="80" y="641" class="m">piper.cam.*</text>
+  <text x="330" y="641" class="s">카메라 프레임 (BGR)</text>
+  <text x="80" y="664" class="m">piper.arm.*.state · .action</text>
+  <text x="330" y="664" class="s">팔 상태 · 액션</text>
+
+  <!-- Redis 버스 -->
+  <rect x="740" y="582" width="400" height="96" rx="12" class="store"/>
+  <text x="760" y="612" class="t">Redis 버스</text>
+  <text x="760" y="641" class="s">상태 · 검출 · 프리뷰 · 토픽 → 화면</text>
+  <text x="760" y="664" class="s">실시간 파라미터(task) · heartbeat</text>
+
+  <!-- 데몬 ↔ 공유 메모리 -->
+  <line x1="205" y1="750" x2="205" y2="680" class="line" marker-end="url(#arr)"/>
+  <text x="217" y="720" class="lab">프레임</text>
+  <line x1="470" y1="750" x2="470" y2="680" class="line" marker-end="url(#arr)"/>
+  <text x="482" y="720" class="lab">상태</text>
+  <line x1="610" y1="680" x2="610" y2="750" class="line" marker-end="url(#arr)"/>
+  <text x="622" y="720" class="lab">액션</text>
+
+  <!-- 버스 → estopd -->
+  <line x1="940" y1="680" x2="940" y2="750" class="line" marker-end="url(#arr)"/>
+  <text x="952" y="720" class="lab">heartbeat 시각</text>
+
+  <!-- 장치 데몬 -->
+  <rect x="60" y="752" width="290" height="72" rx="12" class="box"/>
+  <text x="80" y="781" class="t">camerad · rsd</text>
+  <text x="80" y="808" class="s">카메라를 혼자 연다 (독점)</text>
+
+  <rect x="390" y="752" width="290" height="72" rx="12" class="box"/>
+  <text x="410" y="781" class="t">robotd</text>
+  <text x="410" y="808" class="s">CAN 독점 · 안전 필터</text>
+
+  <rect x="740" y="752" width="400" height="72" rx="12" class="warn"/>
+  <text x="760" y="781" class="tr">estopd — E-stop 감시</text>
+  <text x="760" y="808" class="sr">heartbeat 끊김·E-stop → 추론·녹화·플러그인 SIGKILL</text>
+
+  <!-- 장치 (로봇 PC 밖) -->
+  <line x1="205" y1="868" x2="205" y2="826" class="line" marker-end="url(#arr)"/>
+  <rect x="95" y="868" width="220" height="44" rx="22" class="dev"/>
+  <text x="205" y="896" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">카메라 (USB · RealSense)</text>
+
+  <line x1="535" y1="826" x2="535" y2="866" class="line" marker-end="url(#arr)"/>
+  <rect x="425" y="868" width="220" height="44" rx="22" class="dev"/>
+  <text x="535" y="896" text-anchor="middle" font-size="15" font-weight="600" fill="#0f172a">팔 (CAN)</text>
+</svg>

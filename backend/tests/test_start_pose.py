@@ -259,6 +259,46 @@ def test_both_wrappers_reset_through_home():
     assert "start_pose.home(robot, _start_pose" in (WRAPPER / "grpc_wrapper.py").read_text()
 
 
+def test_the_screen_reset_waits_paused_and_plugin_resets_still_resume(monkeypatch):
+    """화면의 원위치+리셋은 복귀 뒤 일시정지로 기다린다. 본문 없는 리셋(플러그인 SDK)은 예전처럼 재개 —
+    grasp-guard 의 복구가 그걸 전제로 한다."""
+    import asyncio
+
+    from app.routers import params as P
+
+    sent = []
+
+    async def fake_send(p):
+        sent.append(p)
+
+    monkeypatch.setattr(P.param_bridge, "send_params", fake_send)
+    asyncio.run(P.reset_inference())
+    asyncio.run(P.reset_inference(P.Reset()))
+    asyncio.run(P.reset_inference(P.Reset(pause=True)))
+    assert sent == [{"reset": True}, {"reset": True}, {"reset": {"pause": True}}]
+    page = (Path(__file__).resolve().parents[2] / "frontend/src/pages/InferencePage.tsx").read_text()
+    assert "api.post('/params/reset', { pause: true })" in page
+
+
+@pytest.mark.parametrize("name", ["lerobot_wrapper.py", "grpc_wrapper.py"])
+def test_a_waiting_reset_pauses_in_message_order(name):
+    """일시정지는 버스를 받은 자리에서 건다 — 제어 루프가 복귀를 마치고 걸면 복귀 도중에 온 재개(apple-sort 의
+    리셋 → 재개)를 덮는다. 제어 루프는 재개하는 리셋일 때만 `_paused` 를 푼다. 수동 조작 목표는 리셋이 버린다 —
+    남기면 일시정지 분기가 원위치에서 팔을 그 자리로 다시 끌고 간다."""
+    from conftest import code_only
+
+    src = code_only((WRAPPER / name).read_text())
+    got = src[src.index('key == "reset":'):]
+    got = got[:got.index("Reset requested")]
+    assert "_paused = True" in got and "_manual_action = None" in got and "_reset_requested = True" in got
+    loop = src[src.index("if _reset_requested:"):]
+    loop = loop[:loop.index("continue")]
+    assert "resume = _reset_resume" in loop
+    assert "_paused = True" not in loop
+    i = loop.index("_paused = False")
+    assert "if resume:" in loop[i - 40:i], "기다리는 리셋을 제어 루프가 다시 풀어 버린다"
+
+
 def test_homes_come_from_the_args_that_run():
     two = {f"{s}_{n}": v + (1 if s == "right" else 0) for s in ("left", "right") for n, v in POSE.items()}
     args = ["w", "--robot-port", "can0", "--robot-ports", "can0,can1", "--start-pose", json.dumps(two),

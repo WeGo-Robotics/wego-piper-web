@@ -2,15 +2,24 @@
 
 사람도 코딩 에이전트(Claude Code 등)도 이 파일을 읽고 플러그인을 쓴다. 설계 전체는
 [feature/plugins.md](../feature/plugins.md). 여기는 **계약 요약 · 하지 말 것 · 검증 순서**다.
+처음 만드는 사람은 [docs/plugin-developer-guide.md](../docs/plugin-developer-guide.md)(설치부터 첫 플러그인까지)부터.
+
+> 폴더 둘: **`plugins/`**(여기) = 번들 플러그인, 각각이 플러그인 하나다 · **[`plugin-sdk/`](../plugin-sdk/)** = 그걸 쓰는
+> SDK 패키지 `piper_plugin`(클래스·`piper-plugin` 명령·`new` 의 템플릿). SDK 는 이미지에 실리고, 플러그인은 설치 때 데이터 루트로 복사된다.
 
 ## 계약 — 한 장
 
 ```
 plugins/<name>/
-  plugin.yaml      이름·설정 항목·카메라·팔 슬롯·권한·자원  (모양: piper_plugin/manifest.py)
+  plugin.yaml      이름·설정 항목·카메라·팔 슬롯·권한·자원  (모양: plugin-sdk/piper_plugin/manifest.py)
   main.py          entry. SDK 를 써도, 환경변수만 읽어도 된다 (plugins/hello 가 후자)
-  requirements.txt (선택) python: venv 일 때 깐다
+  requirements.txt (선택) python: venv 일 때 깐다 — **SDK(`piper_plugin`·`wego-piper-*` 등)는 적지 않는다**(설치 400)
 ```
+
+플러그인은 **게이트웨이에 깔린 SDK** 로 돈다 — `python: venv-isolated` 도 SDK 만은 게이트웨이 것을 링크로 받는다. 새 SDK 기능을 쓰면 매니페스트에 `requires: { piper: ">=0.5.30" }`
+(따옴표 필수, PEP 440 범위)를 적는다 — 게이트웨이가 범위 밖이면 설치·시작이 거절되고 카드에 "호환 안 됨" 이 뜬다.
+릴리스가 아닌 게이트웨이(소스 기계 `v0.5.27-20-g…`)는 판정하지 않는다(경고만).
+`piper-plugin new` 는 깔린 SDK 가 릴리스 wheel 이면 이 줄을 채운다 ([plugin-external-repo.md](../feature/plugin-external-repo.md) §3-2).
 
 게이트웨이가 프로세스를 띄우며 **환경변수**를 준다: `PIPER_PLUGIN_NAME` · `PIPER_PLUGIN_DIR` ·
 `PIPER_PLUGIN_RUNTIME_DIR` · `PIPER_PLUGIN_CONFIG`(JSON) · `PIPER_PLUGIN_CAMERAS`(JSON) · `PIPER_PLUGIN_ARMS`(JSON) ·

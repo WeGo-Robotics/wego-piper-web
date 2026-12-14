@@ -13,6 +13,7 @@
 
 import logging
 import os
+import sys
 import threading
 import time
 
@@ -20,6 +21,16 @@ from piper_cam import controls as controls_mod
 from piper_cam import v4l2
 
 logger = logging.getLogger(__name__)
+
+# macOS 는 v4l2 가 없다 — AVFoundation 으로 찾고 OpenCV 의 AVFoundation 백엔드로 연다(`avf.py`, feature/mac-host.md §4-3).
+# 갈리는 자리는 넷뿐이다: 찾기(`scan`)·열기(`_open`)·있나(`_present`)·모드(`modes`). 컨트롤은 v4l2 가 `avf:` id 에 빈 목록을 준다.
+_MAC = sys.platform == "darwin"
+if _MAC:
+    from piper_cam import avf
+
+
+def _present(cam_id: str) -> bool:
+    return avf.present(cam_id) if _MAC else os.path.exists(cam_id)
 
 
 class _V4l2Camera:
@@ -63,7 +74,13 @@ class _V4l2Camera:
     def _open(self):
         import cv2
 
-        cap = cv2.VideoCapture(self.id, cv2.CAP_V4L2)
+        if _MAC:
+            index = avf.opencv_index(self.id)
+            if index is None:
+                return None, None
+            cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
+        else:
+            cap = cv2.VideoCapture(self.id, cv2.CAP_V4L2)
         if not cap.isOpened():
             return None, None
         # 요청 프로파일 적용. **드라이버가 거절해도 조용히 무시한다** — 아래에서
@@ -72,7 +89,8 @@ class _V4l2Camera:
             w, h = self._capture or self._want[:2]
             # ⚠ 포맷은 크기·fps **보다 먼저** 정해야 OpenCV 가 그 포맷의 모드로 협상한다.
             # 비압축으로 요청 fps 가 안 나오는 카메라만 MJPG 로 바꾼다 (choose_fourcc).
-            if self._want:
+            # macOS 는 AVFoundation 이 압축 경로(`420v`)를 스스로 고른다 — 포맷을 안 건다.
+            if self._want and not _MAC:
                 fourcc = v4l2.choose_fourcc(v4l2.list_modes(self.id), w, h, self._want[2])
                 if fourcc:
                     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
@@ -180,7 +198,7 @@ class _V4l2Camera:
                 last_check = now
                 # ⚠ 노드가 사라진 것이 **결정적 증거**다 — USB 를 뽑으면
                 # `/dev/videoN` 이 즉시 없어진다. 읽기 실패는 일시적일 수 있다.
-                if not os.path.exists(self.id):
+                if not _present(self.id):
                     self._declare_lost("장치 노드가 사라졌습니다")
                     return
             if failing_since and now - failing_since >= self._FAIL_GRACE_S:
@@ -265,7 +283,7 @@ class V4l2Hub:
         self._last_apply: dict[str, dict] = {}
 
     def scan(self) -> list[dict]:
-        found = v4l2.scan_cameras()
+        found = (avf if _MAC else v4l2).scan_cameras()
         for d in found:
             self._info[d["id"]] = d
             cam = self.cams.setdefault(d["id"], _V4l2Camera(d["id"]))
@@ -280,7 +298,7 @@ class V4l2Hub:
         return found
 
     def _cam(self, cam_id: str) -> _V4l2Camera | None:
-        if cam_id not in self.cams and cam_id.startswith("/dev/"):
+        if cam_id not in self.cams and cam_id.startswith(("/dev/", "avf:")):
             self.cams[cam_id] = _V4l2Camera(cam_id)
         return self.cams.get(cam_id)
 
@@ -572,7 +590,9 @@ class V4l2Hub:
 
     def modes(self, cam_id: str) -> list[dict]:
         """이 장치가 낼 수 있는 모드 — 캡처·출력 해상도 드롭다운의 재료."""
-        return v4l2.list_modes(cam_id) if cam_id.startswith("/dev/") else []
+        if cam_id.startswith("/dev/"):
+            return v4l2.list_modes(cam_id)
+        return avf.list_modes(cam_id) if _MAC and cam_id.startswith(avf.PREFIX) else []
 
     def lost(self) -> list[dict]:
         """**데몬이 판정한** 사라진 장치들. 게이트웨이가 추론하지 않게 하려는 것이다.

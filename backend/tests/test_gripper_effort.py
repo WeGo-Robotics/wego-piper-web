@@ -45,7 +45,15 @@ def test_no_command_path_still_hardcodes_the_force():
         for line in src.splitlines():
             if "GripperCtrl(" in line and "0xAE" not in line:      # 0xAE 는 영점 굽기
                 assert ", 1000," not in line, f"{f}: 힘이 아직 박혀 있다 — {line.strip()}"
-        assert "gripper_store.effort_mnm(self.iface)" in src, f"{f} 가 저장소를 안 탄다"
+    # 그리퍼를 보내는 곳은 `send_gripper_locked` **하나**다 — 명령(publish)과 파킹이 둘 다 그것을 부른다
+    arm = (REPO / "robot" / "piper_robot" / "arm.py").read_text()
+    send = arm.split("def send_gripper_locked", 1)[1].split("\n    def ", 1)[0]
+    assert "gripper_store.effort_mnm(self.iface)" in send, "보내는 자리가 저장소를 안 탄다"
+    assert "self.send_gripper_locked(" in arm.split("def go_parking", 1)[1].split("\n    def ", 1)[0]
+    assert "self.arm.send_gripper_locked(" in (REPO / "robot" / "piper_robot" / "publish.py").read_text()
+    assert sum("GripperCtrl(" in ln and "0xAE" not in ln for f in ("publish.py", "arm.py")
+               for ln in (REPO / "robot" / "piper_robot" / f).read_text().splitlines()
+               if not ln.strip().startswith("#") and "self._piper.GripperCtrl(" in ln) == 1
 
 
 def test_robotd_exposes_both_verbs():
@@ -109,7 +117,7 @@ def test_an_arm_robotd_does_not_drive_has_no_slider(monkeypatch):
 
     robotd = (REPO / "daemons" / "robotd.py").read_text()
     get = robotd.split("def get_gripper_effort", 1)[1].split("\n    def ", 1)[0]
-    assert "if iface not in self.arms" in get, "robotd 가 모르는 팔도 지원한다고 답한다"
+    assert "if not self._piper_gripper(iface)" in get, "robotd 가 모르는 팔도 지원한다고 답한다"
     comp = (REPO / "frontend" / "src" / "components" / "GripperEffortSlider.tsx").read_text()
     assert "if (!iface || unsupported) return null" in comp
     for page in ("RecordingPage.tsx", "InferencePage.tsx"):

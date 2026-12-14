@@ -120,7 +120,7 @@ CAN과 카메라는 담당 데몬이 직접 관리하고, 게이트웨이는 Red
 명령과 상태를 주고받습니다.
 
 ```text
-브라우저 → nginx → 게이트웨이 → LeRobot 프로세스
+브라우저 → nginx → 게이트웨이 → LeRobot 프로세스 · 플러그인
                        │
                Redis 버스 · 공유 메모리
                        │
@@ -134,12 +134,14 @@ CAN과 카메라는 담당 데몬이 직접 관리하고, 게이트웨이는 Red
 ```
 
 자세한 구성은 [아키텍처 다이어그램](docs/architecture-c4.drawio)과
-[로봇·데몬 인터페이스](docs/robot-daemon-contract.md)를 참고하세요.
+[로봇·데몬 인터페이스](docs/robot-daemon-contract.md)를 참고하세요. 플러그인이 이 구조 위에서 도는
+방식은 [플러그인 개발 시작하기](docs/plugin-developer-guide.md#1-플러그인이-도는-구조)의 그림에 있습니다.
 
 ## 추가 기능
 
 | 기능 | 내용 |
 |---|---|
+| 플러그인 | 카메라·검출·추론을 엮는 파이썬을 폴더 하나로 얹고, 화면에서 설정·시작·정지 |
 | 객체 검출 | 검출 모델 학습과 데모 실행 |
 | 비전·판단 | 객체 검출 → LLM 판단 → 실행 흐름 구성 |
 | 모델·저장소 관리 | 모델, 엔코더, 정책서버와 저장소 관리 |
@@ -294,5 +296,7 @@ chmod +x piper-uninstall.sh
 | 소스 실행과 아키텍처 | [개발 안내](CLAUDE.md) |
 | 시스템 구성도 | [아키텍처 다이어그램](docs/architecture-c4.drawio) |
 | 로봇·데몬 인터페이스 | [인터페이스 계약](docs/robot-daemon-contract.md) |
+| 플러그인 개발 — SDK 설치부터 첫 플러그인까지 | [플러그인 개발 시작하기](docs/plugin-developer-guide.md) |
+| 플러그인 계약 — SDK(`plugin-sdk/`)와 번들 플러그인(`plugins/`) | [plugins/README.md](plugins/README.md) |
 | 이미지 빌드와 배포 | [릴리스 체크리스트](deploy/RELEASE-CHECKLIST.md) |
 | 라이선스와 서드파티 고지 | [Apache-2.0](LICENSE) · [서드파티 고지](THIRD-PARTY-NOTICES.md) |
