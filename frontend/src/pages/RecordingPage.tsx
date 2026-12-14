@@ -10,6 +10,7 @@ import { useActivity, isStateMessage } from '../hooks/useActivity'
 import LogViewer from '../components/LogViewer'
 import CameraProfilePicker from '../components/CameraProfilePicker'
 import LightStrip from '../components/LightStrip'
+import PluginPageCards from '../components/PluginPageCards'
 import RecordPreview from '../components/RecordPreview'
 import { twoColumns } from '../components/LayoutToggle'
 import { normalizeMapping } from '../types/camera'
@@ -173,6 +174,19 @@ export default function RecordingPage() {
     }, 250)
     return () => clearInterval(id)
   }, [status?.phase])
+
+  // 리셋 남은 시간 — 플러그인 카드의 [다시 찍기] 같은 "리셋 시간 안에만" 되는 버튼에 붙인다.
+  // 경과 시간과 같은 방식: 백엔드가 리셋 시작 시각을 안 주므로 phase 가 resetting 이 되는 순간을 기준으로 삼는다.
+  const resetStartRef = useRef<number | null>(null)
+  const [resetLeftS, setResetLeftS] = useState<number | null>(null)
+  useEffect(() => {
+    if (status?.phase !== 'resetting') { resetStartRef.current = null; setResetLeftS(null); return }
+    if (resetStartRef.current === null) resetStartRef.current = Date.now()
+    const tick = () => setResetLeftS(Math.max(0, resetTime - (Date.now() - (resetStartRef.current ?? Date.now())) / 1000))
+    tick()
+    const id = setInterval(tick, 250)
+    return () => clearInterval(id)
+  }, [status?.phase, status?.current_episode, resetTime])
 
   // 배타 규칙은 백엔드 exclusivity.py 한 곳에만 있다
   const { isBlocked, blockedBy, refresh: refreshActivity } = useActivity()
@@ -971,6 +985,9 @@ export default function RecordingPage() {
                   </>
                 )}
               </div>
+
+              {/* 플러그인 카드 — 실행 중인 플러그인이 이 화면에 올린 것(예: 녹화 점검의 판정). 없으면 아무것도 안 그린다 */}
+              <PluginPageCards page="recording" resetLeftS={resetLeftS} />
 
               {/* 에피소드 제어 */}
               <div className="rounded-lg border border-neutral-700 bg-neutral-800 p-4 space-y-3">
