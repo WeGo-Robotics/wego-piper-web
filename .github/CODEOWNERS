@@ -1,0 +1,16 @@
+# 플랫폼 소스는 플랫폼 담당이 본다.
+#
+# 플러그인 PR 이 고치는 범위는 plugins/<이름>/ 과 backend/tests/test_<이름>_plugin.py 다
+# (docs/plugin-developer-guide.md §7 "SDK 에 없는 것이 필요하면"). 그 밖을 건드리면 아래 담당에게
+# 검토 요청이 간다. 플러그인에 필요한 API 는 플랫폼 PR 로 먼저 나간다.
+#
+# 뒤에 오는 줄이 앞줄을 덮는다. 담당 없이 경로만 적은 줄은 "담당 없음" 이다.
+
+*                                   @swhan-wego
+
+# 플러그인 — 만든 사람이 고친다
+/plugins/
+/backend/tests/test_*_plugin.py
+
+# plugins/ 안이어도 계약 정본은 플랫폼 문서다
+/plugins/README.md                  @swhan-wego
