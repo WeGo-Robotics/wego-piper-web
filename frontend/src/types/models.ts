@@ -181,6 +181,31 @@ export type TrimInfo = {
   broken?: boolean
 }
 
+/** 앞 정지 재기 — `GET /api/datasets/{id}/lead-in` (backend app/services/lead_in.py, feature/idle-trim.md) */
+export type LeadIn = {
+  params: { th: number; step: number; keep: number; rule: string }
+  fps: number | null
+  episodes_total: number
+  frames: number
+  /** 출발 프레임의 중앙값·p90 (초). 전부 무출발이면 null */
+  lead_median_s: number | null
+  lead_p90_s: number | null
+  /** 출발 전 정지가 전체 프레임에서 차지하는 비율 */
+  lead_pct: number
+  /** 첫 프레임에서 끝까지 안 떠난 에피소드 — 자르지 않는다 */
+  no_start: number[]
+  episodes_cut: number
+  cut_frames: number
+  cut_pct: number
+  /** `/trim` 에 그대로 넘길 남길 범위 */
+  ranges: Record<string, [number, number]>
+  /** 표식에 남길 규칙 표기 */
+  note: string
+  episodes: { episode: number; length: number; start: number | null; cut: number }[]
+  /** `/trim` 이 이 데이터셋을 받지 않는 이유 (델타·목표·구운 사본, v3 아님) */
+  refuse: string | null
+}
+
 export type BakedInfo = {
   source: string | null
   /** 원본 사이드카가 bake 뒤에 바뀌었다 — 재굽기 필요 */

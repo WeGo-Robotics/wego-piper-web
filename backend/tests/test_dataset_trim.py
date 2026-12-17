@@ -108,6 +108,13 @@ def test_ranges_outside_the_episodes_are_refused_before_the_unit(c, home, edit, 
     assert not edit.args
 
 
+def test_ranges_too_large_for_one_argument_are_refused(c, home, edit, monkeypatch):
+    """범위는 인자 하나로 유닛에 간다 — 리눅스는 인자 하나를 128KiB 로 자른다(E2BIG). 유닛이 조용히 못 뜨기 전에 거절."""
+    monkeypatch.setattr(R, "_TRIM_RANGES_MAX", 10)
+    r = c.post("/api/datasets/user/apple/trim", json={"ranges": {"0": [4, 19], "2": [0, 9]}})
+    assert r.status_code == 400 and not edit.args
+
+
 def test_a_long_note_is_refused(c, home, edit):
     r = c.post("/api/datasets/user/apple/trim", json={"ranges": {"0": [1, 2]}, "note": "x" * 2001})
     assert r.status_code == 400 and not edit.args
