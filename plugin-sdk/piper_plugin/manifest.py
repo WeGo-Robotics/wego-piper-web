@@ -183,8 +183,14 @@ def load_manifest(folder: Path) -> Manifest:
 
 def manifest_warnings(m: Manifest) -> list[str]:
     """막지는 않지만 말해 둘 것 — `check` 가 보인다."""
-    return [f"requires 의 모르는 키 {k} — 지금은 {', '.join(REQUIRES_KEYS)} 만 읽는다"
-            for k in m.requires if k not in REQUIRES_KEYS]
+    out = [f"requires 의 모르는 키 {k} — 지금은 {', '.join(REQUIRES_KEYS)} 만 읽는다"
+           for k in m.requires if k not in REQUIRES_KEYS]
+    if "datasets.files" in m.permissions:
+        # 게이트웨이 표(app/core/plugin_scopes.py DECLARATIONS)와 같은 말 — 사람이 보고 책임을 정하는 자리다
+        out.append("datasets.files — 데이터셋 폴더를 직접 읽고 쓴다. 플랫폼은 경로만 보장하고, 잠금(녹화·편집과 겹치지 "
+                   "않기)·형식 호환·원본 보호·반쯤 쓴 폴더 정리는 이 플러그인의 책임이다. 할 수 있으면 "
+                   "datasets.read·datasets.write 를 쓴다")
+    return out
 
 
 # ── 호환 (feature/plugin-external-repo.md §3-2) ──

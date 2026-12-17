@@ -239,7 +239,10 @@ def test_convert_endpoint_refuses_what_it_should(tmp_path, lerobot_home, monkeyp
     _dataset(lerobot_home, "org/fresh", delta=False)
 
     def call(ds, force=False):
-        return asyncio.run(R.convert_to_delta(ds, R.DeltaRequest(force=force)))
+        from starlette.requests import Request
+
+        # 사람(세션)의 요청 — 플러그인 토큰이면 scope 에 `piper_plugin` 이 붙는다 (test_plugin_datasets.py)
+        return asyncio.run(R.convert_to_delta(ds, R.DeltaRequest(force=force), Request({"type": "http"})))
 
     for ds, code in (("org/done_delta", 400), ("org/cube_stage", 400), ("org/twice", 409), ("org/none", 404)):
         with pytest.raises(HTTPException) as e:

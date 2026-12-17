@@ -213,7 +213,7 @@ outputs:                               # 화면 위젯 힌트 — 없어도 버�
 | 발급 | `start` 때 `secrets.token_urlsafe(32)`. 메모리 딕셔너리 `{token: (plugin, scopes, pid)}`. 정지·크래시·게이트웨이 재시작으로 폐기 — 파일에 적지 않는다(§3-9, 재부착이 없으므로 필요 없다) |
 | 전달 | `env_extra={"PIPER_API_TOKEN": ..., "PIPER_API_BASE": "http://127.0.0.1:8000"}` — `injected_env` 경로 |
 | 검사 | authgate 가 `Authorization: Bearer` 를 보고 플러그인 토큰이면 **범위 표**로 경로를 대조. 통과 시 `scope["piper_plugin"]` 에 이름을 적어 라우터가 감사 로그에 남길 수 있게 |
-| 범위 → 경로 | `inference.start` → `POST /api/models/inference/start`, `inference.stop`, `inference.read`(상태·정책 종류), `params.write` → `POST /api/params`(`task` 변경이 여기), `recording.*`, `vision.read` → `GET /api/vision/*`, `vision.judge` → `POST /api/vision/judge`(LLM 판단 — 오케스트레이터 이관의 필수 범위), `eval.write` → `POST /api/eval/log`, `robot.read` → `GET /api/robots/end-pose/<iface>`(말단 자세) · `GET /api/robots/load`(관절 토크 — 임계를 바꾸는 POST 는 안 연다. 움직이는 경로는 없다, §7-5), `activity.read` → `GET /api/activity`, `estop` → 어차피 열려 있다. 표는 코드 한 곳(`plugin_scopes.py`), 테스트가 라우터 목록과 대조 |
+| 범위 → 경로 | `inference.start` → `POST /api/models/inference/start`, `inference.stop`, `inference.read`(상태·정책 종류), `params.write` → `POST /api/params`(`task` 변경이 여기), `recording.*`, `vision.read` → `GET /api/vision/*`, `vision.judge` → `POST /api/vision/judge`(LLM 판단 — 오케스트레이터 이관의 필수 범위), `eval.write` → `POST /api/eval/log`, `robot.read` → `GET /api/robots/end-pose/<iface>`(말단 자세) · `GET /api/robots/load`(관절 토크 — 임계를 바꾸는 POST 는 안 연다. 움직이는 경로는 없다, §7-5), `activity.read` → `GET /api/activity`, `datasets.read` → `GET /api/datasets/*`, `datasets.write` → `POST /api/datasets/{id}/edit`·`/delta`(사본만, §5-1), `estop` → 어차피 열려 있다. 경로 가운데 `*` 는 라우트의 `{id}` 자리다. 표는 코드 한 곳(`plugin_scopes.py`), 테스트가 라우터 목록과 대조 |
 | `"*"` | 모든 `/api/*` 를 통과시킨다. **`/api/auth/*` 만은 예외** — 비밀번호를 바꾸거나 로그인을 끄는 것은 사람의 행위다. 카드에 배지로 보인다 |
 | 설치 때 | 매니페스트의 `permissions` 를 카드에 **보여 주고** 켠다. "이 플러그인은 추론을 시작할 수 있습니다" — 모바일 앱 권한 화면과 같은 자리 |
 
@@ -224,6 +224,42 @@ ext API 를 재사용하지 않는 이유: 그 계약은 외부 소비자를 모
 **플러그인 화면(§8-2)에서 브라우저가 부르는 `/api/*` 는 이 토큰이 아니다.** 같은 출처라
 사용자의 세션 쿠키가 그대로 간다 — 화면은 사람의 권한으로, 프로세스는 토큰의 권한으로.
 둘을 섞지 않는다.
+
+### 5-1. 데이터셋 — 두 길 (2026-12-17, [#7](https://github.com/WeGo-Robotics/wego-piper-web/issues/7))
+
+녹화를 점검·정리하는 플러그인(episode-check·episode-trim·episode-compare)은 데이터셋을 읽고 사본을 만들어야
+했다. 범위가 없어서 `$HF_HOME/lerobot` 을 코드에 박고 직접 읽고 썼다. 그러면 녹화·편집 잠금을 거치지 않고,
+Docker 에서만 경로가 맞고(소스 설치·Mac 은 "못 찾음"), 게이트웨이의 LeRobot 이 바뀌면 깨진다. 길을 둘 둔다.
+
+| | 2안 — REST (권장) | 1안 — 폴더 직접 |
+|---|---|---|
+| 매니페스트 `permissions` | `datasets.read` · `datasets.write` | `datasets.files` (선언 — REST 를 열지 않는다) |
+| 받는 것 | `GET /api/datasets/…` · `POST /api/datasets/{id}/edit`·`/delta` | 환경변수 `PIPER_PLUGIN_LEROBOT_DIR` → SDK `self.env.lerobot_dir` |
+| 잠금 | 편집 유닛이 `DATASET_EDIT` 를 건다 — 녹화·추론과 배타, 겹치면 409 | **없다** |
+| 원본 | 플러그인이 부르면 사본만 — `/edit` 는 `new_repo_id` 필수·`delete_episodes`·`remove_features` 만, `/delta` 의 `force` 는 403 | 플러그인 책임 |
+| LeRobot | 플러그인은 import 하지 않는다 | import 하면 그 호환도 플러그인 책임 |
+
+2안의 사본은 게이트웨이의 LeRobot 폴더(`settings.lerobot_dir/<new_repo_id>`)에 생기고, 이미 있는 이름이면 409 다.
+사이드카(페이즈 라벨·카메라 해석)는 사본에 따라가지 않는다 — 원본을 고치는 삭제만 재매핑한다(`wrapper/edit_dataset.py`).
+사람(세션)의 `/edit` 은 전과 같고, `new_repo_id` 로 사본을 뽑는 것이 하나 늘었다.
+
+**1안의 책임 — 플랫폼이 보장하는 것은 경로 하나다.** `PIPER_PLUGIN_LEROBOT_DIR` 은 게이트웨이가 로컬 데이터셋을
+찾는 그 폴더(`settings.lerobot_dir`)다. 나머지는 전부 이 선언을 한 플러그인이 진다.
+
+- **잠금** — 쓰기 전과 **쓰는 동안** `activity.read` 로 녹화·데이터셋 편집이 도는지 보고, 겹치면 멈추고 치운다
+- **형식 호환** — 게이트웨이의 LeRobot·데이터셋 형식이 바뀌면 깨질 수 있다. 확인한 버전을 플러그인 README 에 적는다
+- **원본 보호** — 기존 데이터셋을 고치지 않는다. 새 폴더에 다 쓴 뒤 이름을 붙인다
+- **뒷정리** — 정지·실패로 남은 반쯤 쓴 폴더, 사이드카(페이즈 라벨·카메라 해석·메모)
+
+**이 선언으로 생긴 데이터셋 문제는 플랫폼 버그로 받지 않는다.** 막는 장치가 아니라 선언이다 — 플러그인은
+게이트웨이와 같은 사용자로 돌아 파일 접근을 막을 수 없다(`datasets.read` 의 상세 응답에도 `path` 가 있다). 그래서
+사람이 보고 책임을 정하도록 세 곳이 이 사실을 말한다: 카드의 권한 배지(⚠ 노란색), `piper-plugin check` 의 경고,
+시작할 때 게이트웨이 로그. `"*"` 는 `datasets.files` 를 포함하지 않는다 — 따로 적어야 폴더가 온다. 변수 이름이
+게이트웨이 자신의 설정 `PIPER_LEROBOT_DIR` 과 다른 것도 같은 이유다. 컨테이너의 자식 프로세스는 그 변수를
+선언 없이도 물려받는다.
+
+**2안에 아직 없는 것: 프레임 자르기 사본.** 자리는 [idle-trim.md](idle-trim.md) 의 `POST /api/datasets/{id}/trim`
+이다. 그 전까지 episode-trim 은 1안이다.
 
 ## 6. 실행 환경 — 어디서, 무엇으로 도나
 

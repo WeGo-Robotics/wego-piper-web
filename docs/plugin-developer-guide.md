@@ -369,9 +369,15 @@ self.stop("할 일 끝")                     # teardown() 을 거쳐 끝낸다
 | `eval.write` · `eval.read` | 평가 기록 |
 | `robot.read` | 말단 자세·관절 부하(토크) — 읽기만 |
 | `activity.read` · `models.read` · `plugins.read` | 지금 도는 활동 · 모델 목록 · 플러그인 목록 |
+| `datasets.read` | 데이터셋 목록·상세(에피소드 표·영상 위치)·영상·편집 상태 |
+| `datasets.write` | 데이터셋 **사본** 만들기 — `/edit`(`new_repo_id` 필수, `delete_episodes`·`remove_features`)·`/delta`. 편집 유닛으로 돌아 녹화·추론과 배타(겹치면 409). 원본은 못 고친다 |
 | `*` | 전부. 카드에 눈에 띄는 배지로 보인다. 그래도 `/api/auth/*`(로그인·비밀번호)와 장치 확장 추가는 못 간다 |
 
 - 범위 밖 호출은 **403** 이고, 본문 `detail` 이 무엇을 더해야 하는지 말한다.
+- **`datasets.files` 는 REST 범위가 아니라 선언이다.** 적으면 게이트웨이가 데이터셋 폴더를 `self.env.lerobot_dir` 로
+  넘긴다. ⚠ **플랫폼은 그 경로가 맞다는 것만 보장한다** — 잠금(녹화·편집과 겹치지 않기)·형식 호환·원본 보호·
+  반쯤 쓴 폴더 정리는 플러그인 책임이고, 이걸로 생긴 데이터셋 문제는 플랫폼 버그로 받지 않는다. 카드에 노란 배지로
+  보인다. `datasets.read`·`datasets.write` 로 되면 그쪽을 쓴다 ([feature/plugins.md §5-1](../feature/plugins.md#5-1-데이터셋--두-길-2026-12-17-7)).
 - E-stop(`self.robot.estop()`)과 heartbeat 는 범위 없이 언제나 열려 있다.
 - 필요한 것만 적는다. 설치하는 사람이 카드에서 이 목록을 보고 판단한다.
 
@@ -434,7 +440,7 @@ self.stop("할 일 끝")                     # teardown() 을 거쳐 끝낸다
 |---|---|
 | 수집·추론 화면 안에 플러그인의 칸 넣기 | 없다. 플러그인의 화면은 자기 화면("UI 보기" 새 창)과 상세 페이지의 출력 탭뿐이다 |
 | 화면 위 알림(토스트·벨) 올리기 | 없다. `self.state` 로 내는 값은 플러그인 페이지의 카드와 출력 탭에만 보인다 |
-| 데이터셋(에피소드 프레임·영상) 읽기 | 권한 범위가 없다 (§6) |
+| 데이터셋 프레임 자르기(앞·뒤 정지를 잘라 낸 사본) | 플랫폼 API 가 없다. 자리는 [idle-trim.md](../feature/idle-trim.md) 의 `/trim`. 그 전까지는 `datasets.files`(§6, 책임은 플러그인) |
 | 지금 녹화 중인 데이터셋 이름 알기 | `GET /api/recording/status` 에 없다 |
 
 ---

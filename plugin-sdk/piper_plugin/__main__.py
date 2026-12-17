@@ -169,9 +169,17 @@ def cmd_run(a) -> int:
     for spec in a.arm or []:
         k, _, v = spec.partition("=")
         arms[k] = v or k
+    lerobot_dir = None
+    if "datasets.files" in m.permissions:
+        # 게이트웨이와 같은 기본값 — 소스 설치의 `settings.lerobot_dir`. Docker 로봇이면 --lerobot-dir 로 준다
+        lerobot_dir = Path(a.lerobot_dir or os.environ.get("PIPER_PLUGIN_LEROBOT_DIR")
+                           or os.environ.get("HF_LEROBOT_HOME")
+                           or Path.home() / ".cache" / "huggingface" / "lerobot").expanduser()
+        print(f"(datasets.files — 데이터셋 폴더 {lerobot_dir} 를 직접 만진다. 잠금·형식·원본 보호는 플러그인 책임)")
     env = Env(name=m.name, dir=folder, runtime_dir=Path(a.runtime or (folder / ".runtime")),
               config=config, cameras=cameras, arms=arms, api_base=a.api or "", token=a.token or "",
-              heartbeat=m.resources.heartbeat and bool(a.api), redis_url=os.environ.get("PIPER_REDIS_URL"))
+              heartbeat=m.resources.heartbeat and bool(a.api), redis_url=os.environ.get("PIPER_REDIS_URL"),
+              lerobot_dir=lerobot_dir)
     os.environ.update(env.to_environ())
     if not a.api:
         print("(게이트웨이 없이 돈다 — self.api 호출은 ApiUnavailable, 버스는 PIPER_REDIS_URL 그대로)")
@@ -202,6 +210,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--api", help="게이트웨이 주소. 없으면 REST 호출 불가")
     r.add_argument("--token", help="게이트웨이 토큰 (로그인이 꺼져 있으면 없어도 된다)")
     r.add_argument("--runtime", help="런타임 디렉토리 (기본 <폴더>/.runtime)")
+    r.add_argument("--lerobot-dir", help="데이터셋 폴더 — datasets.files 를 선언한 플러그인만 받는다 "
+                                         "(기본 ~/.cache/huggingface/lerobot)")
     r.add_argument("--dry-run", action="store_true", help="MissionPlugin 의 dry_run 을 켠다")
     r.set_defaults(fn=cmd_run)
     a = p.parse_args(argv)
