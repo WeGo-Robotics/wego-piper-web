@@ -9,6 +9,56 @@
 
 ---
 
+## v0.5.29 — 2026-12-17
+
+⚠ **Mac 이식(PR #5)의 Linux 동작 변경을 장치 붙은 Linux 호스트에서 확인하지 않고 내보낸다**(사용자 결정, 2026-12-17).
+받는 호스트에서 먼저 볼 것: 리더를 안 움직인 채 원격조작 시작 → 팔로워가 안 튄다 · 원격조작·녹화·추론이 "팔로워가 응답하지 않습니다" 로
+멈추지 않는다 · 세션 중 팔로워 전원을 끄면 명령이 멈추고 다시 켜도 지난 목표로 안 간다 · RealSense 연결·스트림 더하고 빼기·녹화 · 로그가 평소와 같다
+
+**Mac mini 를 실물 호스트로** ([feature/mac-host.md](feature/mac-host.md), PR #5)
+- 한 번에 까는 설치·제거 스크립트(`deploy/mac/`), launchd 유닛(게이트웨이·robotd·estopd·rsd·camerad), 버스는 소스로 구운 Valkey.
+  게이트웨이·데몬·LeRobot 이 한 Python 환경, nginx 가 없으므로 게이트웨이가 `PIPER_FRONTEND_DIST` 로 화면을 직접 준다(Linux 는 설정이 없어 그대로)
+- CAN(어댑터 둘·네 팔 한 프로세스), 웹캠(AVFoundation, 다시 꽂기), D435 컬러(librealsense 없이), MPS 추론
+- **Linux 에도 닿는 것:** robotd 가 한 번도 못 들은 팔(안 움직인 리더)의 0 캐시를 자세로 발행하지 않는다 — 그 위에 릴레이를 켜면 팔로워가 그 자세로 가다
+  리더가 움직이는 순간 J6 이 75° 튀었다. 세션 중 팔로워 피드백이 0.25초 끊기면 그 세션 동안 지령을 멈춘다(꺼진 팔에 보낸 프레임이 켜질 때 한꺼번에 간다).
+  게이트웨이에서 unitd 를 import 해도 로그 형식을 빼앗지 않는다
+- Apple GPU 가 없는 기계에서 로컬 MPS 추론을 거부한다(손으로 고친 CLI·프리셋·외부 API 도). 서버 모드는 연다
+
+**플러그인 — 데이터셋 두 길** ([feature/plugins.md](feature/plugins.md) §5-1, #7·#8)
+- `datasets.read`·`datasets.write`: 목록·상세·영상·편집 상태 / `/edit`(`new_repo_id` 사본)·`/delta`·`/trim`. 플러그인이 부르면 **사본만** —
+  원본 편집·split·merge·force 는 403. 범위 규칙 경로 가운데에 `*`
+- `datasets.files`: REST 가 아닌 선언. `self.env.lerobot_dir` 를 받고, 잠금·형식·원본 보호·뒷정리는 플러그인 책임(권한 카드·check·로그가 "플랫폼 보호 밖" 이라 말한다)
+
+**데이터셋 — 프레임 자르기** ([feature/idle-trim.md](feature/idle-trim.md), #10)
+- `POST /api/datasets/{id}/trim`: 에피소드마다 남길 범위를 받아 `<id>_trim` 사본. 영상은 다시 인코딩하지 않고 시각만 옮기고, 통계·페이즈 라벨도 따라 고친다.
+  원본과 action·state 전수, 첫·끝 프레임 픽셀을 대조한 뒤에만 남긴다(영상 디코더는 환경에 따라 — 이미지 torchcodec, 셸 PyAV)
+- `GET …/lead-in` 이 앞 정지를 재서 `/trim` 범위를 만든다. 상세 화면에 `⏱ 앞 정지` 한 줄과 [✂ 앞 정지 자르기 (−x%)]. 목록·상세·학습 고르기에 ✂ 표시
+- 순서는 자르기 → 델타 → 목표 → 굽기
+
+**수집**
+- 녹화가 도는 동안 수집 화면 왼쪽 칸에 플러그인 카드(`page_card`)를 그린다 — 플러그인 이름을 모르는 공용 칸, `GET /api/plugins/cards` (#4·#9)
+- 녹화 상태에 `dataset`·`episode_index`(데이터셋 번호)·`reset_time_s`·`reset_left_s`(리셋 중일 때만). 게이트웨이 재시작 뒤에도 데이터셋 이름을 되찾는다 (#9)
+- 카메라·제목·설명·가상환경 사이드카를 **녹화가 끝날 때** 쓴다 — 정지 버튼에서만 써서 다 찍고 스스로 끝난 녹화·오류로 끊긴 녹화·도중에 게이트웨이를 재시작한 녹화엔
+  빠졌다. 게이트웨이가 꺼진 동안 끝난 녹화는 기동 때 마무리한다 (#11)
+- 미리보기의 화면 하나를 ×로 숨기고 아래 칩으로 되살린다(PR #3). 숨기거나 닫은 화면의 스트림을 닫는다 — 열린 채 남은 연결이 브라우저의 6개를 다 쓰면
+  E-STOP 요청이 그 뒤에서 기다렸다
+
+**추론**
+- 원위치 + 리셋 버튼이 시작 자세에서 **일시정지한 채** 기다린다 — [추론 재개]로 처음부터. API 는 `POST /api/params/reset {"pause": true}`, 본문이 없으면 예전처럼 스스로 재개(grasp-guard·apple-sort·recycling)
+- `start-custom` 의 `--delta-spec`·`--extra-policies` 를 첫 정책처럼 검사한다 — 채널은 학습 그대로, 한도는 내리기만. 손으로 고친 인자로 관절이 영점으로 가거나
+  시연보다 큰 걸음을 보낼 수 있었다
+- 정렬 시나리오 지시 모드에 `pick_order: nearest` — 가까운 물건부터
+
+**플러그인 개발**
+- SDK 폴더 `plugin/` → `plugin-sdk/`(배포 이름·import·명령은 그대로). git 하위 폴더 설치 경로가 바뀐다
+- 이 저장소 밖에서 만든 플러그인: 매니페스트 `requires: { piper: ">=x.y.z" }`(범위 밖 설치 400, 다운그레이드 뒤 시작 409, 카드 "호환 안 됨"),
+  `piper-plugin new` 가 wheel SDK 에서 죽던 것, `venv-isolated` 에서 SDK 를 링크로
+- 플러그인 PR 은 자기 폴더만 — 플랫폼에 없는 것은 이슈로 요청하고 플랫폼 PR 이 먼저(개발자 가이드 §7, CODEOWNERS). 공식 플러그인은 wego-piper-web-plugin 저장소
+
+⚠ 아직 안 본 것: 위 Mac 이식의 Linux 다섯 가지, 수집 화면 카드·녹화 상태 필드·녹화 끝 사이드카는 실기 전, 영상 데이터셋 `/trim` 은 이미지에서 테스트만
+
+---
+
 ## v0.5.28 — 2026-12-04
 
 **장치 확장 — 웹에서 이미지를 더하고 그 화면을 연다** ([feature/pika.md](feature/pika.md) §2)
