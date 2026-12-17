@@ -35,6 +35,7 @@ plugins/<name>/
 | 검출 결과 올리기 | `self.publish_detections(name, shape, result)` | 버스 `piper:vision:<name>` — 화면·다른 플러그인이 읽는다 |
 | 그림 올리기 | `self.publish_preview(name, frame)` | `/api/vision/preview/<name>` |
 | 상태 보이기 | `self.state(phase="…", fps=…)` | 버스 KV, 화면 카드 |
+| 수집 화면에 카드 띄우기 | `self.state(page_card={"page": "recording", "headline": "…"})` | 버스 KV 의 `page_card`. 수집 화면 미리보기 아래 공용 칸이 그린다 — 아래 "화면 카드" |
 | 다른 검출기 읽기 | `self.detections(name, fresh_s=1.0)` | `.objects` `.count(label)` `.text` |
 | 다른 플러그인에 넘기기 | `self.publish("grades", data)` / 받기 `self.latest("슬롯")` → `.data` `.seq` `.publisher` | 버스 토픽. 매니페스트 `outputs.topics`·`inputs` 가 배선을 선언한다 (§7-3) |
 | 입력 슬롯 풀기 | `self.input("슬롯")` / `self.input_detections("슬롯")` | 시작할 때 고른 검출 이름·토픽 — 코드는 소스 이름을 모른다 |
@@ -57,6 +58,28 @@ plugins/<name>/
 세 층: `Plugin.loop()`(뭐든) · `MissionPlugin`(관찰→판단→실행→완료→기록→리셋, 훅만 채운다) ·
 `self.robot.*`(원시 연산). 미션의 공통 설정 `max_episodes`·`episode_timeout_s`·`settle_s`·`dry_run` 은
 자동으로 붙는다.
+
+### 화면 카드 (`kv.page_card`)
+
+플러그인이 상태 KV 에 `page_card` 를 올리면 그 `page` 의 화면이 카드 하나로 그린다. 지금 자리는 수집 화면(`recording`, 미리보기 아래) 하나다.
+Studio 는 플러그인 이름을 모른다 — 돌고 있는 플러그인 중 `page_card` 를 올린 것을 모두 그리고, 없으면 화면은 그대로다. 지우려면 `page_card=None`.
+
+```python
+self.state(page_card={
+    "page": "recording",            # 필수. 이 화면에만 뜬다
+    "headline": "다시 찍기 권장",     # 필수. 큰 글자 한 줄
+    "level": "redo",                # good · note · check · redo · info (테두리 색, 기본 info)
+    "title": "녹화 점검",            # 작은 글자 (기본: 매니페스트 title)
+    "subtitle": "방금 찍은 에피소드",
+    "lines": ["시작 후 3.4초 동안 움직이지 않았습니다"],   # 6줄까지
+    "note": "리셋이 끝나면 버튼이 바뀝니다",
+    "actions": [{"command": "mark", "label": "나중에 지울 목록에 넣기", "enabled": True}],  # 3개까지
+})
+```
+
+- 버튼은 `POST /api/plugins/<이름>/command` 로 `on_command(command, {})` 를 부른다. **매니페스트 `commands` 에 있는 것만** 간다(아니면 400).
+- 글자는 글자로만 그린다(HTML 아님). 모양이 틀리면 카드를 그리지 않는다.
+- 화면은 2초마다 읽는다 — 매 프레임 바꾸지 않는다.
 
 권한 범위 이름의 정본은 `GET /api/plugins/scopes` (코드: `backend/app/core/plugin_scopes.py`).
 범위 밖 호출은 **403** 이고 본문 `detail` 이 무엇을 더해야 하는지 말한다. `"*"` 도 `/api/auth/*` 는 못 간다.
@@ -115,4 +138,3 @@ curl -X POST localhost:8000/api/plugins/my-thing/start -H 'content-type: applica
 | `ui-demo/` | 1층 | `ui: server` — 자기 FastAPI 서버(HTTP·WS)를 소켓에 띄워 게이트웨이 뒤로 프록시. 포트를 고르지 않는다 |
 | `size-grader/` | 1층 | `detector` 의 검출을 **입력 슬롯**으로 받아 크기 등급을 토픽 `grades` 로 — 플러그인 배선의 실례 |
 | `barcode/` | 1층 | 바코드·QR 을 읽어 검출 `barcode`(label = 읽은 글자)로. 디코더는 zxing-cpp — `python: venv` + `requirements.txt` 의 실례 |
-| `record-setup/` | 1층 | 저장한 시작 자세와 지금 팔로워 자세를 비교해 관절별로 움직일 방향을 알려 준다. 팔은 읽기만. 수집 화면 "세팅 도우미" 칸이 이 플러그인의 `ui: server` API 를 쓴다 |
