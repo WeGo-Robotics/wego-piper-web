@@ -14,10 +14,6 @@ from app.services.exclusivity import Activity, require_idle
 from app.services.web_leader import LEADER_NAME as WEB_LEADER
 from app.services.record_manager import record_manager
 
-# 정지 시점에 사이드카를 쓰려면 시작 때의 매핑이 필요하다.
-# 재시작하면 비지만, 그때는 녹화도 없으므로 남길 것도 없다.
-_last_recording: dict = {}
-
 router = APIRouter(prefix="/api/recording", tags=["recording"])
 logger = logging.getLogger(__name__)
 
@@ -457,27 +453,30 @@ async def start_recording(body: RecordStartRequest):
 
     args = build_record_args(params)
 
-    # ⚠ 정지 시점에는 매핑이 없다 — 지금 붙잡아 둔다. 사이드카는 데이터셋이
-    # 만들어진 **뒤**에야 쓸 수 있어서 시작 때 바로 못 남긴다.
-    _last_recording["repo_id"] = body.repo_id
-    _last_recording["camera_mapping"] = dict(body.camera_mapping or {})
-    _last_recording["description"] = body.description
-    _last_recording["title"] = body.title
+    # ⚠ 끝나는 시점에는 매핑이 없다 — 지금 붙잡아 둔다. 사이드카는 데이터셋이
+    # 만들어진 **뒤**에야 쓸 수 있어서 시작 때 바로 못 남긴다. 게이트웨이 메모리에만 두면
+    # 녹화 도중 재시작할 때 잃으므로 record_manager 가 세션 표에 적는다 (#11).
+    sidecars: dict = {
+        "camera_mapping": dict(body.camera_mapping or {}),
+        "description": body.description,
+        "title": body.title,
+    }
     # ⚠ 시뮬로 모으면 **어느 세계에서 모았는지**가 데이터의 일부다. 가상환경을 여러 개 만들기
     #   시작하면 그 뒤에 모은 에피소드는 구분이 안 되고, **나중에 붙여도 소급이 안 된다**.
     #   교체는 수집 중엔 막혀 있으므로(exclusivity.SCENE_SWAP) 시작 때의 가상환경이 곧 끝의 가상환경이다.
-    _last_recording["sim_scene"] = None
+    sidecars["sim_scene"] = None
     if any(str(pt or "").startswith("sim_") for pt in [body.robot_port, *body.robot_ports]):
         try:
             from app.services import sim_scenes
-            _last_recording["sim_scene"] = sim_scenes.applied_spec()
+            sidecars["sim_scene"] = sim_scenes.applied_spec()
         except Exception as exc:
             logger.warning("가상환경을 못 읽었다 (사이드카 생략): %s", exc)
 
     try:
         await record_manager.start(args, total_episodes=total_episodes, env_extra=env_extra,
                                    done=done_before, by_trial=bool(scenario),
-                                   dataset=body.repo_id, reset_time_s=params.get("reset_time_s") or 0)
+                                   dataset=body.repo_id, reset_time_s=params.get("reset_time_s") or 0,
+                                   sidecars=sidecars)
     except Exception as e:
         control_bridge.stop()
         control_bridge.clear_scenario()
@@ -557,19 +556,34 @@ async def stop_recording():
     control_bridge.stop()
     preview_bridge.stop()
 
+    # 사이드카 — 프로세스가 끝나면 record_manager 가 알아서 하지만(스스로 끝난 녹화도), 정지 응답이 나갈 때
+    # 이미 있게 여기서도 부른다. 한 번만 한다 (먼저 온 쪽이 하고 늦게 온 쪽은 기다린다).
+    await asyncio.to_thread(record_manager.finish)
+
+    return {"status": "stopped", "graceful": graceful, "uploading": uploading}
+
+
+def write_record_sidecars(sess: dict) -> None:
+    """녹화가 끝날 때 데이터셋 옆에 남기는 것들. `record_manager.finish` 가 한 번 부른다 — 정지 버튼, 스스로 끝남,
+    오류, 게이트웨이가 꺼진 동안 끝남 모두 (#11). 동기 함수다(스레드에서 돈다). 같은 내용을 다시 써도 된다."""
+    repo_id = sess.get("dataset") or ""
+    # 데이터셋이 안 만들어졌으면(시작하자마자 죽음) 아무것도 안 쓴다 — 데이터셋이 아닌 폴더에 흔적이 남는다
+    if not repo_id or not (settings.lerobot_dir / repo_id / "meta").is_dir():
+        logger.info("녹화 마무리: 데이터셋 meta/ 가 없어 사이드카를 쓰지 않습니다 (%s)", repo_id)
+        return
+
     # 카메라 해석에 필요한 값을 데이터셋 옆에 남긴다. LeRobot 은 `meta/info.json` 에
     # 카메라 설정을 안 적어서, 깊이 인코딩 범위 같은 건 여기 없으면 영영 모른다.
     from app.services.camera_config import write_camera_sidecar
 
-    repo_id = _last_recording.get("repo_id") or ""
-    mapping = _last_recording.get("camera_mapping") or {}
+    mapping = sess.get("camera_mapping") or {}
     if repo_id and mapping:
         write_camera_sidecar(settings.lerobot_dir / repo_id, mapping)
 
     # 제목·설명도 같은 시점에 사이드카로. 둘 다 비어 있으면 안 쓴다 — 기존 값을
     # 빈 값으로 덮는 사고를 막는다. 실패해도 정지 흐름은 막지 않는다 (카메라 사이드카와 동일).
-    desc = (_last_recording.get("description") or "").strip()
-    title = (_last_recording.get("title") or "").strip()
+    desc = (sess.get("description") or "").strip()
+    title = (sess.get("title") or "").strip()
     if repo_id and (title or desc):
         try:
             from app.services.notes_sidecar import write_notes
@@ -582,16 +596,20 @@ async def stop_recording():
     # 실패했을 때의 몫이다. 업로드 중이면 파일은 이미 다 닫혔다.
     if repo_id:
         from app.services import start_pose
-        await asyncio.to_thread(start_pose.of_dataset, settings.lerobot_dir / repo_id)
+        try:
+            start_pose.of_dataset(settings.lerobot_dir / repo_id)
+        except Exception as exc:
+            logger.warning("초기 자세 사이드카 확인 실패 (%s): %s", repo_id, exc)
 
     # 가상환경도 같은 시점에. 실기로 모았으면 아무것도 안 쓴다 — 없는 것이 정상이다.
-    scene = _last_recording.get("sim_scene")
+    scene = sess.get("sim_scene")
     if repo_id and scene:
         from app.services import sim_scenes
 
         sim_scenes.write_sidecar(settings.lerobot_dir / repo_id, scene)
 
-    return {"status": "stopped", "graceful": graceful, "uploading": uploading}
+
+record_manager.set_finish_hook(write_record_sidecars)
 
 
 class TaskRequest(BaseModel):

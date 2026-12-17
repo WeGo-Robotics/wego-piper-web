@@ -412,12 +412,12 @@ def test_the_scene_is_grabbed_when_recording_starts_not_when_it_stops():
     """사이드카는 데이터셋이 만들어진 **뒤**에야 쓸 수 있어서 정지 시점에 쓴다. 그런데 그때
     읽으면 늦다 — 카메라 매핑이 같은 이유로 시작 때 붙잡아 두는 것과 같은 자리다."""
     src = (REPO / "backend" / "app" / "routers" / "recording.py").read_text()
-    start = src.split('_last_recording["repo_id"]', 1)[1].split("await record_manager.start", 1)[0]
-    assert '_last_recording["sim_scene"]' in start and "applied_spec()" in start
+    start = src.split("sidecars: dict = {", 1)[1].split("await record_manager.start", 1)[0]
+    assert 'sidecars["sim_scene"]' in start and "applied_spec()" in start
     assert 'startswith("sim_")' in start, "실기로 모은 데이터셋에도 가상환경을 붙인다"
     assert "body.robot_ports" in start, "양팔 시뮬은 빠뜨린다"
-    stop = src.split("async def stop_recording", 1)[1]
-    assert "sim_scenes.write_sidecar" in stop
+    hook = src.split("def write_record_sidecars", 1)[1].split("\nrecord_manager.set_finish_hook", 1)[0]
+    assert "sim_scenes.write_sidecar" in hook
 
 
 def test_the_dataset_list_says_which_world_each_one_came_from():

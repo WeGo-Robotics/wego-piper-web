@@ -387,7 +387,6 @@ def test_stop_leaves_an_upload_running_instead_of_killing_it(monkeypatch):
     from fastapi.testclient import TestClient
 
     from app.main import app
-    from app.routers import recording
     from app.services.record_manager import record_manager
 
     killed = []
@@ -398,7 +397,6 @@ def test_stop_leaves_an_upload_running_instead_of_killing_it(monkeypatch):
     async def _stop():
         killed.append(True)
     monkeypatch.setattr(record_manager, "stop", _stop)
-    monkeypatch.setattr(recording, "_last_recording", {})
     r = TestClient(app).post("/api/recording/stop").json()
     assert r == {"status": "stopped", "graceful": True, "uploading": True}
     assert not killed, "에피소드는 다 저장됐다 — 올리는 중인 프로세스를 내리면 업로드만 잃는다"

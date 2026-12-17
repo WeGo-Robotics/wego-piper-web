@@ -127,20 +127,23 @@ def test_sidecar_carries_what_the_frames_cannot_tell():
 def test_recording_writes_the_sidecar_on_stop():
     """사이드카는 데이터셋이 **만들어진 뒤**에야 쓸 수 있다 — 시작 때는 못 남긴다.
 
-    그래서 시작 시점의 매핑을 붙잡아 뒀다가 정지 후에 쓴다.
+    그래서 시작 시점의 매핑을 붙잡아 뒀다가(세션 표) 녹화가 끝날 때 쓴다. 정지 버튼도 같은 마무리를 부른다
+    (스스로 끝난 녹화는 test_record_status_dataset 의 #11 시험).
     """
     import ast
     import inspect
 
     from app.routers import recording
 
-    stop = inspect.getsource(recording.stop_recording)
-    calls = {ast.unparse(n.func) for n in ast.walk(ast.parse(stop.lstrip()))
+    hook = inspect.getsource(recording.write_record_sidecars)
+    calls = {ast.unparse(n.func) for n in ast.walk(ast.parse(hook.lstrip()))
              if isinstance(n, ast.Call)}
-    assert "write_camera_sidecar" in calls, "정지 때 사이드카를 안 쓴다"
+    assert "write_camera_sidecar" in calls, "마무리 때 사이드카를 안 쓴다"
+    assert "record_manager.finish" in inspect.getsource(recording.stop_recording), "정지가 마무리를 안 부른다"
 
     start = inspect.getsource(recording.start_recording)
-    assert "_last_recording" in start, "시작 때 매핑을 안 붙잡는다"
+    assert '"camera_mapping": dict(body.camera_mapping' in start and "sidecars=sidecars" in start, \
+        "시작 때 매핑을 안 붙잡는다"
 
 
 def test_changing_the_range_is_blocked_while_recording():

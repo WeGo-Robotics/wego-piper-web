@@ -16,6 +16,7 @@ lerobot-record subprocess + 에피소드 상태 파싱 + 키 주입.
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -47,7 +48,9 @@ class RecordStatus:
 
 
 def _session_path():
-    """녹화 세션 표 — 게이트웨이가 재시작돼 유닛에 다시 붙을 때 데이터셋 이름을 되찾는다."""
+    """녹화 세션 표 — 게이트웨이가 재시작돼도 녹화를 마무리할 수 있게 시작 때 남긴다.
+    데이터셋 이름·리셋 시간과, 끝날 때 데이터셋 옆에 쓸 사이드카 재료(카메라 매핑·제목·설명·가상환경)와
+    `finished`(사이드카를 썼나)."""
     from app.core.config import settings
     return settings.config_dir / "record_session.json"
 
@@ -72,8 +75,17 @@ class RecordManager:
         self.reset_time_s: float = 0.0
         #: 유닛에 다시 붙었다 — 로그를 처음부터 다시 읽으므로 리셋이 **언제** 시작됐는지는 모른다
         self._restored = False
+        #: 이번 녹화의 세션 표(_session_path 와 같은 것) — 끝날 때 사이드카 훅에 넘긴다
+        self.session: dict = {}
+        #: 프로세스가 한 번이라도 돌았나 — 시작부터 못 한 녹화는 마무리할 것이 없다
+        self._ran = False
+        self._finished = False
+        self._finish_lock = threading.Lock()
+        self._finish_hook: Callable[[dict], None] | None = None
+        self._state_cb: Callable[[ProcessState], None] | None = None
         self._on_status: Callable[[dict], None] | None = None
         self._original_log_cb: Callable[[str], None] | None = None
+        self.pm.set_state_callback(self._on_pm_state)
 
     @property
     def state(self) -> ProcessState:
@@ -91,7 +103,58 @@ class RecordManager:
         self.pm.set_log_callback(self._intercept_log)
 
     def set_state_callback(self, cb: Callable[[ProcessState], None]) -> None:
-        self.pm.set_state_callback(cb)
+        self._state_cb = cb
+
+    def set_finish_hook(self, fn: Callable[[dict], None]) -> None:
+        """녹화가 끝날 때 한 번 — 세션 표를 받아 데이터셋 옆에 사이드카를 쓴다 (routers/recording.py)."""
+        self._finish_hook = fn
+
+    def _on_pm_state(self, state: ProcessState) -> None:
+        # ⚠ 사이드카를 **정지 버튼에서만** 쓰면 빠진다 — 정한 수를 다 찍어 스스로 끝나거나 오류로 끊긴 녹화는
+        #   아무도 `/recording/stop` 을 부르지 않는다(wego-piper-web#11). 프로세스가 끝나는 순간을 잡는다.
+        #   콜백은 감시 스레드나 이벤트 루프에서 오므로 파일 쓰기는 따로 돌린다.
+        if state == ProcessState.RUNNING:
+            self._ran = True
+        elif state in (ProcessState.IDLE, ProcessState.ERROR) and self._ran and not self._finished:
+            threading.Thread(target=self.finish, name="record-finish", daemon=True).start()
+        if self._state_cb:
+            self._state_cb(state)
+
+    def finish(self) -> bool:
+        """녹화의 마무리(사이드카)를 **한 번만** 한다. 했으면 True.
+
+        정지 버튼과 프로세스 종료 둘 다 부른다 — 먼저 온 쪽이 하고, 늦게 온 쪽은 그것이 끝날 때까지 기다렸다
+        돌아간다(정지 응답이 나갈 때 사이드카가 이미 있게). 허브 업로드 중이면 파일은 이미 다 닫혀 있다."""
+        with self._finish_lock:
+            if self._finished or not self._ran:
+                return False
+            self._finished = True
+            if self._finish_hook and self.session.get("dataset"):
+                try:
+                    self._finish_hook(dict(self.session))
+                except Exception as e:  # noqa: BLE001 — 마무리가 실패해도 녹화 흐름은 막지 않는다
+                    logger.warning("녹화 마무리(사이드카) 실패: %s", e)
+            self._save_session(finished=True)
+            return True
+
+    def _save_session(self, **extra) -> None:
+        self.session.update(extra)
+        try:
+            path = _session_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")       # 기동 때 읽는 쪽이 반쯤 쓴 표를 보지 않게
+            tmp.write_text(json.dumps(self.session, ensure_ascii=False))
+            tmp.replace(path)
+        except OSError as e:
+            logger.warning("녹화 세션 표를 못 썼다 (재시작 뒤 데이터셋 이름·사이드카를 잃는다): %s", e)
+
+    def _load_session(self) -> dict:
+        try:
+            sess = json.loads(_session_path().read_text())
+            return sess if isinstance(sess, dict) else {}
+        except (OSError, ValueError) as e:
+            logger.warning("녹화 세션 표를 못 읽었다: %s", e)
+            return {}
 
     def _intercept_log(self, line: str) -> None:
         self._try_parse_status(line)
@@ -148,20 +211,21 @@ class RecordManager:
         self, cmd: list[str], total_episodes: int = 0,
         env_extra: dict[str, str] | None = None,
         done: int = 0, by_trial: bool = False,
-        dataset: str = "", reset_time_s: float = 0.0,
+        dataset: str = "", reset_time_s: float = 0.0, sidecars: dict | None = None,
     ) -> None:
         """`done` 은 `total_episodes` 중 이번 세션 전에 이미 찍은 수(시나리오 이어 찍기).
         `by_trial` 이면 계획의 시도가 성공으로 저장될 때만 센다.
         `dataset`·`reset_time_s` 는 상태에 싣는다 — 플러그인이 어느 데이터셋인지, 다시 찍을 시간이 얼마나
-        남았는지 짐작하지 않게 (wego-piper-web#9)."""
+        남았는지 짐작하지 않게 (wego-piper-web#9). `sidecars` 는 끝날 때 데이터셋 옆에 쓸 재료 —
+        사이드카는 데이터셋이 만들어진 **뒤**에야 쓸 수 있어서 시작 때 붙잡아 세션 표에 둔다 (#11)."""
         self.status = RecordStatus(current_episode=done, total_episodes=total_episodes)
         self._done_before, self._first_index, self._by_trial = done, None, by_trial
         self.dataset, self.reset_time_s, self._restored = dataset or None, float(reset_time_s or 0), False
-        try:
-            _session_path().parent.mkdir(parents=True, exist_ok=True)
-            _session_path().write_text(json.dumps({"dataset": self.dataset, "reset_time_s": self.reset_time_s}))
-        except OSError as e:
-            logger.warning("녹화 세션 표를 못 썼다 (재부착 때 데이터셋 이름을 잃는다): %s", e)
+        with self._finish_lock:
+            self._ran = self._finished = False
+            self.session = {**(sidecars or {}), "dataset": self.dataset, "reset_time_s": self.reset_time_s,
+                            "finished": False}
+            self._save_session()
         await self.pm.start(cmd, env_extra=env_extra)
 
     async def stop(self) -> None:
@@ -188,16 +252,23 @@ class RecordManager:
         헛돌아 그 위에 학습·추론을 얹을 수 있게 된다.
         """
         reattach = getattr(self.pm, "reattach", None)   # 자식 러너에는 없다
-        if not (reattach and reattach()):
-            return False
-        self._restored = True
+        sess = self._load_session() if _session_path().exists() else {}
+        self.session = sess
+        self.dataset = sess.get("dataset") or None
         try:
-            sess = json.loads(_session_path().read_text())
-            self.dataset = sess.get("dataset") or None
             self.reset_time_s = float(sess.get("reset_time_s") or 0)
-        except (OSError, ValueError, TypeError, AttributeError) as e:
-            logger.warning("녹화 세션 표를 못 읽었다 — 데이터셋 이름 없이 붙는다: %s", e)
-        return True
+        except (TypeError, ValueError):
+            self.reset_time_s = 0.0
+        # 끝나는 것을 보고 마무리하려면 붙기 **전에** 돌았다고 적어 둔다 — 붙는 순간의 상태 전이가 그 표시다
+        self._ran, self._finished = bool(sess), bool(sess.get("finished"))
+        if reattach and reattach():
+            self._restored = True
+            return True
+        # 게이트웨이가 꺼져 있는 동안 녹화가 끝났다 — 마무리를 못 했으면 지금 한다
+        if sess and not sess.get("finished"):
+            logger.info("게이트웨이가 꺼진 동안 끝난 녹화를 마무리합니다: %s", self.dataset)
+            threading.Thread(target=self.finish, name="record-finish", daemon=True).start()
+        return False
 
     def reset_left_s(self) -> float | None:
         """리셋 중이면 남은 초(0 이상), 아니면 None. 다시 붙은 녹화는 리셋 시작 시각을 모르므로 None.

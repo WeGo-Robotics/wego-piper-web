@@ -76,7 +76,8 @@ def test_reattach_recovers_the_dataset_but_not_the_reset_clock(monkeypatch):
     """게이트웨이가 재시작돼 유닛에 다시 붙으면 로그를 처음부터 다시 읽는다 — 리셋 줄을 **지금** 본 것처럼
     보이므로 남은 시간을 믿을 수 없다. 데이터셋 이름은 세션 표에서 되찾는다."""
     _started(monkeypatch, total_episodes=10, dataset="user/apple", reset_time_s=20)
-    assert json.loads(RM._session_path().read_text()) == {"dataset": "user/apple", "reset_time_s": 20.0}
+    sess = json.loads(RM._session_path().read_text())
+    assert (sess["dataset"], sess["reset_time_s"], sess["finished"]) == ("user/apple", 20.0, False)
 
     rm = RM.RecordManager()                         # 새 게이트웨이
     monkeypatch.setattr(rm.pm, "reattach", lambda: True, raising=False)
@@ -101,3 +102,104 @@ def test_the_route_passes_the_dataset_and_reset_time():
     src = (Path(__file__).resolve().parents[1] / "app" / "routers" / "recording.py").read_text()
     call = src.split("await record_manager.start(", 1)[1][:300]
     assert "dataset=body.repo_id" in call and "reset_time_s=" in call
+
+
+# ── 녹화 마무리(사이드카) — 정지 버튼 없이 끝나도, 게이트웨이가 재시작돼도 (wego-piper-web#11) ──
+
+from app.services.process_manager import ProcessState  # noqa: E402
+
+SIDE = {"camera_mapping": {"top": "/dev/video0"}, "title": "사과", "description": "", "sim_scene": None}
+
+
+def _hooked(rm):
+    calls = []
+    done = __import__("threading").Event()
+
+    def hook(sess):
+        calls.append(sess)
+        done.set()
+    rm.set_finish_hook(hook)
+    return calls, done
+
+
+def _settled(rm, done):
+    """마무리 스레드가 표까지 다 쓸 때까지 — 훅은 표를 쓰기 전에 불린다."""
+    assert done.wait(2), "마무리를 안 했다"
+    with rm._finish_lock:
+        pass
+
+
+def test_a_recording_that_ends_on_its_own_still_writes_the_sidecars(monkeypatch):
+    """정한 수를 다 찍으면 LeRobot 이 스스로 끝나고 아무도 `/recording/stop` 을 안 부른다."""
+    rm = _started(monkeypatch, total_episodes=2, dataset="user/apple", reset_time_s=5, sidecars=SIDE)
+    calls, done = _hooked(rm)
+    rm._on_pm_state(ProcessState.RUNNING)
+    rm._on_pm_state(ProcessState.IDLE)
+    _settled(rm, done)
+    assert calls[0]["dataset"] == "user/apple" and calls[0]["camera_mapping"] == {"top": "/dev/video0"}
+    assert json.loads(RM._session_path().read_text())["finished"] is True
+
+
+def test_stop_and_the_process_end_finish_only_once(monkeypatch):
+    rm = _started(monkeypatch, total_episodes=2, dataset="user/apple", sidecars=SIDE)
+    calls, done = _hooked(rm)
+    rm._on_pm_state(ProcessState.RUNNING)
+    assert rm.finish() is True                      # 정지 버튼 (업로드 중이면 프로세스는 아직 돈다)
+    rm._on_pm_state(ProcessState.IDLE)              # 그 뒤 프로세스가 끝남
+    assert rm.finish() is False
+    assert len(calls) == 1
+
+
+def test_a_recording_that_never_ran_has_nothing_to_finish(monkeypatch):
+    rm = _started(monkeypatch, total_episodes=2, dataset="user/apple", sidecars=SIDE)
+    calls, _ = _hooked(rm)
+    rm._on_pm_state(ProcessState.ERROR)             # 시작하다 죽음
+    assert rm.finish() is False and calls == []
+
+
+def test_the_state_callback_still_reaches_the_screen(monkeypatch):
+    rm = _started(monkeypatch, total_episodes=2, dataset="user/apple")
+    seen = []
+    rm.set_state_callback(seen.append)
+    rm._on_pm_state(ProcessState.RUNNING)
+    assert seen == [ProcessState.RUNNING], "마무리 훅이 화면으로 가는 상태 콜백을 가로챘다"
+
+
+def test_after_a_gateway_restart_the_end_still_writes_the_sidecars(monkeypatch):
+    """도중에 재시작하면 예전에는 매핑이 게이트웨이 메모리에만 있어 정지해도 아무것도 안 썼다."""
+    _started(monkeypatch, total_episodes=10, dataset="user/apple", sidecars=SIDE)
+    rm = RM.RecordManager()                          # 새 게이트웨이
+    calls, done = _hooked(rm)
+    monkeypatch.setattr(rm.pm, "reattach", lambda: True, raising=False)
+    assert rm.restore_running_process()
+    rm._on_pm_state(ProcessState.IDLE)
+    assert done.wait(2)
+    assert calls[0]["camera_mapping"] == {"top": "/dev/video0"} and calls[0]["title"] == "사과"
+
+
+def test_a_recording_that_ended_while_the_gateway_was_down_is_finished_at_startup(monkeypatch):
+    _started(monkeypatch, total_episodes=10, dataset="user/apple", sidecars=SIDE)
+    rm = RM.RecordManager()
+    calls, done = _hooked(rm)
+    monkeypatch.setattr(rm.pm, "reattach", lambda: False, raising=False)
+    assert rm.restore_running_process() is False
+    _settled(rm, done)                               # 꺼진 동안 끝난 녹화를 마무리한다
+
+    again = RM.RecordManager()                       # 그다음 재시작 — 이미 했다
+    calls2, _ = _hooked(again)
+    monkeypatch.setattr(again.pm, "reattach", lambda: False, raising=False)
+    again.restore_running_process()
+    assert again.finish() is False and calls2 == []
+
+
+def test_the_hook_writes_the_camera_sidecar_and_skips_a_dataset_that_was_never_made(tmp_path, monkeypatch):
+    from app.routers import recording
+
+    monkeypatch.setattr(recording.settings, "lerobot_dir", tmp_path)
+    recording.write_record_sidecars({**SIDE, "dataset": "user/none"})
+    assert not (tmp_path / "user" / "none").exists(), "없는 데이터셋 자리에 폴더를 만들었다"
+
+    (tmp_path / "user" / "apple" / "meta").mkdir(parents=True)
+    (tmp_path / "user" / "apple" / "meta" / "info.json").write_text("{}")
+    recording.write_record_sidecars({**SIDE, "dataset": "user/apple"})
+    assert (tmp_path / "user" / "apple" / "meta" / "piper_cameras.json").is_file()
