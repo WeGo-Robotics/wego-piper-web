@@ -105,6 +105,7 @@ C4 3계층 다이어그램: [docs/architecture-c4.drawio](docs/architecture-c4.d
 | `GET /api/datasets` | 로컬 데이터셋 목록 |
 | `POST /api/datasets/{id}/edit` | 데이터셋 편집 (CLI 래핑) |
 | `POST /api/datasets/{id}/delta` | 액션을 관절 이동 변화량으로 바꾼 `_delta` 사본 ([feature/act-delta.md](feature/act-delta.md)). 추론은 체크포인트의 학습 데이터셋을 보고 알아서 절대로 되돌린다 |
+| `POST /api/datasets/{id}/trim` | 에피소드마다 남길 프레임 범위를 받아 그 밖을 잘라 낸 `_trim` 사본 ([feature/idle-trim.md](feature/idle-trim.md)). 영상은 시각만 옮긴다. 순서는 자르기 → 델타 → 목표 → 굽기 |
 | `GET /api/hub/models` | HuggingFace Hub 모델 검색 |
 | `GET /api/hub/datasets` | HuggingFace Hub 데이터셋 검색 |
 | `POST /api/hub/download` | Hub에서 다운로드 |

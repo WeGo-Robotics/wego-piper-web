@@ -146,6 +146,8 @@ export type Dataset = {
   baked?: BakedInfo | null
   /** 액션을 관절 이동 변화량으로 바꾼 사본이면 그 근거 (backend dataset_scanner.delta_info). 원본이면 null. */
   delta?: DeltaInfo | null
+  /** 에피소드 앞뒤를 잘라 낸 사본이면 그 근거 (backend dataset_scanner.trim_info, feature/idle-trim.md). 원본이면 null. */
+  trim?: TrimInfo | null
   /** 시뮬로 모았으면 **어느 세계에서** 모았는지 (meta/piper_scene.json). 실기면 없다. */
   scene?: { id: string; name: string; objects: number } | null
   /** 시나리오 녹화 결과 요약 (meta/piper_scenario_log.jsonl). 시나리오 없이 찍었으면 없다.
@@ -162,6 +164,21 @@ export type DeltaInfo = {
   clamp: Record<string, number | null>
   /** 추종 지연 ε 평균 (학습 기준 a[t−1] 과 추론 기준 s[t] 의 차이) */
   lag: Record<string, number>
+}
+
+export type TrimInfo = {
+  source: string | null
+  frames_before?: number | null
+  frames_after?: number | null
+  removed_pct?: number | null
+  episodes_trimmed?: number | null
+  episodes_total?: number | null
+  /** 누가 잘랐나 — `web` 이면 화면, 아니면 플러그인 이름 */
+  by?: string | null
+  note?: string | null
+  made_at?: string | null
+  /** 표식을 읽지 못했다 */
+  broken?: boolean
 }
 
 export type BakedInfo = {

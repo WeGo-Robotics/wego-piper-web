@@ -613,7 +613,7 @@ export default function TrainingPage() {
                         <p className="truncate text-sm font-medium text-neutral-100">{ds.notes?.name || ds.id}</p>
                         <p className="truncate text-[11px] text-neutral-400">
                           {[ds.notes?.name && ds.id, t('{n}개 에피소드', { n: ds.total_episodes }),
-                            `${fmt.number(ds.total_frames)} frames`, ds.baked && t('구운 사본'), ds.delta && `Δ ${t('델타')}`]
+                            `${fmt.number(ds.total_frames)} frames`, ds.baked && t('구운 사본'), ds.delta && `Δ ${t('델타')}`, ds.trim && `✂ ${t('자름')}`]
                             .filter(Boolean).join(' · ')}
                         </p>
                       </>

@@ -354,6 +354,26 @@ export default function DatasetsPage({ embedded = false, tab: tabProp, refreshKe
                   </p>
                 </div>
               )}
+              {detailEntry?.trim && (
+                // 자른 사본 — 무엇을 얼마나 잘랐나. 범위를 만든 쪽(화면·플러그인 규칙)이 메모를 남긴다 (feature/idle-trim.md)
+                <div className="rounded border border-orange-700/50 bg-orange-950/20 p-3 text-xs space-y-1">
+                  <p className="text-orange-300 font-medium">
+                    ✂ {t('잘라 낸 사본 — 에피소드 {n}/{total}개, 프레임 {before} → {after} (−{pct}%)', {
+                      n: detailEntry.trim.episodes_trimmed ?? '?',
+                      total: detailEntry.trim.episodes_total ?? '?',
+                      before: detailEntry.trim.frames_before ?? '?',
+                      after: detailEntry.trim.frames_after ?? '?',
+                      pct: detailEntry.trim.removed_pct ?? '?',
+                    })}
+                  </p>
+                  <p className="text-neutral-400">
+                    {t('원본: {source}', { source: detailEntry.trim.source ?? '?' })}
+                    {detailEntry.trim.by && ` · ${detailEntry.trim.by === 'web' ? t('화면에서') : t('플러그인 {name}', { name: detailEntry.trim.by })}`}
+                    {detailEntry.trim.made_at && ` · ${detailEntry.trim.made_at}`}
+                  </p>
+                  {detailEntry.trim.note && <p className="text-neutral-400 whitespace-pre-wrap">{detailEntry.trim.note}</p>}
+                </div>
+              )}
               {detailEntry?.scene && (
                 // 어느 세계에서 모았나 — 가상환경이 늘수록 이게 없으면 데이터가 섞인다
                 <p className="text-xs text-purple-300/90">
