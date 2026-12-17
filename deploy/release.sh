@@ -245,11 +245,14 @@ fi
 if [ $need_wheels = 1 ]; then
   echo "· wheel 빌드: ${WHEEL_PKGS[*]}"
   mkdir -p "$OUT/wheels"
+  # ⚠ **이름과 폴더가 다를 수 있다** — `plugin` 은 `plugin-sdk/` 에 있다(위 판정표). 이름을 폴더로 쓰면
+  #   v0.5.29 처럼 이미지까지 다 올린 뒤 여기서 `./plugin` 을 못 찾고 죽는다.
+  wheel_dir() { case "$1" in plugin) echo plugin-sdk ;; *) echo "$1" ;; esac; }
   for p in "${WHEEL_PKGS[@]}"; do
-    python3 -m pip wheel --no-deps -q -w "$OUT/wheels" "./$p"
+    python3 -m pip wheel --no-deps -q -w "$OUT/wheels" "./$(wheel_dir "$p")"
+    # ⚠ 저장소 안에서 빌드하면 `<폴더>/build/` 가 남는다. git 에는 안 잡히지만 지저분하다.
+    rm -rf "./$(wheel_dir "$p")/build" 2>/dev/null || true
   done
-  # ⚠ 저장소 안에서 빌드하면 `<pkg>/build/` 가 남는다. git 에는 안 잡히지만 지저분하다.
-  rm -rf "${WHEEL_PKGS[@]/%//build}" 2>/dev/null || true
 fi
 
 # ── 데몬 소스 + 유닛 ──────────────────────────────────────────────────────

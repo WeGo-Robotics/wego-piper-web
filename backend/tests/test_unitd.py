@@ -117,3 +117,21 @@ def test_the_services_panel_offers_power_and_boot_toggles_without_blocking_confi
     assert "/system/services/control" in src
     assert "window.confirm(" not in src, "window.confirm 은 heartbeat 를 막는다"
     assert "piper-unitd" in src, "unitd 가 없을 때의 이유가 화면에 없다"
+
+
+def test_the_release_wheel_step_builds_each_package_from_its_own_folder():
+    """⚠ v0.5.29: 판정표는 `plugin-sdk/` → 이름 `plugin` 으로 바꿨는데 wheel 단계는 이름을 폴더로 썼다 —
+    이미지를 두 레지스트리에 다 올린 **뒤** `./plugin` 을 못 찾고 죽었다. 판정표의 이름마다 wheel 단계가
+    고르는 폴더가 그 판정표의 폴더와 같은지, 스크립트의 함수를 실제로 돌려 본다."""
+    import subprocess
+
+    release = (REPO / "deploy" / "release.sh").read_text()
+    mapped = dict(re.findall(r"^\s*([a-z0-9_-]+)/\*\).*WHEEL_PKGS\+=\((\w+)\)", release, re.M))
+    fn = re.search(r"^\s*(wheel_dir\(\) \{.*\})\s*$", release, re.M)
+    assert fn, "wheel 단계에 이름 → 폴더 함수가 없다"
+    for folder, name in mapped.items():
+        got = subprocess.run(["bash", "-c", f"{fn.group(1)}; wheel_dir {name}"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        assert got == folder, f"{name}: wheel 단계는 ./{got} 를, 판정표는 {folder}/ 를 본다"
+        assert (REPO / got / "pyproject.toml").is_file() or (REPO / got / "setup.py").is_file(), got
+    assert '"./$(wheel_dir "$p")"' in release, "wheel 빌드가 함수를 안 거친다"
