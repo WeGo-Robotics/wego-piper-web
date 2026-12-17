@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../services/api'
-import { useT } from '../i18n'
+import { tb, useT } from '../i18n'
 
 /**
  * 화면 한 곳에 플러그인 카드를 띄우는 공용 칸. 플러그인 이름을 모른다.
@@ -9,7 +9,7 @@ import { useT } from '../i18n'
  * 카드 하나를 그린다. 모양·한도는 plugins/README.md "화면 카드". 읽는 곳은 `GET /api/plugins/cards` — 폴더를
  * 훑지 않는 가벼운 길이라 녹화 중에 2초마다 불러도 된다. 버튼은 `POST /api/plugins/<이름>/command` 이고,
  * 매니페스트 `commands` 에 없는 명령은 게이트웨이가 400 으로 거절한다.
- * 글자는 매니페스트 문구처럼 `t()` 로 넘긴다 — 사전에 없으면 원문 그대로다.
+ * 제목·버튼 글자는 매니페스트 문구처럼 `t()`, 문장(숫자가 섞이는 것)은 백엔드 문장처럼 `tb()` 로 옮긴다 — 사전에 없으면 원문 그대로다.
  * 카드를 올린 플러그인이 없으면 아무것도 그리지 않는다 — 화면은 지금과 같다.
  */
 
@@ -17,8 +17,10 @@ type Level = 'good' | 'note' | 'check' | 'redo' | 'info'
 type Action = { command: string; label: string; enabled: boolean }
 type Card = {
   plugin: string
-  /** 카드가 바뀌었는지 가르는 값 — 플러그인이 준 `key`, 없으면 내용 전체 */
+  /** 어느 카드인지 — 플러그인이 준 `key`, 없으면 내용 전체. 실패 문구를 이 카드에 묶는다 */
   key: string
+  /** 카드 내용 전체 — 버튼 잠금은 이것이 바뀌면 풀린다(같은 `key` 에서 글자만 바뀌어도) */
+  body: string
   level: Level
   title: string
   headline: string
@@ -70,6 +72,7 @@ function parseCard(r: Raw, page: string): Card | null {
   return {
     plugin: r.name,
     key: str(c.key, 120) || JSON.stringify(raw),
+    body: JSON.stringify(raw),
     level,
     title: str(c.title, 60) || name,
     headline,
@@ -86,8 +89,8 @@ export default function PluginPageCards({ page }: {
 }) {
   const t = useT()
   const [cards, setCards] = useState<Card[]>([])
-  /** 버튼을 누른 카드 — 그 카드의 `key` 가 바뀔 때까지(플러그인이 받아 고칠 때까지, 길어야 LOCK_MS) 버튼을 잠근다. 두 번 눌러 되돌리는 일을 막는다 */
-  const [sent, setSent] = useState<Record<string, { key: string; at: number }>>({})
+  /** 버튼을 누른 카드 — 그 카드의 내용이 바뀔 때까지(플러그인이 받아 고칠 때까지, 길어야 LOCK_MS) 버튼을 잠근다. 두 번 눌러 되돌리는 일을 막는다 */
+  const [sent, setSent] = useState<Record<string, { body: string; at: number }>>({})
   /** 명령 실패 — 카드의 `key` 와 묶어, 카드가 바뀌면 같이 사라진다 */
   const [err, setErr] = useState<Record<string, { key: string; text: string }>>({})
   const fails = useRef(0)
@@ -111,7 +114,7 @@ export default function PluginPageCards({ page }: {
   if (cards.length === 0) return null
 
   const run = async (c: Card, a: Action) => {
-    setSent((s) => ({ ...s, [c.plugin]: { key: c.key, at: Date.now() } }))
+    setSent((s) => ({ ...s, [c.plugin]: { body: c.body, at: Date.now() } }))
     setErr((e) => { const n = { ...e }; delete n[c.plugin]; return n })
     try {
       await api.post(`/plugins/${c.plugin}/command`, { name: a.command, args: {} })
@@ -126,22 +129,22 @@ export default function PluginPageCards({ page }: {
     <div className="space-y-2">
       {cards.map((c) => {
         const s = sent[c.plugin]
-        const locked = !!s && s.key === c.key && Date.now() - s.at < LOCK_MS
+        const locked = !!s && s.body === c.body && Date.now() - s.at < LOCK_MS
         const e = err[c.plugin]?.key === c.key ? err[c.plugin].text : ''
         return (
           <div key={c.plugin} className={`rounded border px-3 py-2 text-sm ${LEVEL_CLS[c.level]}`}>
             <div className="flex items-center gap-2">
               <span className={`h-2 w-2 shrink-0 rounded-full ${LEVEL_DOT[c.level]}`} />
               <span className="text-xs text-neutral-400">{t(c.title)}</span>
-              {c.subtitle && <span className="text-xs text-neutral-500">· {t(c.subtitle)}</span>}
+              {c.subtitle && <span className="text-xs text-neutral-500">· {tb(c.subtitle)}</span>}
             </div>
-            <div className="mt-1 font-medium text-neutral-100">{t(c.headline)}</div>
+            <div className="mt-1 font-medium text-neutral-100">{tb(c.headline)}</div>
             {c.lines.length > 0 && (
               <ul className="mt-1 list-disc pl-5 text-xs text-neutral-300">
-                {c.lines.map((l, i) => <li key={i}>{t(l)}</li>)}
+                {c.lines.map((l, i) => <li key={i}>{tb(l)}</li>)}
               </ul>
             )}
-            {c.note && <div className="mt-1 text-xs text-neutral-500">{t(c.note)}</div>}
+            {c.note && <div className="mt-1 text-xs text-neutral-500">{tb(c.note)}</div>}
             {c.actions.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-2">
                 {c.actions.map((a) => (
