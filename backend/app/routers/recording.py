@@ -476,7 +476,8 @@ async def start_recording(body: RecordStartRequest):
 
     try:
         await record_manager.start(args, total_episodes=total_episodes, env_extra=env_extra,
-                                   done=done_before, by_trial=bool(scenario))
+                                   done=done_before, by_trial=bool(scenario),
+                                   dataset=body.repo_id, reset_time_s=params.get("reset_time_s") or 0)
     except Exception as e:
         control_bridge.stop()
         control_bridge.clear_scenario()

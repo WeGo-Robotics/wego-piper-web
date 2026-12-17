@@ -34,6 +34,13 @@ export type RecordStatusData = {
   total_episodes: number
   phase: string
   progress: number
+  /** 이번(끝난 뒤에는 마지막) 녹화의 데이터셋 — 플러그인용, 화면은 아직 안 쓴다 */
+  dataset?: string | null
+  /** 지금 찍는 에피소드의 데이터셋 번호 */
+  episode_index?: number | null
+  reset_time_s?: number
+  /** 리셋 중일 때만 남은 초 */
+  reset_left_s?: number | null
 }
 
 export type LogSavedData = {

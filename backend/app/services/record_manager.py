@@ -13,8 +13,10 @@ lerobot-record subprocess + 에피소드 상태 파싱 + 키 주입.
 빼기로 결정한다면 그때 다시 볼 일이다 — 그 결정이 먼저다.
 """
 
+import json
 import logging
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -38,6 +40,16 @@ class RecordStatus:
     current_episode: int = 0
     total_episodes: int = 0
     phase: str = "idle"  # idle, recording, resetting, saving, uploading, done
+    #: 지금(또는 마지막으로) 찍는 에피소드의 **데이터셋** 번호 — LeRobot 이 말하는 N 그대로
+    episode_index: int | None = None
+    #: 리셋이 시작된 시각(time.time) — 리셋 중일 때만
+    reset_started: float | None = None
+
+
+def _session_path():
+    """녹화 세션 표 — 게이트웨이가 재시작돼 유닛에 다시 붙을 때 데이터셋 이름을 되찾는다."""
+    from app.core.config import settings
+    return settings.config_dir / "record_session.json"
 
 
 class RecordManager:
@@ -55,6 +67,11 @@ class RecordManager:
         self._done_before = 0
         self._first_index: int | None = None
         self._by_trial = False
+        #: 이번(또는 마지막) 녹화의 데이터셋 — 다음 녹화 전까지 남는다. 끝난 녹화의 사본을 만드는 쪽이 읽는다
+        self.dataset: str | None = None
+        self.reset_time_s: float = 0.0
+        #: 유닛에 다시 붙었다 — 로그를 처음부터 다시 읽으므로 리셋이 **언제** 시작됐는지는 모른다
+        self._restored = False
         self._on_status: Callable[[dict], None] | None = None
         self._original_log_cb: Callable[[str], None] | None = None
 
@@ -95,6 +112,8 @@ class RecordManager:
             if not self._by_trial:
                 self.status.current_episode = self._done_before + n - self._first_index
             self.status.phase = "recording"
+            self.status.episode_index = n
+            self.status.reset_started = None
             changed = True
 
         # 시나리오는 시도를 센다 — 실패로 표시한 에피소드는 저장돼도 그 시도는 큐에 남는다
@@ -109,14 +128,17 @@ class RecordManager:
 
         if _RE_RESET.search(line):
             self.status.phase = "resetting"
+            self.status.reset_started = time.time()
             changed = True
 
         if _RE_DONE.search(line):
             self.status.phase = "done"
+            self.status.reset_started = None
             changed = True
 
         if _RE_UPLOAD.search(line):
             self.status.phase = "uploading"
+            self.status.reset_started = None
             changed = True
 
         if changed and self._on_status:
@@ -126,11 +148,20 @@ class RecordManager:
         self, cmd: list[str], total_episodes: int = 0,
         env_extra: dict[str, str] | None = None,
         done: int = 0, by_trial: bool = False,
+        dataset: str = "", reset_time_s: float = 0.0,
     ) -> None:
         """`done` 은 `total_episodes` 중 이번 세션 전에 이미 찍은 수(시나리오 이어 찍기).
-        `by_trial` 이면 계획의 시도가 성공으로 저장될 때만 센다."""
+        `by_trial` 이면 계획의 시도가 성공으로 저장될 때만 센다.
+        `dataset`·`reset_time_s` 는 상태에 싣는다 — 플러그인이 어느 데이터셋인지, 다시 찍을 시간이 얼마나
+        남았는지 짐작하지 않게 (wego-piper-web#9)."""
         self.status = RecordStatus(current_episode=done, total_episodes=total_episodes)
         self._done_before, self._first_index, self._by_trial = done, None, by_trial
+        self.dataset, self.reset_time_s, self._restored = dataset or None, float(reset_time_s or 0), False
+        try:
+            _session_path().parent.mkdir(parents=True, exist_ok=True)
+            _session_path().write_text(json.dumps({"dataset": self.dataset, "reset_time_s": self.reset_time_s}))
+        except OSError as e:
+            logger.warning("녹화 세션 표를 못 썼다 (재부착 때 데이터셋 이름을 잃는다): %s", e)
         await self.pm.start(cmd, env_extra=env_extra)
 
     async def stop(self) -> None:
@@ -157,7 +188,26 @@ class RecordManager:
         헛돌아 그 위에 학습·추론을 얹을 수 있게 된다.
         """
         reattach = getattr(self.pm, "reattach", None)   # 자식 러너에는 없다
-        return bool(reattach and reattach())
+        if not (reattach and reattach()):
+            return False
+        self._restored = True
+        try:
+            sess = json.loads(_session_path().read_text())
+            self.dataset = sess.get("dataset") or None
+            self.reset_time_s = float(sess.get("reset_time_s") or 0)
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            logger.warning("녹화 세션 표를 못 읽었다 — 데이터셋 이름 없이 붙는다: %s", e)
+        return True
+
+    def reset_left_s(self) -> float | None:
+        """리셋 중이면 남은 초(0 이상), 아니면 None. 다시 붙은 녹화는 리셋 시작 시각을 모르므로 None.
+
+        ⚠ 게이트웨이가 리셋 줄을 **본** 시각부터 잰다 — 로그 전달 지연(1초 안쪽)만큼 실제보다 길게 나온다.
+        사람이 [→] 로 리셋을 건너뛰면 다음 "Recording episode" 줄이 올 때 None 이 된다."""
+        t0 = self.status.reset_started
+        if self._restored or t0 is None or self.status.phase != "resetting" or self.reset_time_s <= 0:
+            return None
+        return round(max(0.0, self.reset_time_s - (time.time() - t0)), 1)
 
     def get_status(self) -> dict:
         progress = 0.0
@@ -169,6 +219,11 @@ class RecordManager:
             "total_episodes": self.status.total_episodes,
             "phase": self.status.phase,
             "progress": round(progress, 4),
+            # 플러그인이 읽는 것 (plugins/README.md "녹화 상태") — 화면은 아직 안 쓴다
+            "dataset": self.dataset,
+            "episode_index": self.status.episode_index,
+            "reset_time_s": self.reset_time_s,
+            "reset_left_s": self.reset_left_s(),
         }
 
 
