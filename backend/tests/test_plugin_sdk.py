@@ -732,3 +732,24 @@ def test_run_hands_arm_slots_to_the_entry(tmp_path):
     assert '"follower": "can0"' in r.stdout
     c = _cli("check", str(d))
     assert c.returncode == 0 and "arms: ['follower']" in c.stdout
+
+
+def test_env_carries_the_dataset_folder_only_when_given(tmp_path):
+    """`datasets.files` 선언 → 게이트웨이가 `PIPER_PLUGIN_LEROBOT_DIR` 을 준다. 없으면 None (feature/plugins.md §5-1)."""
+    assert Env.from_environ({"PIPER_PLUGIN_NAME": "x"}).lerobot_dir is None
+    e = Env(name="x", dir=tmp_path, runtime_dir=tmp_path, lerobot_dir=tmp_path / "lerobot")
+    assert Env.from_environ(e.to_environ()).lerobot_dir == tmp_path / "lerobot"
+    assert "PIPER_PLUGIN_LEROBOT_DIR" not in Env(name="x").to_environ()
+
+
+def test_check_warns_who_is_responsible_for_dataset_files(tmp_path):
+    from piper_plugin import manifest as M
+
+    d = tmp_path / "trim"
+    d.mkdir()
+    (d / "main.py").write_text("")
+    (d / "plugin.yaml").write_text("name: trim\nversion: 0.1.0\nentry: main.py\npermissions: [datasets.files]\n")
+    w = M.manifest_warnings(M.load_manifest(d))
+    assert any("datasets.files" in x and "책임" in x for x in w)
+    (d / "plugin.yaml").write_text("name: trim\nversion: 0.1.0\nentry: main.py\npermissions: [datasets.read]\n")
+    assert not M.manifest_warnings(M.load_manifest(d))

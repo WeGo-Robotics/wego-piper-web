@@ -16,6 +16,7 @@
 | `PIPER_REDIS_URL` | 버스 (`injected_env` 가 모든 자식에게 준다) |
 | `PIPER_PLUGIN_RUN_ID` | (미션) 저널 id — 외부 API 의 미션 id 와 같다 |
 | `PIPER_PLUGIN_UI_SOCKET` | (`ui: server`) 자기 화면 HTTP 서버를 띄울 유닉스 소켓 |
+| `PIPER_PLUGIN_LEROBOT_DIR` | (`datasets.files` 를 선언했을 때만) 게이트웨이가 로컬 데이터셋을 찾는 폴더. 직접 읽고 쓰는 책임은 플러그인에 있다 |
 
 터미널에서 `python -m piper_plugin run <폴더>` 로 돌릴 때는 같은 변수를 그 명령이 채운다.
 """
@@ -50,6 +51,10 @@ class Env:
     run_id: str = ""
     #: `ui: server` — 자기 화면 HTTP 서버를 띄울 유닉스 소켓. 없으면 터미널 실행(개발 포트)
     ui_socket: str = ""
+    #: 데이터셋 폴더 — 매니페스트 `permissions` 에 `datasets.files` 를 선언했을 때만 온다(아니면 None).
+    #: **플랫폼이 보장하는 것은 이 경로가 맞다는 것 하나다.** 잠금(녹화·편집과 겹치지 않기)·형식 호환·
+    #: 원본 보호·반쯤 쓴 폴더 정리는 플러그인 책임이다. 할 수 있으면 REST(`datasets.read`·`datasets.write`)를 쓴다
+    lerobot_dir: Path | None = None
 
     @classmethod
     def from_environ(cls, environ: dict | None = None) -> "Env":
@@ -71,6 +76,7 @@ class Env:
             redis_url=e.get("PIPER_REDIS_URL"),
             run_id=e.get("PIPER_PLUGIN_RUN_ID") or "",
             ui_socket=e.get("PIPER_PLUGIN_UI_SOCKET") or "",
+            lerobot_dir=Path(e["PIPER_PLUGIN_LEROBOT_DIR"]) if e.get("PIPER_PLUGIN_LEROBOT_DIR") else None,
         )
 
     def to_environ(self) -> dict[str, str]:
@@ -95,6 +101,8 @@ class Env:
             out["PIPER_PLUGIN_RUN_ID"] = self.run_id
         if self.ui_socket:
             out["PIPER_PLUGIN_UI_SOCKET"] = self.ui_socket
+        if self.lerobot_dir:
+            out["PIPER_PLUGIN_LEROBOT_DIR"] = str(self.lerobot_dir)
         return out
 
 
