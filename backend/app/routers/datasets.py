@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
@@ -442,18 +442,57 @@ async def remove_dataset(dataset_id: str):
 class EditDatasetRequest(BaseModel):
     operation: str  # delete_episodes, split, merge, remove_features, info
     params: dict = {}
+    # 주면 원본을 두고 사본(`<lerobot_dir>/<new_repo_id>`)으로 뽑는다. 없으면 원본을 고친다(`_old` 백업)
+    new_repo_id: str | None = None
+
+
+#: 사본 이름 — `org/name`. 경로를 벗어나지 못하게 글자를 좁힌다
+_REPO_ID = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+#: 플러그인이 `/edit` 로 할 수 있는 것 — 사본 하나를 만드는 편집만. split·merge 는 산출물이 여럿이거나
+#: 다른 데이터셋을 섞는다 — 사람이 화면에서 한다
+_PLUGIN_EDIT_OPS = {"delete_episodes", "remove_features"}
+
+
+def _plugin(request: Request) -> str | None:
+    """플러그인 실행 토큰으로 온 요청이면 그 플러그인 이름 (authgate 가 적는다, feature/plugins.md §5)."""
+    return request.scope.get("piper_plugin")
+
+
+def _check_new_repo_id(new_repo_id: str) -> None:
+    if not _REPO_ID.fullmatch(new_repo_id) or ".." in new_repo_id:
+        raise HTTPException(400, f"사본 이름이 맞지 않습니다: {new_repo_id} — 'org/name' 꼴, 영문·숫자·_·.·- 만")
+    if find_dataset_path(new_repo_id) is not None or (settings.lerobot_dir / new_repo_id).exists():
+        raise HTTPException(409, f"{new_repo_id} 가 이미 있습니다 — 덮어쓰지 않습니다")
 
 
 @router.post("/{dataset_id:path}/edit")
-async def edit_dataset(dataset_id: str, body: EditDatasetRequest):
+async def edit_dataset(dataset_id: str, body: EditDatasetRequest, request: Request):
+    """데이터셋 편집 (CLI 래핑, 편집 유닛). `new_repo_id` 를 주면 원본을 두고 사본으로 뽑는다.
+
+    플러그인(`datasets.write`)이 부르면 **사본만** — `new_repo_id` 가 있어야 하고 `delete_episodes`·
+    `remove_features` 만 된다. 원본을 고치는 것은 사람의 행위다 (feature/plugins.md §5-1).
+    """
+    plugin = _plugin(request)
+    if plugin:
+        if body.operation not in _PLUGIN_EDIT_OPS:
+            raise HTTPException(403, f"플러그인은 {sorted(_PLUGIN_EDIT_OPS)} 편집만 할 수 있습니다 — {body.operation} 는 화면에서 사람이 합니다")
+        if not body.new_repo_id:
+            raise HTTPException(403, "플러그인은 원본을 고칠 수 없습니다 — new_repo_id 로 사본을 만드세요")
+    if body.new_repo_id:
+        _check_new_repo_id(body.new_repo_id)
     require_idle(Activity.DATASET_EDIT)
     try:
-        args = build_edit_dataset_args(dataset_id, body.operation, body.params)
+        args = build_edit_dataset_args(
+            dataset_id, body.operation, body.params, new_repo_id=body.new_repo_id,
+            # 사본 자리는 **늘 게이트웨이의 LeRobot 폴더** — 편집 유닛의 HF_LEROBOT_HOME 에 맡기지 않는다
+            new_root=str(settings.lerobot_dir / body.new_repo_id) if body.new_repo_id else None)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
+    if plugin:
+        logger.info("플러그인 %s 가 데이터셋 편집: %s %s → %s", plugin, dataset_id, body.operation, body.new_repo_id)
     await _edit_pm.start(args)
-    return {"status": "started", "command": args}
+    return {"status": "started", "command": args, "output_id": body.new_repo_id or dataset_id}
 
 
 class DeltaRequest(BaseModel):
@@ -461,12 +500,15 @@ class DeltaRequest(BaseModel):
 
 
 @router.post("/{dataset_id:path}/delta")
-async def convert_to_delta(dataset_id: str, body: DeltaRequest):
+async def convert_to_delta(dataset_id: str, body: DeltaRequest, request: Request):
     """액션을 관절 이동 변화량으로 바꾼 `<이름>_delta` 사본을 만든다 (feature/act-delta.md).
 
     데이터셋 편집 유닛으로 돈다 — 상태는 `/edit-status`. 원본은 안 고친다. 바로 알 수 있는 거절은
-    유닛을 띄우기 전에 여기서 한다 (변환기도 같은 검사를 한다).
+    유닛을 띄우기 전에 여기서 한다 (변환기도 같은 검사를 한다). 플러그인은 `force`(있는 사본 지우고
+    다시)를 못 한다 — 지우는 것은 사람의 행위다 (feature/plugins.md §5-1).
     """
+    if body.force and _plugin(request):
+        raise HTTPException(403, "플러그인은 있는 사본을 지우고 다시 만들 수 없습니다 — force 는 화면에서 사람이 합니다")
     require_idle(Activity.DATASET_EDIT)
     ds = find_dataset_path(dataset_id)
     if ds is None:

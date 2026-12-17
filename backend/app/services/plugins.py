@@ -712,6 +712,12 @@ class PluginRegistry:
             "PIPER_API_TOKEN": token,
             "PIPER_PLUGIN_RUN_ID": run_id,
         }
+        if "datasets.files" in m.permissions:
+            # 선언한 플러그인만 데이터셋 폴더를 받는다 — 플랫폼은 경로만 보장한다 (plugin_scopes.DECLARATIONS).
+            # 게이트웨이 자신의 `PIPER_LEROBOT_DIR` 과 이름을 가른다: 컨테이너의 자식은 그걸 선언 없이도 물려받는다
+            env["PIPER_PLUGIN_LEROBOT_DIR"] = str(settings.lerobot_dir)
+            logger.warning("플러그인 %s 는 datasets.files 를 선언했다 — 데이터셋 폴더(%s)를 직접 만진다. "
+                           "잠금·형식 호환·원본 보호는 플러그인 책임이다", name, settings.lerobot_dir)
         if m.ui == "server":
             sock = self.ui_socket(name)
             sock.unlink(missing_ok=True)          # 지난 실행이 남긴 소켓 파일 — 있으면 프록시가 "켜져 있다" 고 착각한다

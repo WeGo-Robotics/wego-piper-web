@@ -33,6 +33,9 @@ curl -X POST localhost:8000/api/plugins/install -H 'content-type: application/js
 
 ## 하지 말 것 (README 의 목록 — 요약)
 
+- 플랫폼 소스를 고치지 않는다 — `plugins/<name>/` 과 `backend/tests/test_<name>_plugin.py` 밖(`frontend/`·`backend/`·
+  `wrapper/`·`plugin-sdk/`)은 손대지 않는다. SDK·권한·화면 자리가 없어서 막히면 **멈추고 사람에게 무엇이 없는지 말한다**
+  (플랫폼 API 가 먼저 나가야 한다)
 - 장치를 직접 열지 않는다(`/dev/video*`·CAN·RealSense). 카메라는 `self.camera()` 세그먼트로만
 - 팔을 직접 움직이지 않는다. 추론(REST)으로만. 상태는 `self.arm()` 읽기만
 - `/api/auth/*` 를 부르지 않는다. `time.sleep` 대신 `self.sleep`

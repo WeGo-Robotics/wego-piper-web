@@ -7,6 +7,9 @@ backend/*.egg-info/
 
 # Vendored package build artifacts (source is committed, build output is not)
 vendor/**/build/
+# pip/wheel builds of the in-repo SDK packages (bus, shm, ...) leave a build/ next to the source
+bus/build/
+shm/build/
 vendor/**/*.egg-info/
 vendor/**/__pycache__/
 

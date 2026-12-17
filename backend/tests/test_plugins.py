@@ -167,6 +167,23 @@ def test_start_builds_command_env_and_grant(reg):
     assert reg._sync_calls
 
 
+def test_only_a_declared_plugin_gets_the_dataset_folder(reg):
+    """`datasets.files` 를 선언해야 `PIPER_PLUGIN_LEROBOT_DIR` 이 온다 (plugin_scopes.DECLARATIONS).
+    게이트웨이 자신의 `PIPER_LEROBOT_DIR` 과 이름이 다르다 — 컨테이너의 자식은 그걸 선언 없이 물려받는다."""
+    from app.core.config import settings
+
+    _make(settings.plugins_dir, "p1")
+    _make(settings.plugins_dir, "files", body=GOOD.format(name="files", gpu="false").replace(
+        "permissions: [activity.read, inference.start]", "permissions: [activity.read, datasets.files]"))
+    asyncio.run(reg.start("p1", {}, {"watch": "top"}))
+    asyncio.run(reg.start("files", {}, {"watch": "top"}))
+    assert "PIPER_PLUGIN_LEROBOT_DIR" not in reg._fakes["piper-plugin-p1"].env
+    env = reg._fakes["piper-plugin-files"].env
+    assert env["PIPER_PLUGIN_LEROBOT_DIR"] == str(settings.lerobot_dir)
+    # 선언은 REST 를 열지 않는다 — 토큰의 범위에는 들지만 경로는 하나도 안 통한다
+    assert reg.grant_for(env["PIPER_API_TOKEN"]).scopes == {"activity.read", "datasets.files"}
+
+
 def test_stop_revokes_token_and_clears_estop_pid(reg):
     from app.core.config import settings
 

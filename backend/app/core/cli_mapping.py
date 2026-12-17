@@ -230,12 +230,17 @@ def build_edit_dataset_args(
     repo_id: str,
     operation: str,
     operation_params: dict | None = None,
+    *,
+    new_repo_id: str | None = None,
+    new_root: str | None = None,
 ) -> list[str]:
     """데이터셋 편집 CLI 인자 리스트 생성.
 
     직접 `lerobot-edit-dataset` 이 아니라 래퍼를 부른다 — in-place delete 가
     사이드카(페이즈 라벨·카메라 해석)를 `_old` 에 버려두고 새 meta 를 쓰므로,
     편집과 **같은 프로세스**에서 재매핑해 가져와야 한다 (wrapper/edit_dataset.py).
+
+    `new_repo_id`(+ `new_root`)를 주면 원본을 두고 사본으로 뽑는다 — 래퍼는 사본에는 사이드카를 옮기지 않는다.
     """
     op_type = EDIT_OPERATIONS.get(operation)
     if op_type is None:
@@ -248,6 +253,10 @@ def build_edit_dataset_args(
         f"--repo_id={repo_id}",
         f"--operation.type={op_type}",
     ]
+    if new_repo_id:
+        args.append(f"--new_repo_id={new_repo_id}")
+    if new_root:
+        args.append(f"--new_root={new_root}")
     if operation_params:
         for key, value in operation_params.items():
             args.append(f"--operation.{key}={value}")

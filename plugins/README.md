@@ -45,6 +45,9 @@ plugins/<name>/
 | 정책 바꾸기·유지 | 시작 `start_inference(ckpt, cams, policy_name="pick", extra_policies=[{"name": "place_a", "checkpoint_path": …}])` → `self.robot.set_policy("place_a")` · `.hold()` / `.hold(False)` | 권한 `params.write`. 한 추론에 정책 여럿을 올려 두고 팔을 세우지 않은 채 바꾼다. 바뀐 것은 `self.robot.policy()["active"]` 로 본다. 유지는 일시정지와 달리 마지막 액션(쥔 그리퍼째)을 계속 보낸다 ([multi-policy.md](../feature/multi-policy.md)) |
 | LLM 판단 | `self.judge(user_text, system=rules)` → 슬롯 dict | 권한 `vision.judge` |
 | 평가 기록 | `self.robot.eval_log(success=…)` | 권한 `eval.write` |
+| 데이터셋 읽기 | `self.api.get(f"/api/datasets/{ds}")` → `episodes`(길이·영상 위치) | REST, 권한 `datasets.read`. 목록·상세·영상·편집 상태(`/api/datasets/edit-status`) |
+| 데이터셋 사본 | `self.api.post(f"/api/datasets/{ds}/edit", json={"operation": "delete_episodes", "params": {"episode_indices": [3]}, "new_repo_id": "user/apple_clean"})` | REST, 권한 `datasets.write`. 편집 유닛으로 돌아 녹화·추론과 배타(409). 플러그인은 **사본만** — 원본 편집·split·merge·`/delta` 의 force 는 403 |
+| 데이터셋 폴더 직접 | `self.env.lerobot_dir` | **선언** `datasets.files`(REST 아님). ⚠ 플랫폼은 경로만 보장 — 잠금·형식 호환·원본 보호·뒷정리는 플러그인 책임 ([plugins.md §5-1](../feature/plugins.md#5-1-데이터셋--두-길-2026-12-17-7)) |
 | 긍급 정지·박동 | `self.robot.estop()` / `resources.heartbeat: true` | 열린 경로, 권한 불필요 |
 | 기다리기 | `self.sleep(s)` | 정지 신호에 바로 깬다 — `time.sleep` 대신 |
 | 끝내기 | `self.stop("사유")` | `teardown()` 이 불린다 |
@@ -60,6 +63,12 @@ plugins/<name>/
 
 ## 하지 말 것
 
+- **플랫폼 소스를 고치지 않는다.** 플러그인 작업은 `plugins/<name>/` 과 `backend/tests/test_<name>_plugin.py` 안에서 끝난다.
+  필요한 호출·권한·화면 자리가 없으면 이슈로 요청하고, 플랫폼 API 가 먼저 나간 뒤에 만든다 — 순서는 플랫폼 API → 플러그인이다
+  ([개발 안내서 §7](../docs/plugin-developer-guide.md#7-지켜야-할-것)). 찾은 플랫폼 버그는 따로 낸다.
+- **데이터셋 폴더를 경로로 박지 않는다.** REST(`datasets.read`·`datasets.write`)를 먼저 쓴다. 파일을 꼭 직접 만져야 하면
+  `datasets.files` 를 선언하고 `self.env.lerobot_dir` 를 받는다 — 그때 잠금·형식 호환·원본 보호·뒷정리는 **플러그인 책임**이고,
+  그걸로 생긴 데이터셋 문제는 플랫폼 버그로 받지 않는다.
 - **장치를 직접 열지 않는다.** `/dev/video*`·CAN·RealSense 는 호스트 데몬이 독점한다. 카메라는 세그먼트로만.
 - **팔을 직접 움직이지 않는다.** shm 명령 세그먼트·CAN 에 쓰지 않는다. 추론(REST)을 통해서만. 상태는 `self.arm()` 으로 읽기만 한다.
 - **`/api/auth/*` 를 부르지 않는다.** 토큰이 `*` 라도 403 이다.
