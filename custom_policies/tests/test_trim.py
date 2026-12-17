@@ -194,7 +194,7 @@ def test_video_frames_are_the_originals_without_reencoding(tmp_path):
         first, last = RANGES.get(r["episode_index"], (0, T - 1))
         assert r[f"videos/{CAM}/from_timestamp"] == pytest.approx(o[f"videos/{CAM}/from_timestamp"] + first / FPS)
         assert r[f"videos/{CAM}/to_timestamp"] == pytest.approx(r[f"videos/{CAM}/from_timestamp"] + (last - first + 1) / FPS)
-    ds = LeRobotDataset("org/vid_trim", root=dst, video_backend="pyav")
+    ds = LeRobotDataset("org/vid_trim", root=dst, video_backend=TR.video_backend())
     i = 0
     for e in range(3):
         first, last = RANGES.get(e, (0, T - 1))

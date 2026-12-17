@@ -38,7 +38,7 @@ v3 는 에피소드마다 영상 안의 시작·끝 시각(`videos/<cam>/from_ti
 ## 스스로 검증한다 — 어긋나면 사본을 지운다
 
 1. 에피소드 전수: 사본의 `action`·`observation.state` 가 원본의 `[first:last+1]` 과 같고, `frame_index` 가 0부터 잇는다
-2. LeRobot 로더로 열어(PyAV — 셸에서는 torchcodec 이 안 된다), 자른 에피소드 셋의 첫·끝 프레임이 원본의 그
+2. LeRobot 로더로 열어(`video_backend()` — 셸은 PyAV, 이미지는 torchcodec), 자른 에피소드 셋의 첫·끝 프레임이 원본의 그
    프레임과 같은 영상 픽셀인지 본다. `from_timestamp` 를 잘못 옮기면 여기서 걸린다
 """
 
@@ -382,13 +382,29 @@ def _check_tables(src: Path, dst: Path, ranges: dict[int, tuple[int, int]]) -> N
                 raise RuntimeError(f"에피소드 {e}: {k} 가 원본의 [{first}:{last + 1}] 과 다르다")
 
 
+def video_backend() -> str:
+    """로더 검증이 영상을 읽을 길. 두 곳에서 서로 반대 길만 된다:
+
+    - 이미지(torchvision 0.26): `torchvision.io.VideoReader` 가 **없다** — LeRobot 의 `pyav` 는
+      그걸 부르므로 `AttributeError` 로 죽는다. torchcodec 은 된다(NPP 를 깔아 둠).
+    - 개발 셸(miniconda, torchvision 0.25): torchcodec 은 import 는 되지만 첫 디코딩에서
+      `libavutil.so.60` 을 못 찾아 죽는다. PyAV 는 된다.
+
+    그래서 torchcodec 을 미리 떠보지 않고(import 만으로는 못 가린다) VideoReader 가 있는지로 고른다.
+    """
+    import torchvision.io
+
+    return "pyav" if hasattr(torchvision.io, "VideoReader") else "torchcodec"
+
+
 def _verify_loader(src: Path, dst: Path, ranges: dict[int, tuple[int, int]], log=print) -> None:
     """LeRobot 로더로 실제 연다 — 자른 에피소드의 첫·끝 프레임이 원본의 그 프레임과 같은가 (영상 픽셀까지)."""
     import torch
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
-    a = LeRobotDataset(repo_id_of(src), root=src, video_backend="pyav")
-    b = LeRobotDataset(f"{dst.parent.name}/{dst.name}", root=dst, video_backend="pyav")
+    backend = video_backend()
+    a = LeRobotDataset(repo_id_of(src), root=src, video_backend=backend)
+    b = LeRobotDataset(f"{dst.parent.name}/{dst.name}", root=dst, video_backend=backend)
     cams = [k for k, f in a.meta.features.items() if f.get("dtype") == "video"]
     eps = sorted(ranges)
     pick = sorted({eps[0], eps[len(eps) // 2], eps[-1]})[:VERIFY_EPISODES]
