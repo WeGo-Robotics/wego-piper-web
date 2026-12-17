@@ -531,6 +531,8 @@ SDK 는 `wrapper/` 처럼 lerobot 을 import 하지 않는다. 의존은 `piper_
 - 상태바의 "도는 활동"에 `Activity.PLUGIN` 이 들어간다 — 플러그인이 돌면 어느 페이지에서든
   이름이 보이고, 클릭하면 상세로 간다. 기존 `useActivity` 가 해주므로 추가 작업이 없다.
   라벨은 `LABELS[Activity.PLUGIN]` + 플러그인 제목.
+- 녹화가 도는 동안 수집 화면에는 플러그인이 상태 KV 로 올린 `page_card` 가 카드로 뜬다 — 플러그인 이름을 모르는
+  공용 칸 하나(`PluginPageCards`, `GET /api/plugins/cards`). 모양은 [plugins/README.md](../plugins/README.md) "화면 카드".
 - 크래시·E-stop 정지는 SystemMessages 로 뜬다(사건), 상태바는 상태 — 짝이다
   ([layout-redesign](layout-redesign.md) §1).
 

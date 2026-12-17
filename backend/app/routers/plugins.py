@@ -71,6 +71,13 @@ async def list_scopes():
             "all": plugin_scopes.ALL, "never": list(plugin_scopes.NEVER_PREFIXES)}
 
 
+@router.get("/cards")
+def page_cards(page: str):
+    """화면 카드 — 도는 플러그인이 상태 KV `page_card` 로 올린 것 중 `page` 가 맞는 것 (plugins/README.md "화면 카드").
+    녹화 화면이 2초마다 부른다. 동기 함수라 스레드에서 돈다 — 버스가 느려도 이벤트 루프(heartbeat)를 막지 않는다."""
+    return {"cards": registry.page_cards(page)}
+
+
 @router.get("/topics")
 async def list_sources():
     """살아 있는 검출 이름과 토픽 — 입력 슬롯 선택기가 고르는 것들 (feature/plugins.md §7-3).
