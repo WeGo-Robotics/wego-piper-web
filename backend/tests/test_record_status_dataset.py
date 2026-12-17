@@ -203,3 +203,33 @@ def test_the_hook_writes_the_camera_sidecar_and_skips_a_dataset_that_was_never_m
     (tmp_path / "user" / "apple" / "meta" / "info.json").write_text("{}")
     recording.write_record_sidecars({**SIDE, "dataset": "user/apple"})
     assert (tmp_path / "user" / "apple" / "meta" / "piper_cameras.json").is_file()
+
+
+def test_the_gateway_reads_recording_logs_without_any_browser(monkeypatch):
+    """게이트웨이가 재시작된 뒤 아무도 화면을 안 열었어도 녹화 로그를 읽는다.
+
+    예전엔 로그 콜백이 첫 `/ws` 접속 때에야 걸려서, 외부 API·스크립트로 돈 녹화는 에피소드를 다 찍고도
+    상태가 끝까지 phase=idle·episode_index=null 이었다 (.117 실측 2026-12-17)."""
+    from app.routers import ws
+
+    rm = RM.RecordManager()
+    monkeypatch.setattr(ws, "record_manager", rm)
+
+    async def boot_then_log():
+        ws.setup_callbacks()                       # main.lifespan 이 부르는 것 — /ws 접속은 없다
+        rm.pm._on_log("INFO 2026-12-17 07:59:29 ls/utils.py:227 Recording episode 4")
+
+    asyncio.run(boot_then_log())
+    s = rm.get_status()
+    assert (s["phase"], s["episode_index"]) == ("recording", 4)
+
+
+def test_startup_wires_the_callbacks_before_reattaching_the_recording():
+    """재부착은 유닛 로그를 처음부터 다시 읽는다 — 콜백이 그 뒤에 걸리면 그 줄들은 아무도 안 읽는다."""
+    import inspect
+
+    from app import main
+
+    src = inspect.getsource(main.lifespan)
+    assert "setup_callbacks()" in src
+    assert src.index("setup_callbacks()") < src.index("record_manager.restore_running_process()")

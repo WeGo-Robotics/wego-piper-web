@@ -88,7 +88,19 @@ async def broadcast_load_alert(alerts: list[dict]) -> None:
     await broadcast({"type": M.ROBOT_LOAD_ALERT, "data": {"alerts": alerts}})
 
 
-def _setup_callbacks() -> None:
+def _post(coro, loop: asyncio.AbstractEventLoop) -> None:
+    """`run_coroutine_threadsafe` 인데 **닫힌 루프면 버린다.** 콜백은 기동 때 그 루프에 묶이는데
+    (setup_callbacks), 루프가 먼저 끝나면(종료 중, 테스트의 TestClient) 프로세스 스레드가 부른
+    콜백이 "Event loop is closed" 로 터진다 — 화면에 보낼 곳이 없으니 버리는 게 맞다."""
+    if loop.is_closed():
+        coro.close()
+        return
+    asyncio.run_coroutine_threadsafe(coro, loop)
+
+
+def setup_callbacks() -> None:
+    """프로세스 로그·상태 → 화면 방송 + 로그 파싱(녹화 상태·텔레메트리). 게이트웨이 기동 때(main.lifespan)
+    한 번, `/ws` 접속 때마다 다시 — 지금 이벤트 루프에 묶는다. 여러 번 불러도 콜백을 바꿔 끼울 뿐이다."""
     loop = asyncio.get_running_loop()
 
     def on_log(line: str) -> None:
@@ -107,12 +119,12 @@ def _setup_callbacks() -> None:
                         trends.note_fps(data["fps"])
                     # 지금 정책·유지 (feature/multi-policy.md) — wrapper 가 갈아끼운 뒤에야 여기 실린다
                     inference_state.note(data.get("policy"), bool(data.get("holding")))
-                    asyncio.run_coroutine_threadsafe(
+                    _post(
                         broadcast({"type": M.TELEMETRY, "data": data}), loop
                     )
                     return
                 if msg_type == "log_saved":
-                    asyncio.run_coroutine_threadsafe(
+                    _post(
                         broadcast({"type": M.LOG_SAVED, "data": data}), loop
                     )
                     return
@@ -144,19 +156,19 @@ def _setup_callbacks() -> None:
                 "action": [],
                 "task": "",
             }
-            asyncio.run_coroutine_threadsafe(
+            _post(
                 broadcast({"type": M.TELEMETRY, "data": telemetry}), loop
             )
 
         # 3. 일반 로그로 전송 (접두사 없이)
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({"type": M.LOG, "data": clean_line}), loop
         )
 
     def on_state_change(state: ProcessState) -> None:
         # estopd 가 죽일 PID 를 갱신한다 (추론 프로세스가 뜨고 질 때마다)
         estop_bridge.sync_activities()
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({"type": M.STATE, "data": state.value}), loop
         )
 
@@ -168,13 +180,13 @@ def _setup_callbacks() -> None:
     # 서로의 상태를 덮어쓴다 (feature/cloud-training.md 3단계).
     # 로컬도 `job_id="local"` 이라 프론트는 원격과 같은 코드로 처리한다.
     def on_train_log(line: str) -> None:
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({"type": M.TRAIN_LOG, "job_id": train_manager.job_id, "data": line}),
             loop,
         )
 
     def on_train_state(state: ProcessState) -> None:
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({
                 "type": M.TRAIN_STATE,
                 "job_id": train_manager.job_id,
@@ -183,10 +195,10 @@ def _setup_callbacks() -> None:
             loop,
         )
         # 상태가 바뀌면 목록도 바뀐다 — 프론트가 따로 폴링하지 않게 같이 밀어준다.
-        asyncio.run_coroutine_threadsafe(broadcast_job_list(), loop)
+        _post(broadcast_job_list(), loop)
 
     def on_train_metrics(metrics: dict) -> None:
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({
                 "type": M.TRAIN_METRICS,
                 "job_id": train_manager.job_id,
@@ -201,18 +213,18 @@ def _setup_callbacks() -> None:
 
     # ── 녹화 콜백 ──
     def on_record_log(line: str) -> None:
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({"type": M.RECORD_LOG, "data": line}), loop
         )
 
     def on_record_state(state: ProcessState) -> None:
         estop_bridge.sync_activities()
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({"type": M.RECORD_STATE, "data": state.value}), loop
         )
 
     def on_record_status(status: dict) -> None:
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({"type": M.RECORD_STATUS, "data": status}), loop
         )
 
@@ -222,12 +234,12 @@ def _setup_callbacks() -> None:
 
     # ── 정책 서버 콜백 ──
     def on_ps_log(line: str) -> None:
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({"type": M.PS_LOG, "data": line}), loop
         )
 
     def on_ps_state(state: ProcessState) -> None:
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({"type": M.PS_STATE, "data": state.value}), loop
         )
 
@@ -238,12 +250,12 @@ def _setup_callbacks() -> None:
     from app.services.plugins import registry as _plugins
 
     def on_plugin_log(name: str, line: str) -> None:
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({"type": M.PLUGIN_LOG, "name": name, "data": line}), loop
         )
 
     def on_plugin_state(name: str, state: ProcessState) -> None:
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({"type": M.PLUGIN_STATE, "name": name, "data": state.value}), loop
         )
 
@@ -254,12 +266,12 @@ def _setup_callbacks() -> None:
     from app.routers.datasets import _upload_pm
 
     def on_upload_log(line: str) -> None:
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({"type": M.UPLOAD_LOG, "data": line}), loop
         )
 
     def on_upload_state(state: ProcessState) -> None:
-        asyncio.run_coroutine_threadsafe(
+        _post(
             broadcast({"type": M.UPLOAD_STATE, "data": state.value}), loop
         )
 
@@ -269,7 +281,7 @@ def _setup_callbacks() -> None:
 
 @router.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket) -> None:
-    _setup_callbacks()
+    setup_callbacks()
     process_manager.ensure_log_reader()
 
     await ws.accept()

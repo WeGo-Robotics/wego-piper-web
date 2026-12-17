@@ -161,6 +161,17 @@ async def lifespan(app: FastAPI):
             logger.info("가상환경을 다시 올렸습니다")
     except Exception as e:
         logger.debug("가상환경 확인 실패: %s", e)
+    # ⚠ **프로세스 로그·상태 콜백은 기동 때 건다 — 브라우저를 기다리지 않는다.** 예전엔 첫 `/ws`
+    #   접속 때에야 걸려서, 게이트웨이가 재시작된 뒤 화면이 안 열린 채 외부 API·스크립트로 돈 녹화는
+    #   로그를 아무도 안 읽어 `/api/recording/status` 가 끝까지 phase=idle·episode_index=null 이었다
+    #   (.117 실측 2026-12-17: 에피소드 2개를 다 찍었는데). 아래 재부착이 로그를 처음부터 다시
+    #   읽으므로 그보다 **먼저** 건다. `/ws` 접속 때 다시 걸어도 같은 루프라 그대로다.
+    try:
+        from app.routers.ws import setup_callbacks
+
+        setup_callbacks()
+    except Exception as e:
+        logger.warning("프로세스 콜백 연결 실패: %s", e)
     # 이전 세션 복원 (로봇 + 카메라)
     try:
         robot_manager.restore_session()
