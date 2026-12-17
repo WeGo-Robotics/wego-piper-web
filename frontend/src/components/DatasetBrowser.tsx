@@ -91,7 +91,7 @@ export default function DatasetBrowser({ datasets, value, onOpen, onRenamed, act
 
   const q = search.trim().toLowerCase()
   const shown = datasets
-    .filter((d) => !kind || (kind === 'original' ? !d.baked && !d.delta : kindOf(d).includes(kind)))
+    .filter((d) => !kind || (kind === 'original' ? !d.baked && !d.delta && !d.trim : kindOf(d).includes(kind)))
     .filter((d) => !namedOnly || nameOf(d))
     .filter((d) => !q || [nameOf(d), d.notes?.description, d.id, d.scene?.name, ...cameras(d)]
       .some((v) => v?.toLowerCase().includes(q)))
@@ -178,6 +178,8 @@ export default function DatasetBrowser({ datasets, value, onOpen, onRenamed, act
         title={d.baked.source ? t('{source} 에서 구운 사본', { source: d.baked.source }) : undefined}>{t('구운 사본')}</span>}
       {d.delta && <span className="mr-1 rounded bg-emerald-500/15 px-1 text-emerald-300"
         title={d.delta.source ? t('{source} 에서 만든 델타 사본', { source: d.delta.source }) : undefined}>Δ {t('델타')}</span>}
+      {d.trim && <span className="mr-1 rounded bg-orange-500/15 px-1 text-orange-300"
+        title={d.trim.source ? t('{source} 에서 앞뒤를 잘라 낸 사본', { source: d.trim.source }) : undefined}>✂ {t('자름')}</span>}
       {d.scene && <span className="mr-1 rounded bg-sky-500/15 px-1 text-sky-300">{t('시뮬')} · {d.scene.name}</span>}
       {d.source === 'hub' && <span className="mr-1 rounded bg-neutral-700 px-1 text-neutral-300">{t('허브')}</span>}
       {/* 미결 실패 — 학습 시작이 다시 묻지만, 고르기 전에 보여야 한다 (scenario-designer §8-3) */}
@@ -296,7 +298,7 @@ export default function DatasetBrowser({ datasets, value, onOpen, onRenamed, act
                     <td className="px-2 py-2 text-right font-mono text-neutral-400">{stateDim(d) ?? '—'}</td>
                     <td className="px-2 py-2 whitespace-nowrap">
                       {badges(d)}
-                      {!d.baked && !d.delta && !d.scene && d.source !== 'hub' && <span className="text-neutral-600">{t('원본')}</span>}
+                      {!d.baked && !d.delta && !d.trim && !d.scene && d.source !== 'hub' && <span className="text-neutral-600">{t('원본')}</span>}
                     </td>
                     <td className="px-2 py-2 whitespace-nowrap text-neutral-300">
                       {fmt.dateTime(d.created ?? d.modified, { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}

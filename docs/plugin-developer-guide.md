@@ -370,7 +370,7 @@ self.stop("할 일 끝")                     # teardown() 을 거쳐 끝낸다
 | `robot.read` | 말단 자세·관절 부하(토크) — 읽기만 |
 | `activity.read` · `models.read` · `plugins.read` | 지금 도는 활동 · 모델 목록 · 플러그인 목록 |
 | `datasets.read` | 데이터셋 목록·상세(에피소드 표·영상 위치)·영상·편집 상태 |
-| `datasets.write` | 데이터셋 **사본** 만들기 — `/edit`(`new_repo_id` 필수, `delete_episodes`·`remove_features`)·`/delta`. 편집 유닛으로 돌아 녹화·추론과 배타(겹치면 409). 원본은 못 고친다 |
+| `datasets.write` | 데이터셋 **사본** 만들기 — `/edit`(`new_repo_id` 필수, `delete_episodes`·`remove_features`)·`/delta`·`/trim`(에피소드마다 남길 프레임 범위). 편집 유닛으로 돌아 녹화·추론과 배타(겹치면 409). 원본은 못 고친다 |
 | `*` | 전부. 카드에 눈에 띄는 배지로 보인다. 그래도 `/api/auth/*`(로그인·비밀번호)와 장치 확장 추가는 못 간다 |
 
 - 범위 밖 호출은 **403** 이고, 본문 `detail` 이 무엇을 더해야 하는지 말한다.
@@ -440,7 +440,6 @@ self.stop("할 일 끝")                     # teardown() 을 거쳐 끝낸다
 |---|---|
 | 수집·추론 화면 안에 플러그인의 칸 넣기 | 없다. 플러그인의 화면은 자기 화면("UI 보기" 새 창)과 상세 페이지의 출력 탭뿐이다 |
 | 화면 위 알림(토스트·벨) 올리기 | 없다. `self.state` 로 내는 값은 플러그인 페이지의 카드와 출력 탭에만 보인다 |
-| 데이터셋 프레임 자르기(앞·뒤 정지를 잘라 낸 사본) | 플랫폼 API 가 없다. 자리는 [idle-trim.md](../feature/idle-trim.md) 의 `/trim`. 그 전까지는 `datasets.files`(§6, 책임은 플러그인) |
 | 지금 녹화 중인 데이터셋 이름 알기 | `GET /api/recording/status` 에 없다 |
 
 ---

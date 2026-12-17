@@ -47,7 +47,8 @@ plugins/<name>/
 | LLM 판단 | `self.judge(user_text, system=rules)` → 슬롯 dict | 권한 `vision.judge` |
 | 평가 기록 | `self.robot.eval_log(success=…)` | 권한 `eval.write` |
 | 데이터셋 읽기 | `self.api.get(f"/api/datasets/{ds}")` → `episodes`(길이·영상 위치) | REST, 권한 `datasets.read`. 목록·상세·영상·편집 상태(`/api/datasets/edit-status`) |
-| 데이터셋 사본 | `self.api.post(f"/api/datasets/{ds}/edit", json={"operation": "delete_episodes", "params": {"episode_indices": [3]}, "new_repo_id": "user/apple_clean"})` | REST, 권한 `datasets.write`. 편집 유닛으로 돌아 녹화·추론과 배타(409). 플러그인은 **사본만** — 원본 편집·split·merge·`/delta` 의 force 는 403 |
+| 데이터셋 사본 | `self.api.post(f"/api/datasets/{ds}/edit", json={"operation": "delete_episodes", "params": {"episode_indices": [3]}, "new_repo_id": "user/apple_clean"})` | REST, 권한 `datasets.write`. 편집 유닛으로 돌아 녹화·추론과 배타(409). 플러그인은 **사본만** — 원본 편집·split·merge·`/delta`·`/trim` 의 force 는 403 |
+| 프레임 자르기 사본 | `self.api.post(f"/api/datasets/{ds}/trim", json={"ranges": {"0": [12, 340]}, "note": "앞 정지 > 3눈금"})` | REST, 권한 `datasets.write`. 에피소드마다 **남길** 범위(원본 `frame_index`, 양끝 포함), 영상은 다시 만들지 않는다. 기본 사본 `<id>_trim`. 앞 정지 범위는 `GET …/lead-in`(`datasets.read`)이 `ranges` 로 준다 ([idle-trim.md](../feature/idle-trim.md)) |
 | 데이터셋 폴더 직접 | `self.env.lerobot_dir` | **선언** `datasets.files`(REST 아님). ⚠ 플랫폼은 경로만 보장 — 잠금·형식 호환·원본 보호·뒷정리는 플러그인 책임 ([plugins.md §5-1](../feature/plugins.md#5-1-데이터셋--두-길-2026-12-17-7)) |
 | 긍급 정지·박동 | `self.robot.estop()` / `resources.heartbeat: true` | 열린 경로, 권한 불필요 |
 | 기다리기 | `self.sleep(s)` | 정지 신호에 바로 깬다 — `time.sleep` 대신 |

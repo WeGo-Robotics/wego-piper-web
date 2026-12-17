@@ -276,6 +276,25 @@ def build_delta_args(dataset_path: str, out: str, *, force: bool = False) -> lis
     return args
 
 
+def build_trim_args(dataset_path: str, out: str, ranges: dict[int, tuple[int, int]], *, force: bool = False,
+                    note: str = "", by: str = "") -> list[str]:
+    """프레임 자르기(`lerobot_policy_piper.trim`) 인자 — 델타와 같이 데이터셋 편집 유닛으로 돈다 (feature/idle-trim.md).
+
+    범위는 `{에피소드: [남길 첫 프레임, 남길 마지막 프레임]}` JSON 한 덩어리로 넘긴다. 원본은 안 고치고 `out` 에
+    사본을 만든다 — 자리는 호출부가 정한다(LeRobot 캐시). `force` 는 이전 자르기 결과물만 지운다(변환기가 확인한다).
+    """
+    payload = json.dumps({str(e): [int(a), int(b)] for e, (a, b) in sorted(ranges.items())}, separators=(",", ":"))
+    args = [settings.grpc_python, "-u", "-m", "lerobot_policy_piper.trim", dataset_path, "--out", out,
+            "--ranges", payload]
+    if note:
+        args += ["--note", note]
+    if by:
+        args += ["--by", by]
+    if force:
+        args.append("--force")
+    return args
+
+
 # ── 학습 ──
 
 TRAIN_CMD = "lerobot-train"

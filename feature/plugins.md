@@ -213,7 +213,7 @@ outputs:                               # 화면 위젯 힌트 — 없어도 버�
 | 발급 | `start` 때 `secrets.token_urlsafe(32)`. 메모리 딕셔너리 `{token: (plugin, scopes, pid)}`. 정지·크래시·게이트웨이 재시작으로 폐기 — 파일에 적지 않는다(§3-9, 재부착이 없으므로 필요 없다) |
 | 전달 | `env_extra={"PIPER_API_TOKEN": ..., "PIPER_API_BASE": "http://127.0.0.1:8000"}` — `injected_env` 경로 |
 | 검사 | authgate 가 `Authorization: Bearer` 를 보고 플러그인 토큰이면 **범위 표**로 경로를 대조. 통과 시 `scope["piper_plugin"]` 에 이름을 적어 라우터가 감사 로그에 남길 수 있게 |
-| 범위 → 경로 | `inference.start` → `POST /api/models/inference/start`, `inference.stop`, `inference.read`(상태·정책 종류), `params.write` → `POST /api/params`(`task` 변경이 여기), `recording.*`, `vision.read` → `GET /api/vision/*`, `vision.judge` → `POST /api/vision/judge`(LLM 판단 — 오케스트레이터 이관의 필수 범위), `eval.write` → `POST /api/eval/log`, `robot.read` → `GET /api/robots/end-pose/<iface>`(말단 자세) · `GET /api/robots/load`(관절 토크 — 임계를 바꾸는 POST 는 안 연다. 움직이는 경로는 없다, §7-5), `activity.read` → `GET /api/activity`, `datasets.read` → `GET /api/datasets/*`, `datasets.write` → `POST /api/datasets/{id}/edit`·`/delta`(사본만, §5-1), `estop` → 어차피 열려 있다. 경로 가운데 `*` 는 라우트의 `{id}` 자리다. 표는 코드 한 곳(`plugin_scopes.py`), 테스트가 라우터 목록과 대조 |
+| 범위 → 경로 | `inference.start` → `POST /api/models/inference/start`, `inference.stop`, `inference.read`(상태·정책 종류), `params.write` → `POST /api/params`(`task` 변경이 여기), `recording.*`, `vision.read` → `GET /api/vision/*`, `vision.judge` → `POST /api/vision/judge`(LLM 판단 — 오케스트레이터 이관의 필수 범위), `eval.write` → `POST /api/eval/log`, `robot.read` → `GET /api/robots/end-pose/<iface>`(말단 자세) · `GET /api/robots/load`(관절 토크 — 임계를 바꾸는 POST 는 안 연다. 움직이는 경로는 없다, §7-5), `activity.read` → `GET /api/activity`, `datasets.read` → `GET /api/datasets/*`, `datasets.write` → `POST /api/datasets/{id}/edit`·`/delta`·`/trim`(사본만, §5-1), `estop` → 어차피 열려 있다. 경로 가운데 `*` 는 라우트의 `{id}` 자리다. 표는 코드 한 곳(`plugin_scopes.py`), 테스트가 라우터 목록과 대조 |
 | `"*"` | 모든 `/api/*` 를 통과시킨다. **`/api/auth/*` 만은 예외** — 비밀번호를 바꾸거나 로그인을 끄는 것은 사람의 행위다. 카드에 배지로 보인다 |
 | 설치 때 | 매니페스트의 `permissions` 를 카드에 **보여 주고** 켠다. "이 플러그인은 추론을 시작할 수 있습니다" — 모바일 앱 권한 화면과 같은 자리 |
 
@@ -234,9 +234,9 @@ Docker 에서만 경로가 맞고(소스 설치·Mac 은 "못 찾음"), 게이�
 | | 2안 — REST (권장) | 1안 — 폴더 직접 |
 |---|---|---|
 | 매니페스트 `permissions` | `datasets.read` · `datasets.write` | `datasets.files` (선언 — REST 를 열지 않는다) |
-| 받는 것 | `GET /api/datasets/…` · `POST /api/datasets/{id}/edit`·`/delta` | 환경변수 `PIPER_PLUGIN_LEROBOT_DIR` → SDK `self.env.lerobot_dir` |
+| 받는 것 | `GET /api/datasets/…` · `POST /api/datasets/{id}/edit`·`/delta`·`/trim` | 환경변수 `PIPER_PLUGIN_LEROBOT_DIR` → SDK `self.env.lerobot_dir` |
 | 잠금 | 편집 유닛이 `DATASET_EDIT` 를 건다 — 녹화·추론과 배타, 겹치면 409 | **없다** |
-| 원본 | 플러그인이 부르면 사본만 — `/edit` 는 `new_repo_id` 필수·`delete_episodes`·`remove_features` 만, `/delta` 의 `force` 는 403 | 플러그인 책임 |
+| 원본 | 플러그인이 부르면 사본만 — `/edit` 는 `new_repo_id` 필수·`delete_episodes`·`remove_features` 만, `/delta`·`/trim` 의 `force` 는 403 | 플러그인 책임 |
 | LeRobot | 플러그인은 import 하지 않는다 | import 하면 그 호환도 플러그인 책임 |
 
 2안의 사본은 게이트웨이의 LeRobot 폴더(`settings.lerobot_dir/<new_repo_id>`)에 생기고, 이미 있는 이름이면 409 다.
@@ -258,8 +258,13 @@ Docker 에서만 경로가 맞고(소스 설치·Mac 은 "못 찾음"), 게이�
 게이트웨이 자신의 설정 `PIPER_LEROBOT_DIR` 과 다른 것도 같은 이유다. 컨테이너의 자식 프로세스는 그 변수를
 선언 없이도 물려받는다.
 
-**2안에 아직 없는 것: 프레임 자르기 사본.** 자리는 [idle-trim.md](idle-trim.md) 의 `POST /api/datasets/{id}/trim`
-이다. 그 전까지 episode-trim 은 1안이다.
+**프레임 자르기도 2안이다 (2026-12-17).** `POST /api/datasets/{id}/trim` `{ranges, new_repo_id?, note?}` — 에피소드마다
+남길 프레임 범위(`{에피소드: [첫, 마지막]}`, 원본 `frame_index`·양끝 포함)를 받아 그 밖을 잘라 낸 사본을 만든다. 어디를
+자를지는 플러그인의 규칙이 정하고(episode-trim), 자르기·영상 시각 옮기기·통계·페이즈 라벨·자체 검증은 게이트웨이의
+변환기가 한다([idle-trim.md](idle-trim.md)). `note` 에 규칙과 임계값을 적으면 사본의 표식(`meta/piper_trim.json`)과
+데이터셋 상세에 남고, `by` 는 플러그인 이름으로 게이트웨이가 채운다. episode-trim 은 이 길로 옮긴다 — 1안이 필요한
+이유가 남지 않는다. 앞 정지 규칙은 게이트웨이에도 하나 있다 — `GET /api/datasets/{id}/lead-in`(`datasets.read`)이
+에피소드별 출발과 `/trim` 에 그대로 넘길 `ranges` 를 준다. 플러그인은 그걸 받아 고치거나 자기 규칙으로 바꿔 넘긴다.
 
 ## 6. 실행 환경 — 어디서, 무엇으로 도나
 
