@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -899,3 +900,58 @@ def test_live_arms_lists_state_segments_with_the_registered_role(reg, monkeypatc
 def test_manifest_rejects_duplicate_arm_keys():
     with pytest.raises(Exception, match="arms"):
         P.Manifest(name="x", arms=[{"key": "a"}, {"key": "a"}])
+
+
+# ── 화면 카드 (plugins/README.md "화면 카드") ────────────────────────────────
+
+
+def test_page_cards_only_running_and_matching_page(reg, monkeypatch):
+    from app.core.config import settings
+
+    for n in ("p1", "p2", "p3", "off"):
+        _make(settings.plugins_dir, n)
+    for n in ("p1", "p2", "p3"):
+        asyncio.run(reg.start(n, {}, {"watch": "top"}))
+    now = time.time() + 1
+    kv = {
+        "p1": {"page_card": {"page": "recording", "headline": "다시 찍기"}, "phase": "x", "ts": now},
+        "p2": {"page_card": {"page": "inference", "headline": "다른 화면"}, "ts": now},
+        "p3": {"page_card": None, "ts": now},
+        "off": {"page_card": {"page": "recording", "headline": "꺼진 것"}, "ts": now},
+    }
+
+    class FakeBus:
+        def get_plugin_state(self, name):
+            return kv.get(name)
+
+    monkeypatch.setattr("piper_bus.client.Bus", FakeBus)
+    cards = reg.page_cards("recording")
+    assert cards == [{"name": "p1", "plugin": "p1", "instance": None,
+                      "card": {"page": "recording", "headline": "다시 찍기"}}]
+    assert [c["name"] for c in reg.page_cards("inference")] == ["p2"]
+
+
+def test_page_cards_skip_bus_when_nothing_runs(reg, monkeypatch):
+    def boom():
+        raise AssertionError("도는 플러그인이 없으면 버스에 붙지 않는다")
+
+    monkeypatch.setattr("piper_bus.client.Bus", boom)
+    assert reg.page_cards("recording") == []
+
+
+def test_page_cards_drop_a_card_left_by_the_previous_run(reg, monkeypatch):
+    from app.core.config import settings
+
+    _make(settings.plugins_dir, "p1")
+    asyncio.run(reg.start("p1", {}, {"watch": "top"}))
+    started = reg._runs["p1"].started_at
+    kv = {"page_card": {"page": "recording", "headline": "지난 실행"}, "ts": started - 5}
+
+    class FakeBus:
+        def get_plugin_state(self, name):
+            return kv
+
+    monkeypatch.setattr("piper_bus.client.Bus", FakeBus)
+    assert reg.page_cards("recording") == []
+    kv["ts"] = started + 1          # 이번 실행이 올린 것
+    assert [c["name"] for c in reg.page_cards("recording")] == ["p1"]

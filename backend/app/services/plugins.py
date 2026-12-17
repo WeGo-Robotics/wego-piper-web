@@ -253,6 +253,8 @@ class PluginRegistry:
     def __init__(self) -> None:
         self._owners: dict[str, object] = {}
         self._deps_owners: dict[str, object] = {}
+        #: 화면 카드를 읽는 버스 — 녹화 화면이 2초마다 부르므로 연결을 한 번만 연다
+        self._cards_bus = None
         self._grants: dict[str, Grant] = {}
         self._runs: dict[str, Run] = {}
         # 이 세션에서 한 번이라도 띄운 이름 — 멈춘 뒤 버스의 활동 PID 를 지우려면 알아야 한다
@@ -391,6 +393,33 @@ class PluginRegistry:
 
     def running(self) -> dict[str, int | None]:
         return {n: pm.pid for n, pm in self._owners.items() if not _idle(pm.state)}
+
+    def page_cards(self, page: str) -> list[dict]:
+        """화면 카드 — 도는 플러그인(인스턴스 포함)이 상태 KV 에 올린 `page_card` 중 `page` 가 맞는 것
+        (plugins/README.md "화면 카드"). 녹화 화면이 2초마다 부르므로 가볍게 둔다: 폴더·매니페스트를 훑지 않고
+        버스 연결 하나를 두고 도는 것의 KV 만 읽는다. 모양 검사는 화면이 한다 — 여기서는 `page` 만 거른다.
+        KV 는 프로세스가 끝나도 잠시 남으므로, 이번 실행이 시작되기 전에 올라온 것(지난 실행의 카드)은 버린다."""
+        names = sorted(self.running())
+        if not names:
+            return []
+        if self._cards_bus is None:
+            from piper_bus.client import Bus
+
+            self._cards_bus = Bus()
+        out: list[dict] = []
+        for name in names:
+            try:
+                kv = self._cards_bus.get_plugin_state(name) or {}
+            except Exception:
+                continue
+            run = self._runs.get(name)
+            if run is not None and float(kv.get("ts") or 0) < run.started_at:
+                continue
+            card = kv.get("page_card")
+            if isinstance(card, dict) and card.get("page") == page:
+                base, label = split_instance(name)
+                out.append({"name": name, "plugin": base, "instance": label or None, "card": card})
+        return out
 
     def any_running(self, gpu_only: bool = False) -> bool:
         for n in self.running():
