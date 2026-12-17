@@ -4,7 +4,7 @@ import { useSystemMessage } from '../components/SystemMessages'
 import { api } from '../services/api'
 import { copyText } from '../services/clipboard'
 import { useWebSocket, type WsMessage } from '../hooks/useWebSocket'
-import type { Dataset, DatasetDetail } from '../types/models'
+import type { Dataset, DatasetDetail, LeadIn } from '../types/models'
 import DiskUsageBar from '../components/DiskUsageBar'
 import HubBrowser from '../components/HubBrowser'
 import LogViewer from '../components/LogViewer'
@@ -33,6 +33,8 @@ export default function DatasetsPage({ embedded = false, tab: tabProp, refreshKe
   const [health, setHealth] = useState<Consistency | null>(null)
   const [repairing, setRepairing] = useState(false)
   const [converting, setConverting] = useState(false)
+  // 앞 정지 재기 — 어느 데이터셋의 것인지 같이 둔다(빨리 넘기면 늦게 온 응답이 다른 상세에 붙는다)
+  const [leadIn, setLeadIn] = useState<{ id: string; m: LeadIn } | null>(null)
   const [selectedEpisodes, setSelectedEpisodes] = useState<number[]>([])
   const [editingTask, setEditingTask] = useState<string | null>(null)  // 선택된 에피소드에 적용할 task
   // Hub 업로드
@@ -89,9 +91,24 @@ export default function DatasetsPage({ embedded = false, tab: tabProp, refreshKe
     }
   }
 
+  // 편집 유닛(델타·자르기)이 끝날 때까지 기다린다. 실패면 마지막 로그 세 줄로 던지고, 끝났으면 로그를 돌려준다.
+  // **"안 돌고 있음" 은 성공이 아니다** (EpisodesPage.waitEditDone 과 같은 이유) — 부른 쪽이 사본을 확인한다
+  const waitEditUnit = async (fail: (log: string) => string): Promise<string[]> => {
+    let log: string[] = []
+    for (let i = 0; i < 900; i++) {                         // 최대 15분
+      await new Promise((res) => setTimeout(res, 1000))
+      const st = await api.get<{ state: string; running: boolean; log?: string[] }>('/datasets/edit-status')
+        .catch(() => null)                                   // 게이트웨이 순단만 삼킨다
+      if (!st || st.running) continue
+      log = st.log ?? []
+      if (st.state === 'error') throw new Error(fail(log.slice(-3).join(' / ') || 'journalctl --user -u piper-xfer-edit'))
+      break
+    }
+    return log
+  }
+
   // 델타 변환 — 액션을 관절 이동 변화량으로 바꾼 `<이름>_delta` 사본 (feature/act-delta.md).
-  // 편집 유닛으로 돈다. 끝날 때까지 기다리고 **결과를 확인한다** — "안 돌고 있음" 은 성공이 아니다
-  // (EpisodesPage.waitEditDone 과 같은 이유). 마지막 판정은 사본이 목록에 델타로 떴는가다.
+  // 편집 유닛으로 돈다. 마지막 판정은 사본이 목록에 델타로 떴는가다.
   const handleDelta = async (id: string) => {
     const exists = datasets.some((d) => d.id === `${id}_delta`)
     const ok = await askConfirm(exists
@@ -101,18 +118,7 @@ export default function DatasetsPage({ embedded = false, tab: tabProp, refreshKe
     setConverting(true)
     try {
       const r = await api.post<{ output_id: string }>(`/datasets/${id}/delta`, { force: exists })
-      let log: string[] = []
-      for (let i = 0; i < 900; i++) {                       // 최대 15분
-        await new Promise((res) => setTimeout(res, 1000))
-        const st = await api.get<{ state: string; running: boolean; log?: string[] }>('/datasets/edit-status')
-          .catch(() => null)                                 // 게이트웨이 순단만 삼킨다
-        if (!st || st.running) continue
-        log = st.log ?? []
-        if (st.state === 'error') {
-          throw new Error(t('델타 변환 실패: {log}', { log: log.slice(-3).join(' / ') || 'journalctl --user -u piper-xfer-edit' }))
-        }
-        break
-      }
+      const log = await waitEditUnit((log) => t('델타 변환 실패: {log}', { log }))
       const list = await api.get<Dataset[]>('/datasets')
       setDatasets(list)
       if (!list.some((d) => d.id === r.output_id && d.delta)) {
@@ -123,6 +129,32 @@ export default function DatasetsPage({ embedded = false, tab: tabProp, refreshKe
       handleSelect(r.output_id)
     } catch (e) {
       notifyError(e instanceof Error ? e.message : t('델타 변환 실패'))
+    } finally { setConverting(false) }
+  }
+
+  // 앞 정지 자르기 — 재 둔 범위(`/lead-in`)를 그대로 `/trim` 에 넘긴다 (feature/idle-trim.md).
+  // 꼬리·무출발 에피소드는 안 자른다. 마지막 판정은 사본이 목록에 자른 사본으로 떴는가다.
+  const handleTrimLeadIn = async (id: string, m: LeadIn) => {
+    const out = `${id}_trim`
+    const exists = datasets.some((d) => d.id === out)
+    const what = t('에피소드 {n}개에서 출발 전 정지 {frames}프레임({pct}%)을 잘라 "{out}" 사본을 만듭니다. 출발 앞 {keep}프레임은 남기고, 무출발 {none}개와 꼬리는 그대로 둡니다. 원본은 그대로입니다.', {
+      n: m.episodes_cut, frames: fmt.number(m.cut_frames), pct: m.cut_pct, out, keep: m.params.keep, none: m.no_start.length })
+    const ok = await askConfirm(exists ? `${t('"{id}" 가 이미 있습니다. 지우고 다시 만들까요?', { id: out })}\n\n${what}` : what)
+    if (!ok) return
+    setConverting(true)
+    try {
+      const r = await api.post<{ output_id: string }>(`/datasets/${id}/trim`, { ranges: m.ranges, note: m.note, force: exists })
+      const log = await waitEditUnit((log) => t('앞 정지 자르기 실패: {log}', { log }))
+      const list = await api.get<Dataset[]>('/datasets')
+      setDatasets(list)
+      if (!list.some((d) => d.id === r.output_id && d.trim)) {
+        throw new Error(t('자른 사본이 생기지 않았습니다: {log}', { log: log.slice(-3).join(' / ') || '?' }))
+      }
+      notify({ level: 'info', source: t('데이터셋'),
+               text: t('앞 정지를 자른 사본을 만들었습니다 → {output_id}', { output_id: r.output_id }) })
+      handleSelect(r.output_id)
+    } catch (e) {
+      notifyError(e instanceof Error ? e.message : t('앞 정지 자르기 실패'))
     } finally { setConverting(false) }
   }
 
@@ -170,6 +202,9 @@ export default function DatasetsPage({ embedded = false, tab: tabProp, refreshKe
       const d = await api.get<DatasetDetail>(`/datasets/${id}`)
       setDetail(d)
       setSelectedEpisodes([])
+      // 앞 정지는 뒤에서 잰다 — action 만 읽어 빠르지만 상세가 그걸 기다릴 까닭은 없다
+      setLeadIn(null)
+      api.get<LeadIn>(`/datasets/${id}/lead-in`).then((m) => setLeadIn({ id, m })).catch(() => {})
       // ⚠ 정합성을 **같이** 본다. 이것 없이 목록만 보여주면 "개수는 50인데
       //   목록에 2개" 인 상태가 조용히 지나가고, 사용자는 데이터가 날아간 줄
       //   알고 지운다 — 실제로 그렇게 지워졌다.
@@ -340,6 +375,25 @@ export default function DatasetsPage({ embedded = false, tab: tabProp, refreshKe
                   {t('삭제')}
                 </button>
               </div>
+              {leadIn?.id === detail.id && (
+                // 앞 정지 — 정책의 예측 길이보다 늦게 출발하는 시연이 많으면 자른 사본이 낫다 (feature/idle-trim.md)
+                <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-400">
+                  <span title={t('출발 = 액션이 첫 프레임에서 {th} 눈금 넘게 벗어나, 프레임 간 변화가 {step} 이하인 데까지 되감은 자리 ({rule})', {
+                    th: leadIn.m.params.th, step: leadIn.m.params.step, rule: leadIn.m.params.rule })}>
+                    ⏱ {t('앞 정지 중앙값 {med}초 · p90 {p90}초 · 전체의 {pct}% · 무출발 {none}개', {
+                      med: leadIn.m.lead_median_s ?? '-', p90: leadIn.m.lead_p90_s ?? '-',
+                      pct: leadIn.m.lead_pct, none: leadIn.m.no_start.length })}
+                  </span>
+                  {/* 원본에서만 — 자른 사본을 또 자르지 않고, 델타·목표·구운 사본은 게이트웨이가 받지 않는다(refuse) */}
+                  {!leadIn.m.refuse && !detailEntry?.trim && leadIn.m.episodes_cut > 0 && (
+                    <button onClick={() => void handleTrimLeadIn(detail.id, leadIn.m)} disabled={converting}
+                      title={t('출발 전 정지를 잘라 낸 사본을 만든다 — 영상은 다시 만들지 않는다. 순서는 자르기 → 델타 → 목표 → 굽기')}
+                      className="px-2 py-1 rounded bg-neutral-700 hover:bg-orange-600 text-neutral-300 hover:text-white disabled:opacity-50">
+                      {converting ? t('변환 중…') : `✂ ${t('앞 정지 자르기 (−{pct}%)', { pct: leadIn.m.cut_pct })}`}
+                    </button>
+                  )}
+                </div>
+              )}
               {detailEntry?.delta && (
                 <div className="rounded border border-emerald-700/50 bg-emerald-950/20 p-3 text-xs space-y-1">
                   <p className="text-emerald-300 font-medium">
@@ -352,6 +406,26 @@ export default function DatasetsPage({ embedded = false, tab: tabProp, refreshKe
                   <p className="text-neutral-400">
                     {t('이 데이터로 학습한 체크포인트는 추론할 때 절대 위치로 자동으로 되돌립니다 (로컬 추론만). 한 스텝 변화는 데모에서 나온 최대치로 자릅니다.')}
                   </p>
+                </div>
+              )}
+              {detailEntry?.trim && (
+                // 자른 사본 — 무엇을 얼마나 잘랐나. 범위를 만든 쪽(화면·플러그인 규칙)이 메모를 남긴다 (feature/idle-trim.md)
+                <div className="rounded border border-orange-700/50 bg-orange-950/20 p-3 text-xs space-y-1">
+                  <p className="text-orange-300 font-medium">
+                    ✂ {t('잘라 낸 사본 — 에피소드 {n}/{total}개, 프레임 {before} → {after} (−{pct}%)', {
+                      n: detailEntry.trim.episodes_trimmed ?? '?',
+                      total: detailEntry.trim.episodes_total ?? '?',
+                      before: detailEntry.trim.frames_before ?? '?',
+                      after: detailEntry.trim.frames_after ?? '?',
+                      pct: detailEntry.trim.removed_pct ?? '?',
+                    })}
+                  </p>
+                  <p className="text-neutral-400">
+                    {t('원본: {source}', { source: detailEntry.trim.source ?? '?' })}
+                    {detailEntry.trim.by && ` · ${detailEntry.trim.by === 'web' ? t('화면에서') : t('플러그인 {name}', { name: detailEntry.trim.by })}`}
+                    {detailEntry.trim.made_at && ` · ${detailEntry.trim.made_at}`}
+                  </p>
+                  {detailEntry.trim.note && <p className="text-neutral-400 whitespace-pre-wrap">{detailEntry.trim.note}</p>}
                 </div>
               )}
               {detailEntry?.scene && (

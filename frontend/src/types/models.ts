@@ -146,6 +146,8 @@ export type Dataset = {
   baked?: BakedInfo | null
   /** 액션을 관절 이동 변화량으로 바꾼 사본이면 그 근거 (backend dataset_scanner.delta_info). 원본이면 null. */
   delta?: DeltaInfo | null
+  /** 에피소드 앞뒤를 잘라 낸 사본이면 그 근거 (backend dataset_scanner.trim_info, feature/idle-trim.md). 원본이면 null. */
+  trim?: TrimInfo | null
   /** 시뮬로 모았으면 **어느 세계에서** 모았는지 (meta/piper_scene.json). 실기면 없다. */
   scene?: { id: string; name: string; objects: number } | null
   /** 시나리오 녹화 결과 요약 (meta/piper_scenario_log.jsonl). 시나리오 없이 찍었으면 없다.
@@ -162,6 +164,46 @@ export type DeltaInfo = {
   clamp: Record<string, number | null>
   /** 추종 지연 ε 평균 (학습 기준 a[t−1] 과 추론 기준 s[t] 의 차이) */
   lag: Record<string, number>
+}
+
+export type TrimInfo = {
+  source: string | null
+  frames_before?: number | null
+  frames_after?: number | null
+  removed_pct?: number | null
+  episodes_trimmed?: number | null
+  episodes_total?: number | null
+  /** 누가 잘랐나 — `web` 이면 화면, 아니면 플러그인 이름 */
+  by?: string | null
+  note?: string | null
+  made_at?: string | null
+  /** 표식을 읽지 못했다 */
+  broken?: boolean
+}
+
+/** 앞 정지 재기 — `GET /api/datasets/{id}/lead-in` (backend app/services/lead_in.py, feature/idle-trim.md) */
+export type LeadIn = {
+  params: { th: number; step: number; keep: number; rule: string }
+  fps: number | null
+  episodes_total: number
+  frames: number
+  /** 출발 프레임의 중앙값·p90 (초). 전부 무출발이면 null */
+  lead_median_s: number | null
+  lead_p90_s: number | null
+  /** 출발 전 정지가 전체 프레임에서 차지하는 비율 */
+  lead_pct: number
+  /** 첫 프레임에서 끝까지 안 떠난 에피소드 — 자르지 않는다 */
+  no_start: number[]
+  episodes_cut: number
+  cut_frames: number
+  cut_pct: number
+  /** `/trim` 에 그대로 넘길 남길 범위 */
+  ranges: Record<string, [number, number]>
+  /** 표식에 남길 규칙 표기 */
+  note: string
+  episodes: { episode: number; length: number; start: number | null; cut: number }[]
+  /** `/trim` 이 이 데이터셋을 받지 않는 이유 (델타·목표·구운 사본, v3 아님) */
+  refuse: string | null
 }
 
 export type BakedInfo = {

@@ -56,10 +56,11 @@ SCOPES: Final[dict[str, tuple[Rule, ...]]] = {
     "plugins.read": (("GET", "/api/plugins"), ("GET", "/api/plugins/")),
     # 데이터셋 — 읽기 전부(목록·상세·에피소드 표·영상·편집 상태)
     "datasets.read": (("GET", "/api/datasets"), ("GET", "/api/datasets/")),
-    # 데이터셋 사본 만들기 — 둘 다 편집 유닛으로 돌아 `DATASET_EDIT` 잠금을 건다(녹화·추론과 배타).
+    # 데이터셋 사본 만들기 — 셋 다 편집 유닛으로 돌아 `DATASET_EDIT` 잠금을 건다(녹화·추론과 배타).
     # 플러그인이 부르면 **사본만** 된다 — 원본을 고치는 편집·덮어쓰기는 라우터가 거절한다(routers/datasets.py).
     # 업로드·삭제·task 고치기·hf-cli 는 열지 않는다
-    "datasets.write": (("POST", "/api/datasets/*/edit"), ("POST", "/api/datasets/*/delta")),
+    "datasets.write": (("POST", "/api/datasets/*/edit"), ("POST", "/api/datasets/*/delta"),
+                       ("POST", "/api/datasets/*/trim")),
 }
 
 #: REST 가 아닌 선언 — 이름 → 화면·`describe` 가 보이는 설명. 경로를 하나도 열지 않는다.

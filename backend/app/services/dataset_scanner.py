@@ -122,6 +122,7 @@ def _scan_hub_datasets(datasets_dir: Path) -> list[dict]:
             # 붙여서, 허브 쪽 구운 사본은 편집기의 읽기 전용 잠금도 [델타 변환] 버튼 숨김도 안 걸렸다
             "baked": baked_info(snapshot),
             "delta": delta_info(snapshot),
+            "trim": trim_info(snapshot),
             "notes": _notes(snapshot),
             "scene": _scene(snapshot),
             # 허브로 받은 것도 사이드카가 같이 온다 — 보낸 쪽의 미결이 여기서도 보여야 한다
@@ -160,6 +161,7 @@ def _scan_lerobot_datasets(lerobot_dir: Path) -> list[dict]:
                 "created": _created_at(ds_dir, info_path),
                 "baked": baked_info(ds_dir),
                 "delta": delta_info(ds_dir),
+                "trim": trim_info(ds_dir),
                 "notes": _notes(ds_dir),
                 "scene": _scene(ds_dir),
                 "scenario": _scenario(ds_dir),
@@ -171,6 +173,46 @@ def _scan_lerobot_datasets(lerobot_dir: Path) -> list[dict]:
 # 굽기가 남긴 것이다 — 그 사본도 구운 사본이다. 백엔드는 정책 패키지를 import 하지 않으므로
 # 이름을 여기 다시 적는다 (backend/tests/test_custom_policies_contract.py 가 대조).
 BAKE_META_FILES = ("stage_bake.json", "act_aux.json")
+
+
+#: 프레임 자르기(`lerobot_policy_piper.trim`)가 사본에 남기는 표식 — 이름은 변환기와 같아야 한다
+#: (backend/tests/test_dataset_trim.py 가 대조)
+TRIM_META_FILE = "piper_trim.json"
+
+
+def trim_info(ds_path: Path, full: bool = False) -> dict | None:
+    """프레임을 잘라 낸 사본이면 그 근거 (feature/idle-trim.md). 원본이면 None.
+
+    목록에는 요약만 싣는다 — 에피소드별 범위(`episodes`)는 에피소드 수만큼 커서 상세(`full`)에만.
+    """
+    p = ds_path / "meta" / TRIM_META_FILE
+    if not p.is_file():
+        return None
+    try:
+        meta = json.loads(p.read_text())
+    except Exception:
+        return {"source": None, "broken": True}
+    out = {k: meta.get(k) for k in ("source_repo_id", "frames_before", "frames_after", "removed_pct",
+                                    "episodes_trimmed", "episodes_total", "by", "note", "made_at")}
+    out["source"] = out.pop("source_repo_id")
+    if full:
+        out["episodes"] = meta.get("episodes") or {}
+    return out
+
+
+def episode_lengths(ds_path: Path) -> dict[int, int]:
+    """에피소드 → 프레임 수 (에피소드 표의 `length`). 읽지 못하면 빈 dict."""
+    rows = _read_meta_table(ds_path / "meta" / "episodes.jsonl", ds_path / "meta" / "episodes")
+    out = {}
+    for r in rows:
+        ep = r.get("episode_index", r.get("index"))
+        if ep is None:
+            continue
+        try:
+            out[int(ep)] = int(r["length"])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
 
 
 def delta_info(ds_path: Path) -> dict | None:
@@ -382,6 +424,8 @@ def get_dataset(dataset_id: str) -> dict | None:
         # 새 바이트를 읽어 디코드 오류가 난다(실기 2026-10-29, 마지막 에피소드를 지운 뒤 앞의
         # 에피소드들이 재생 안 됨). info.json 은 영상을 다 쓴 **뒤에** 갱신된다.
         "rev": info_path.stat().st_mtime_ns if info_path else 0,
+        # 자른 사본이면 원본과 에피소드별 남긴 범위 — 비교 화면(플러그인)이 원본을 찾는 자리
+        "trim": trim_info(ds_path, full=True),
     }
 
 

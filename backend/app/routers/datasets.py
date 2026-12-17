@@ -5,11 +5,11 @@ import re
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-from app.core.cli_mapping import build_delta_args, build_edit_dataset_args
+from app.core.cli_mapping import build_delta_args, build_edit_dataset_args, build_trim_args
 from app.core.config import settings
 from app.services.dataset_scanner import (
     scan_datasets,
@@ -19,6 +19,8 @@ from app.services.dataset_scanner import (
     find_dataset_path,
     baked_info,
     delta_info,
+    episode_lengths,
+    TRIM_META_FILE,
 )
 from app.services.dataset_jobs import edit_pm as _edit_pm, upload_pm as _upload_pm
 import asyncio
@@ -422,6 +424,31 @@ async def dataset_repair_index(dataset_id: str, apply: bool = False):
     return out
 
 
+@router.get("/{dataset_id:path}/lead-in")
+async def dataset_lead_in(
+    dataset_id: str,
+    th: float = Query(3.0, gt=0, le=10000, description="출발 — 첫 프레임 대비 편차(눈금)가 이보다 크면"),
+    step: float = Query(0.3, ge=0, le=10000, description="되감기 — 프레임 간 변화가 이 이하인 데까지"),
+    keep: int = Query(2, ge=0, le=1000, description="출발 앞에 남길 프레임"),
+):
+    """앞 정지를 잰다 — 에피소드별 출발 프레임 · 요약 · `/trim` 에 그대로 넘길 `ranges` · 표식 메모(`note`).
+
+    아무것도 쓰지 않는다. parquet 의 `action` 만 읽는다. 규칙은 app/services/lead_in.py (feature/idle-trim.md).
+    `refuse` 가 있으면 `/trim` 이 이 데이터셋을 받지 않는다 — 재는 것은 그래도 된다.
+    """
+    from app.services.lead_in import measure
+
+    ds = find_dataset_path(dataset_id)
+    if ds is None:
+        raise HTTPException(404, "Dataset not found")
+    try:
+        out = await asyncio.to_thread(measure, ds, th, step, keep)
+    except (FileNotFoundError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    out["refuse"] = _trim_refusal(ds)
+    return out
+
+
 # ⚠ **아래 catch-all 보다 위에 있어야 한다** — 같은 메서드의 `:path` 가 먼저
 #   등록되면 위 경로들이 전부 상세 응답으로 먹힌다 (`/upload-status` 전례).
 @router.get("/{dataset_id:path}")
@@ -526,6 +553,106 @@ async def convert_to_delta(dataset_id: str, body: DeltaRequest, request: Request
     args = build_delta_args(str(ds), str(out), force=body.force)
     await _edit_pm.start(args)
     return {"status": "started", "output_id": f"{dataset_id}_delta", "command": args}
+
+
+def _trim_refusal(ds: Path) -> str | None:
+    """이 데이터셋을 `/trim` 이 받지 않는 이유. 받으면 None — `/lead-in` 이 화면에 미리 알린다.
+
+    델타·목표·구운 사본은 첫 프레임에 묶인 값이 있다(델타의 `a[0] − s[0]`, 목표 라벨). 순서는 자르기 → 델타 → 목표 → 굽기.
+    """
+    from app.services.target_input import DATASET_META as TARGET_META
+
+    if delta_info(ds) is not None or baked_info(ds) is not None or (ds / "meta" / TARGET_META).is_file():
+        return "델타·목표·구운 사본은 자르지 않습니다 — 원본을 자른 뒤 그 사본으로 만듭니다"
+    try:
+        version = str(json.loads((ds / "meta" / "info.json").read_text()).get("codebase_version", ""))
+    except (OSError, ValueError):
+        version = ""
+    if not version.startswith("v3"):
+        return f"LeRobot v3 데이터셋만 자릅니다 (이 데이터셋: {version or '?'})"
+    return None
+
+
+class TrimRequest(BaseModel):
+    # {에피소드: [남길 첫 프레임, 남길 마지막 프레임]} — 원본 frame_index, 양끝 포함. 적지 않은 에피소드는 통째로 남는다
+    ranges: dict[str, list[int]]
+    new_repo_id: str | None = None     # 기본 `<id>_trim`
+    force: bool = False                # 이전 자르기 결과물이면 지우고 다시 (사람만)
+    note: str = ""                     # 표식에 남길 규칙·근거
+
+
+#: 표식에 남기는 메모의 상한 — 인자로 유닛에 넘어간다
+_TRIM_NOTE_MAX = 2000
+#: 범위 JSON 의 상한 — 인자 하나로 유닛에 넘어간다(리눅스 MAX_ARG_STRLEN 128KiB). 에피소드 약 6천 개
+_TRIM_RANGES_MAX = 100_000
+
+
+@router.post("/{dataset_id:path}/trim")
+async def trim_dataset(dataset_id: str, body: TrimRequest, request: Request):
+    """에피소드마다 남길 프레임 범위를 받아 그 밖을 잘라 낸 사본을 만든다 (feature/idle-trim.md).
+
+    어디를 자를지는 부르는 쪽이 정한다 — 화면·플러그인(episode-trim)·앞 정지 자동 규칙이 범위를 만들고, 이 길은
+    받은 범위를 그대로 자른다. 영상은 다시 만들지 않는다(시각만 옮기고 링크). 데이터셋 편집 유닛으로 돈다 —
+    상태는 `/edit-status`. 델타처럼 바로 알 수 있는 거절은 유닛을 띄우기 전에 여기서 한다(변환기도 같은 검사를 한다).
+    플러그인은 `force` 를 못 한다 — 지우는 것은 사람의 행위다 (feature/plugins.md §5-1).
+    """
+    plugin = _plugin(request)
+    if body.force and plugin:
+        raise HTTPException(403, "플러그인은 있는 사본을 지우고 다시 만들 수 없습니다 — force 는 화면에서 사람이 합니다")
+    require_idle(Activity.DATASET_EDIT)
+    ds = find_dataset_path(dataset_id)
+    if ds is None:
+        raise HTTPException(404, "Dataset not found")
+    why = _trim_refusal(ds)
+    if why:
+        raise HTTPException(400, why)
+
+    # 범위 — 에피소드 표에 대 본다. 변환기도 다시 보지만, 유닛을 띄운 뒤의 실패는 로그에만 남는다
+    lengths = episode_lengths(ds)
+    ranges: dict[int, tuple[int, int]] = {}
+    bad: list[str] = []
+    for key, rng in body.ranges.items():
+        try:
+            ep, (first, last) = int(key), (int(x) for x in rng)
+        except (TypeError, ValueError):
+            bad.append(f"{key}(모양)")
+            continue
+        if ep not in lengths:
+            bad.append(f"{key}(없음)")
+        elif not 0 <= first <= last < lengths[ep]:
+            bad.append(f"{key}([{first}, {last}] / 길이 {lengths[ep]})")
+        else:
+            ranges[ep] = (first, last)
+    if bad:
+        raise HTTPException(400, f"범위가 맞지 않습니다: {', '.join(bad[:10])} — 에피소드마다 [첫 프레임, 마지막 프레임], 0 ≤ 첫 ≤ 마지막 < 길이")
+    if not ranges:
+        raise HTTPException(400, "자를 에피소드가 없습니다")
+    if len(body.note) > _TRIM_NOTE_MAX:
+        raise HTTPException(400, f"메모가 너무 깁니다 ({len(body.note)}자 > {_TRIM_NOTE_MAX}자)")
+
+    # 사본 자리 — **늘 LeRobot 캐시의 `<org>/<이름>`** (델타와 같은 이유, lerobot_policy_piper.bake.default_output)
+    out_id = body.new_repo_id or f"{dataset_id}_trim"
+    if not _REPO_ID.fullmatch(out_id) or ".." in out_id:
+        raise HTTPException(400, f"사본 이름이 맞지 않습니다: {out_id} — 'org/name' 꼴, 영문·숫자·_·.·- 만")
+    if out_id == dataset_id:
+        raise HTTPException(400, "원본과 같은 이름으로는 만들 수 없습니다 — 원본은 고치지 않습니다")
+    out = settings.lerobot_dir / out_id
+    taken = out.exists() or find_dataset_path(out_id) is not None
+    if taken and not body.force:
+        raise HTTPException(409, f"{out_id} 가 이미 있습니다 — 덮어쓰지 않습니다")
+    if taken and not (out / "meta" / TRIM_META_FILE).is_file():
+        raise HTTPException(409, f"{out_id} 는 자르기 결과물이 아닙니다 — force 로도 지우지 않습니다")
+
+    before = sum(lengths.values())
+    after = before - sum(lengths[e] - (b - a + 1) for e, (a, b) in ranges.items())
+    args = build_trim_args(str(ds), str(out), ranges, force=body.force, note=body.note, by=plugin or "web")
+    if len(args[args.index("--ranges") + 1]) > _TRIM_RANGES_MAX:
+        raise HTTPException(400, f"한 번에 넘길 수 있는 범위를 넘었습니다 (에피소드 {len(ranges)}개) — 나눠서 자르세요")
+    if plugin:
+        logger.info("플러그인 %s 가 데이터셋 자르기: %s → %s (에피소드 %d개)", plugin, dataset_id, out_id, len(ranges))
+    await _edit_pm.start(args)
+    return {"status": "started", "output_id": out_id, "episodes_trimmed": len(ranges),
+            "frames_before": before, "frames_after": after, "command": args}
 
 
 class UpdateTaskRequest(BaseModel):
