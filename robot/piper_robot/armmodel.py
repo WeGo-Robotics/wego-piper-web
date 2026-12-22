@@ -274,3 +274,20 @@ class ArmModel:
     def home(self) -> np.ndarray:
         """시드가 없을 때의 출발점. 한계의 가운데다 — 어느 가지에도 안 치우친다."""
         return self.limits.mean(axis=1)
+
+
+def use_baked(name: str, folder: Path | None) -> None:
+    """이 프로세스가 쓰는 시연 사전과 길 모델을 `folder` 의 것으로 바꾼다. `None` 이면 실려 온 것으로 돌아간다.
+
+    `load` 가 돌려주는 공유 모델에 바로 걸린다. 그 전에 `with_tool` 로 만들어 둔 사본은 옛 사전을 들고 있다 — 길 모델은
+    길을 만들 때마다 찾으므로 바뀐다. 섞여도 끝점은 수치해가 맞춘다.
+    """
+    from piper_robot import goaltraj
+
+    if folder is None:
+        ikprior._FROM.pop(name, None)
+    else:
+        ikprior._FROM[name] = Path(folder)
+    goaltraj.load.cache_clear()
+    m = ArmModel.load(name)
+    m.prior = ikprior.load(name, m.geom)

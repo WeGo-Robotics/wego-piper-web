@@ -91,6 +91,7 @@ while read -r f; do
   [ -z "$f" ] && continue
   case "$f" in
     backend/*|wrapper/*|policies/*|custom_policies/*|phase/*|vendor/*) need_backend=1 ;;
+    tools/ik_probe.py|tools/build_ik_prior.py|tools/build_goal_traj.py|.dockerignore) need_backend=1 ;;   # 길 모델을 굽는 도구는 이미지에 들어간다
   esac
   case "$f" in
     frontend/*) need_frontend=1 ;;

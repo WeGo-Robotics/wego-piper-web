@@ -40,7 +40,7 @@ WIDTH, LAYERS, BATCH = 512, 4, 2048
 CELL_M, CELL_ROT_M = 0.020, 0.052
 
 
-def fit(q: np.ndarray, steps: int, threads: int) -> dict:
+def fit(q: np.ndarray, steps: int, threads: int, what: str, prog: ik_probe.Progress) -> dict:
     """말단 자세 → 관절(한계로 −1~1). 매 걸음 시연 반, 한계 안 균등 표본 반."""
     import torch
     from torch import nn
@@ -61,7 +61,7 @@ def fit(q: np.ndarray, steps: int, threads: int) -> dict:
                 torch.tensor((a - mid) / half, dtype=torch.float32))
 
     X, Y = pair(q)
-    for _ in range(steps):
+    for step in range(steps):
         i = torch.randint(0, len(X), (BATCH,))
         x, y = pair(rng.uniform(lo, hi, (BATCH, 6)))
         loss = nn.functional.smooth_l1_loss(net(torch.cat([X[i], x])), torch.cat([Y[i], y]), beta=0.02)
@@ -69,6 +69,10 @@ def fit(q: np.ndarray, steps: int, threads: int) -> dict:
         loss.backward()
         opt.step()
         sched.step()
+        if step % 100 == 99:
+            prog.loss(what, step + 1, loss.item())
+            if what == "ship":
+                prog.at(step + 1, steps)
     lin = [x for x in net if isinstance(x, nn.Linear)]
     out = {"layers": LAYERS, "mid": mid, "half": half}
     for i, x in enumerate(lin):
@@ -127,7 +131,7 @@ def measure(ex, label: str, z: dict, now: np.ndarray, goal: np.ndarray, jobs: in
               f"  반복 중앙/p95 {p(r[:, c + 2], 50, 95)}  ms 중앙/p95/p99 {p(r[:, c + 3], 50, 95, 99)}"
               f"  지금에서 가장 많이 도는 관절 중앙/p95 {p(r[:, c + 4][r[:, c] > 0], 50, 95)}°")
     return {"n": len(goal), "ok": round(float(r[:, 5].mean()), 4), "same": round(float(r[:, 6].mean()), 4),
-            "iters_p50": float(np.median(r[:, 7])), "ms_p95": round(float(np.percentile(r[:, 8], 95)), 1),
+            "iters_p50": float(np.median(r[:, 7])), "iters_p95": round(float(np.percentile(r[:, 7], 95))), "ms_p95": round(float(np.percentile(r[:, 8], 95)), 1),
             "seed_mm_p50": round(float(np.median(r[:, 10])), 1), "familiarity_p95": round(float(np.percentile(r[:, 12], 95)))}
 
 
@@ -138,26 +142,34 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=6000)
     ap.add_argument("-n", type=int, default=2000, help="검증 표본 수 (묶음마다)")
     ap.add_argument("--workers", type=int, default=max((os.cpu_count() or 2) // 2, 2))
+    ap.add_argument("--request", type=Path, help="고른 데이터셋 (화면이 쓴다)")
+    ap.add_argument("--progress", type=Path, help="진행을 남길 폴더")
+    ap.add_argument("--keep", type=Path, help="검증용 사전도 여기에 trial_prior.npz 로 남긴다 — build_goal_traj --prior 가 쓴다")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
 
-    s, names = ik_probe.load(a.root, skip=NOT_DEMOS)
+    s, names = ik_probe.load(a.root, skip=NOT_DEMOS, **ik_probe.request(a.request))
     q, held = s["q"], s["held"]
     rng = np.random.default_rng(0)
     eps = np.unique(s["ep"])
-    out10 = np.isin(s["ep"], rng.choice(eps, len(eps) // 10, replace=False))
+    out10 = np.isin(s["ep"], rng.choice(eps, max(len(eps) // 10, 1), replace=False))
+    prog = ik_probe.Progress(a.progress, "prior")
 
     with ProcessPoolExecutor(a.workers) as ex:
         t = time.time()
-        jobs = [ex.submit(fit, q[k], a.steps, max(a.workers // 2, 1)) for k in (~held, ~out10)]
+        jobs = [ex.submit(fit, q[k], a.steps, max(a.workers // 2, 1), what, prog)
+                for what, k in (("trial", ~held), ("ship", ~out10))]
         trial, final = (j.result() for j in jobs)
         print(f"배움 {time.time() - t:.0f}초")
-        probe_q = q[rng.choice(np.flatnonzero(out10), 200, replace=False)]
+        probe_q = q[rng.choice(np.flatnonzero(out10), min(200, int(out10.sum())), replace=False)]
         meta = {"baked": datetime.date.today().isoformat(), "frames": int((~out10).sum()), "episodes": len(eps),
                 "datasets": names}
         trial = pack(trial, q[~held], probe_q, meta)
         final = pack(final, q[~out10], probe_q, meta)
         print(f"앵커 {len(final['anchors']):,}칸")
+        if a.keep:
+            a.keep.mkdir(parents=True, exist_ok=True)
+            np.savez(a.keep / "trial_prior.npz", **trial)
 
         m = ArmModel.load("piper")
         far = rng.uniform(*m.limits.T, (4 * a.n, 6))

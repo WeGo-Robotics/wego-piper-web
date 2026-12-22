@@ -42,22 +42,24 @@ HELD = {"wego-mink/singlearm_apple_random", "wego-hansu/two_arm_bolt_2", "wego-h
         "wego-hansu/sim_two_box", "wego-hansu/yeonwonju-0709-team4"}
 
 
-def load(root: str, skip: tuple[str, ...] = ()) -> tuple[dict, list[str]]:
-    """데이터셋 → `q`(라디안) · `ep`(데이터셋·팔·에피소드마다 다른 번호) · `held` · `fps` · `grip`(0~100) 와 쓴 데이터셋 이름.
+def load(root: str, skip: tuple[str, ...] = (), sets: dict[str, str] | None = None,
+         hold: set[str] = HELD) -> tuple[dict, list[str]]:
+    """데이터셋 → `q`(라디안) · `ep`(데이터셋·팔·에피소드마다 다른 번호) · `held` · `fps` 와 쓴 데이터셋 이름.
 
-    `skip` 은 이름에 들어 있으면 뺄 글자들이다.
+    `skip` 은 이름에 들어 있으면 뺄 글자들이다. `sets`(이름 → 폴더)를 주면 뿌리를 훑지 않고 그것만 읽는다.
+    `hold` 는 `held` 로 표시할 데이터셋 — 하나도 없으면 에피소드 다섯에 하나를 표시한다.
     """
     import pyarrow.parquet as pq
 
     cal = np.array([JOINT_CALIBRATION[j] for j in K.ARM_JOINTS], float)
-    out: dict[str, list] = {"q": [], "ep": [], "held": [], "fps": [], "grip": []}
+    out: dict[str, list] = {"q": [], "ep": [], "held": [], "fps": []}
     seen, used, base, copies = set(), [], 0, 0
-    for info_p in sorted(glob.glob(f"{root}/*/*/meta/info.json")):
-        d = os.path.dirname(os.path.dirname(info_p))
-        name = os.path.relpath(d, root)
-        if any(x in name for x in skip):
-            continue
-        info = json.load(open(info_p))
+    if sets is None:
+        dirs = [os.path.dirname(os.path.dirname(p)) for p in glob.glob(f"{root}/*/*/meta/info.json")]
+        sets = {os.path.relpath(d, root): d for d in dirs}
+        sets = {n: d for n, d in sets.items() if not any(x in n for x in skip)}
+    for name, d in sorted(sets.items()):
+        info = json.load(open(f"{d}/meta/info.json"))
         feat = info["features"].get("observation.state") or {}
         dim = (feat.get("shape") or [0])[0]
         if "piper" not in str(info.get("robot_type", "")) or dim < 7:
@@ -67,7 +69,7 @@ def load(root: str, skip: tuple[str, ...] = ()) -> tuple[dict, list[str]]:
             try:
                 t = pq.read_table(f, columns=["observation.state", "episode_index"])
             except Exception as e:
-                print(f"  못 읽음 {os.path.relpath(f, root)} ({type(e).__name__})")
+                print(f"  못 읽음 {name}/{os.path.relpath(f, d)} ({type(e).__name__})")
                 continue
             st.append(np.stack(t["observation.state"].to_numpy(zero_copy_only=False)).astype(float))
             ep.append(t["episode_index"].to_numpy())
@@ -84,16 +86,43 @@ def load(root: str, skip: tuple[str, ...] = ()) -> tuple[dict, list[str]]:
         for off in (0, 7) if two else (0,):
             raw = cal[:, 0] + (st[:, off:off + 6] + 100.0) / 200.0 * (cal[:, 1] - cal[:, 0])
             out["q"].append(np.radians(raw / K.MILLIDEG_PER_DEG))
-            out["grip"].append(st[:, off + 6])
             out["ep"].append(base + ep)
-            out["held"].append(np.full(len(ep), name in HELD))
+            out["held"].append(np.full(len(ep), name in hold))
             out["fps"].append(np.full(len(ep), float(info["fps"])))
             base += int(ep.max()) + 1
     if not out["q"]:
         sys.exit(f"PIPER 데이터셋이 없습니다: {root}")
     s = {k: np.concatenate(v) for k, v in out.items()}
+    if not s["held"].any():
+        s["held"] = s["ep"] % 5 == 0
     print(f"표본 {len(s['q']):,} 팔·프레임 · 데이터셋 {len(seen)}개 (사본 {copies}개 제외) · 에피소드·팔 {base:,}")
     return s, used
+
+
+class Progress:
+    """굽는 도구가 어디까지 왔나를 파일로 남긴다 — 화면(feature/ai-ik-solver.md §5-6)이 읽는다. 폴더가 없으면 아무것도 안 한다."""
+
+    def __init__(self, folder: Path | None, stage: str) -> None:
+        self.dir, self.stage = folder, stage
+
+    def at(self, done: int, total: int) -> None:
+        if self.dir:
+            tmp = self.dir / f"progress.{os.getpid()}"
+            tmp.write_text(json.dumps({"stage": self.stage, "done": done, "total": total}))
+            tmp.replace(self.dir / "progress.json")
+
+    def loss(self, what: str, step: int, value: float) -> None:
+        if self.dir:
+            with open(self.dir / "curve.jsonl", "a") as f:
+                f.write(json.dumps({"stage": self.stage, "what": what, "step": step, "loss": round(value, 5)}) + "\n")
+
+
+def request(path: Path | None) -> dict:
+    """화면이 고른 것 — `load` 에 넘길 `sets` · `hold`. 안 주면 뿌리 전부다."""
+    if path is None:
+        return {}
+    r = json.loads(path.read_text())
+    return {"sets": r["datasets"], "hold": set(r["held"])}
 
 
 def pairs(s: dict, n: int, rng) -> tuple[np.ndarray, np.ndarray]:

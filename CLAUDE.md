@@ -115,6 +115,7 @@ C4 3계층 다이어그램: [docs/architecture-c4.drawio](docs/architecture-c4.d
 | `POST /api/auth/login` · `/logout` | 세션 쿠키 발급·삭제 ([feature/gateway-auth.md](feature/gateway-auth.md)) |
 | `PUT`·`DELETE /api/auth/password` | 로그인 켜기·바꾸기·끄기 (끄는 것도 지금 비밀번호가 필요) |
 | `/api/ext/v1/*` | 외부 제어 API — 미션·상태·heartbeat·E-stop ([feature/external-api.md](feature/external-api.md)). `PIPER_API_TOKEN` Bearer 필수, 미설정이면 503 |
+| `/api/goal-models/*` | 길 모델 — 팔이 먼 목표까지 가는 길을 데이터셋에서 굽고(유닛 `piper-goal-bake`, GPU 20~30분), 검증·확인하고, 쓰는 것을 바꾼다 ([feature/ai-ik-solver.md](feature/ai-ik-solver.md) §5-6). 화면은 `/goal-models`. 팔을 움직이지 않는다 |
 | `/api/phase/*` | 작업 단계(phase) 분석·라벨·신호 (분류기 자체는 `python -m piper_phase` 로 단독 실행 가능) |
 | `GET /api/datasets/{id}/episodes/{ep}/frames/{cam}/{i}` | 디코딩 캐시 프레임 (에피소드 뷰어) |
 | `GET /api/datasets/{id}/videos/{cam}/{chunk}/{file}` | chunk mp4 Range 서빙 (뷰어 동영상 모드) |

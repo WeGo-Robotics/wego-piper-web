@@ -26,7 +26,10 @@ backend/data
 
 # 문서/스크립트 (이미지에 불필요)
 docs
-tools
+tools/*
+!tools/ik_probe.py
+!tools/build_ik_prior.py
+!tools/build_goal_traj.py
 *.md
 !vendor/**/README.md
 # ⚠ ultralytics 가중치(AGPL). 실수로 이미지에 실려 배포되던 것을 막는다.

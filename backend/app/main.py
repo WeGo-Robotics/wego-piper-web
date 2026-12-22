@@ -26,7 +26,7 @@ from app.routers import (
     activity, alignment, auth, cameras, cloud, datasets, debug_logs, devices, encoder, estop,
     eval_log, external, health, hub, inference, logs, models, params, phase,
     policies, policy_server, presets, recording, robots, system, training, vision,
-    ws, detector_train, plugins, plugin_ui, extensions,
+    ws, detector_train, plugins, plugin_ui, extensions, goal_models,
     web_leader, pose_leader, sim_scenes, sim_assets, sim_demo, weval, agent_chat, scenario,
 )
 
@@ -39,7 +39,7 @@ ROUTERS = [
     health, ws, estop, params, models, datasets, hub, inference, eval_log,
     robots, cameras, logs, debug_logs, training, recording, policy_server, system,
     encoder, activity, policies, presets, phase, devices, vision, detector_train,
-    plugins, plugin_ui, extensions, external, alignment, cloud, auth,
+    plugins, plugin_ui, extensions, external, alignment, cloud, auth, goal_models,
     web_leader, pose_leader, sim_scenes, sim_assets, sim_demo, weval, agent_chat, scenario,
 ]
 from app.services.estop_bridge import estop_bridge
@@ -216,6 +216,9 @@ async def lifespan(app: FastAPI):
             logger.info("Weight eval reattached")
     except Exception as e:
         logger.warning("Weight eval restore failed: %s", e)
+    from app.services import goal_models as goal_model_records
+    if goal_model_records.restore():
+        logger.info("Path model bake reattached")
     # 장치 사라짐 감시. **주기적으로 장치를 열거하지 않는다** — `/dev/shm` 을
     # 훑어 발행이 끊겼는지만 본다(세그먼트 = 임대권). RPC 도 안 타므로 2초 주기가 싸다.
     watch_task = asyncio.create_task(_watch_devices())

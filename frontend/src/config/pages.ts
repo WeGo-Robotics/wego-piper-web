@@ -20,12 +20,16 @@ import EncoderProbePage from '../pages/EncoderProbePage'
 import LogsPage from '../pages/LogsPage'
 import SettingsPage from '../pages/SettingsPage'
 import ScenePage from '../pages/ScenePage'
+import GoalModelsPage from '../pages/GoalModelsPage'
+import GoalModelNewPage from '../pages/GoalModelNewPage'
 import { msg } from '../i18n'
 
 // 추론 분석은 Plotly를 포함하므로 lazy 로드해 메인 번들에서 코드 분리
 const DebugLogsPage = lazy(() => import('../pages/DebugLogsPage'))
 // 에피소드 뷰어도 같은 이유 (신호 그래프 = Plotly)
 const EpisodesPage = lazy(() => import('../pages/EpisodesPage'))
+// 길 모델 기록도 같은 이유 (손실 곡선 = Plotly)
+const GoalModelPage = lazy(() => import('../pages/GoalModelPage'))
 // 조종 창 — 별도 브라우저 창(window.open)으로만 연다. 사이드바엔 없다 (feature/web-leader.md §5)
 const TeleopWindowPage = lazy(() => import('../pages/TeleopWindowPage'))
 const ScenarioGuidePage = lazy(() => import('../pages/ScenarioGuidePage'))
@@ -108,6 +112,19 @@ export const pages: PageEntry[] = [
     icon: '🧱',
     card: true,
   },
+  // 팔이 먼 목표까지 가는 길 (feature/ai-ik-solver.md §5-6). 과제마다 배우는 정책이 아니라 팔 하나에 하나라 장치 묶음이다
+  {
+    path: '/goal-models',
+    label: msg('길 모델'),
+    description: msg('팔이 가는 길을 시연에서 배우고, 확인하고, 바꿔 쓴다'),
+    component: GoalModelsPage,
+    nav: true,
+    group: msg('장치'),
+    icon: '🧭',
+    card: true,
+  },
+  { path: '/goal-models/new', label: msg('길 모델 새로 굽기'), component: GoalModelNewPage, nav: false },
+  { path: '/goal-models/:id', label: msg('길 모델'), component: GoalModelPage, nav: false },
 
   // ── LeRobot (모방학습 본선: 수집 → 학습 → 실행) ──
   { path: '/recording', label: msg('수집'), component: RecordingPage, nav: true, group: 'LeRobot', icon: '⏺' },

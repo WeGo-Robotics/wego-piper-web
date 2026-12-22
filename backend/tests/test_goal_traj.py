@@ -181,7 +181,7 @@ import numpy as np, torch, build_goal_traj as B
 from piper_robot import goaltraj, ikprior
 from piper_robot.armmodel import ArmModel
 m = ArmModel.load('piper'); lim = m.limits; mid, half = lim.mean(1), (lim[:, 1] - lim[:, 0]) / 2
-pol = B._policy(False, 'cpu').eval(); q = m.prior.probe_q[:5]; T = ikprior.flange(q[::-1], m.geom)
+pol = B._policy('cpu').eval(); q = m.prior.probe_q[:5]; T = ikprior.flange(q[::-1], m.geom)
 z = {f'w.{k}': v.numpy() for k, v in pol.model.state_dict().items() if not k.startswith('vae_')}
 g = goaltraj.GoalTraj(z | {'mid': mid, 'half': half, 'heads': B.HEADS, 'meta': '{}'})
 t = lambda x: torch.tensor(x, dtype=torch.float32)

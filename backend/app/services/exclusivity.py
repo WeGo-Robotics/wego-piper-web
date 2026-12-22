@@ -47,6 +47,8 @@ class Activity(str, enum.Enum):
     PLUGIN_GPU = "plugin_gpu"
     # 체크포인트 오프라인 평가 (feature/weight-analyzer.md) — 정책을 GPU 에 올려 데이터셋을 돈다.
     WEIGHT_EVAL = "weight_eval"
+    # 길 모델 굽기 (feature/ai-ik-solver.md §5-6) — GPU 로 20분쯤 배운다. 팔을 안 움직인다.
+    GOAL_BAKE = "goal_bake"
     # 아래 셋은 "시작하는 활동"이 아니라 자원 접근이다. 남을 막지 않고 조회만 한다.
     ENCODER_PROBE = "encoder_probe"
     CAMERA_ACCESS = "camera_access"
@@ -74,6 +76,7 @@ LABELS: dict[Activity, str] = {
     Activity.PLUGIN: "플러그인",
     Activity.PLUGIN_GPU: "GPU 플러그인",
     Activity.WEIGHT_EVAL: "가중치 평가",
+    Activity.GOAL_BAKE: "길 모델 굽기",
     Activity.ENCODER_PROBE: "인코더 프로브",
     Activity.CAMERA_ACCESS: "카메라 접근",
     Activity.SCENE_SWAP: "가상환경 교체",
@@ -88,13 +91,14 @@ LABELS: dict[Activity, str] = {
 BLOCKED_BY: dict[Activity, list[Activity]] = {
     # 카메라 + CAN + GPU 를 전부 점유한다
     Activity.INFERENCE: [Activity.TRAINING, Activity.RECORDING, Activity.DATASET_EDIT,
-                         Activity.DETECTOR_TRAIN, Activity.TELEOP, Activity.WEIGHT_EVAL],
+                         Activity.DETECTOR_TRAIN, Activity.TELEOP, Activity.WEIGHT_EVAL,
+                         Activity.GOAL_BAKE],
     Activity.RECORDING: [Activity.TRAINING, Activity.INFERENCE, Activity.DATASET_EDIT,
                          Activity.TELEOP],
     # GPU. 정책 서버도 GPU에 정책을 올리므로 학습과 배타다.
     Activity.TRAINING: [Activity.INFERENCE, Activity.RECORDING, Activity.POLICY_SERVER,
                         Activity.DETECTOR_TRAIN, Activity.WEIGHT_EVAL,
-                        Activity.PLUGIN_GPU],
+                        Activity.PLUGIN_GPU, Activity.GOAL_BAKE],
     Activity.POLICY_SERVER: [Activity.TRAINING],
     # 데이터셋 파일을 다시 쓴다. 녹화가 같은 디스크에 기록 중이면 피한다.
     Activity.DATASET_EDIT: [Activity.INFERENCE, Activity.RECORDING],
@@ -105,10 +109,12 @@ BLOCKED_BY: dict[Activity, list[Activity]] = {
     Activity.TELEOP: [Activity.INFERENCE, Activity.RECORDING],
     # GPU 만 쓴다 (카메라·CAN·데이터셋 파일과 무관). VLA 학습·추론과 배타,
     # 정책 서버(~1GB 상주)와는 공존 가능 — nano/small 학습은 4~6GB 다.
-    Activity.DETECTOR_TRAIN: [Activity.TRAINING, Activity.INFERENCE, Activity.WEIGHT_EVAL],
+    Activity.DETECTOR_TRAIN: [Activity.TRAINING, Activity.INFERENCE, Activity.WEIGHT_EVAL, Activity.GOAL_BAKE],
     # GPU 만 쓴다 — 로봇·카메라·데이터셋 파일과 무관(데이터셋은 읽기만). 수 분짜리라 추론을
     # 시작하려면 멈춰야 하지만, 팔을 안 움직이므로 E-stop 대상은 아니다.
-    Activity.WEIGHT_EVAL: [Activity.TRAINING, Activity.INFERENCE, Activity.DETECTOR_TRAIN],
+    Activity.WEIGHT_EVAL: [Activity.TRAINING, Activity.INFERENCE, Activity.DETECTOR_TRAIN, Activity.GOAL_BAKE],
+    # GPU 만 쓴다. 데이터셋은 읽기만 하고 관절값뿐이라 편집·녹화와 다투지 않는다. 막는 상대는 검출 학습과 같다.
+    Activity.GOAL_BAKE: [Activity.TRAINING, Activity.INFERENCE, Activity.DETECTOR_TRAIN, Activity.WEIGHT_EVAL],
     # 플러그인 자체는 자원을 안 쥔다 — 팔은 추론을 통해, GPU 는 PLUGIN_GPU 로 따로 센다.
     Activity.PLUGIN: [],
     # GPU 를 쓴다고 선언한 플러그인. VLA 학습과 배타(OOM), 그 외와는 공존·경고만.
@@ -157,7 +163,14 @@ STATE_PROVIDERS: dict[Activity, Callable[[], bool]] = {
     Activity.PLUGIN: lambda: _plugins().any_running(),
     Activity.PLUGIN_GPU: lambda: _plugins().any_running(gpu_only=True),
     Activity.WEIGHT_EVAL: lambda: _busy(_weval_pm().state),
+    Activity.GOAL_BAKE: lambda: _busy(_goal_bake_pm().state),
 }
+
+
+def _goal_bake_pm():
+    # 지연 import — detector_train_pm 과 같은 이유 (make_process → settings)
+    from app.services.goal_models import bake_pm
+    return bake_pm
 
 
 def _weval_pm():

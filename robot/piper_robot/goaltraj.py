@@ -27,7 +27,7 @@ FPS = 15
 
 
 def path(name: str):
-    return ikprior.DATA_DIR / f"{name}_goal_traj.npz"
+    return ikprior.folder(name) / f"{name}_goal_traj.npz"
 
 
 def _norm(x: np.ndarray, w: dict, name: str) -> np.ndarray:
@@ -84,7 +84,7 @@ class GoalTraj:
 
 @lru_cache(maxsize=4)
 def load(name: str) -> GoalTraj | None:
-    """`data/{name}_goal_traj.npz`. 없거나 낡았거나 못 읽으면 `None` 과 로그 한 줄."""
+    """`{name}_goal_traj.npz`. 없거나 낡았거나 못 읽으면 `None` 과 로그 한 줄."""
     from piper_robot.armmodel import ArmModel
 
     p = path(name)

@@ -89,6 +89,8 @@ COPY policies/ /app/policies/
 #   ※ `/opt/piper-host/daemons` 와 내용은 같지만 쓰임이 다르다 — 저쪽은 호스트로
 #     꺼내 쓰는 것이고, 이쪽은 이 컨테이너가 직접 실행하는 것이다.
 COPY daemons/ /app/daemons/
+# 길 모델을 굽는 도구 셋 — `wrapper/goal_bake.py` 가 부른다. `tools/` 의 나머지는 `.dockerignore` 가 막는다.
+COPY tools/ /app/tools/
 
 # ── 데이터 경로 계약 ──
 # 컨테이너 내부 경로는 호스트와 무관한 고정 상수다. 호스트 디렉토리는 compose 가
@@ -142,6 +144,7 @@ ENV PIPER_VERSION=${PIPER_VERSION}
 ENV PIPER_LOCAL_PYTHON=/opt/venv/bin/python \
     PIPER_GRPC_PYTHON=/opt/venv/bin/python \
     PIPER_PLUGINS_DIR=/data/plugins \
+    PIPER_GOAL_MODELS_DIR=/data/goal_models \
     PIPER_EXT_DIR=/data/ext
 
 WORKDIR /app/backend

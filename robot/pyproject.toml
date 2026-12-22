@@ -32,4 +32,4 @@ include = ["piper_robot*"]
 #   설치에서 통째로 빠진다. 그러면 바닥 필터가 조용히 꺼진다 — robotd 를 호스트에
 #   배포할 때 정확히 그 경로를 탄다.
 [tool.setuptools.package-data]
-piper_robot = ["data/*.npz"]
+piper_robot = ["data/*.npz", "data/*.json"]

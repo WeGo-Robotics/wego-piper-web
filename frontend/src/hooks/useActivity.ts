@@ -21,6 +21,7 @@ export type ActivityName =
   | 'upload'
   | 'plugin'
   | 'plugin_gpu'
+  | 'goal_bake'
 
 type ActivitySnapshot = {
   running: ActivityName[]

@@ -25,6 +25,8 @@ from piper_robot.joints import JOINT_CALIBRATION
 logger = logging.getLogger(__name__)
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
+#: 실려 온 것 대신 쓰는 폴더 — 팔 이름 → 구운 파일이 있는 자리. `armmodel.use_baked` 가 바꾼다
+_FROM: dict[str, Path] = {}
 #: 익숙함에서 방향 숫자 1 의 차이를 위치 몇 m 로 치나 (30° ≈ 52mm)
 ROT_M = 0.1
 
@@ -110,9 +112,14 @@ def stale(z, geom: K.Geometry) -> str:
     return ""
 
 
+def folder(name: str) -> Path:
+    """구운 파일(사전 · 길 모델)을 읽는 자리."""
+    return _FROM.get(name, DATA_DIR)
+
+
 def load(name: str, geom: K.Geometry) -> IkPrior | None:
-    """`data/{name}_ik_prior.npz`. 없거나 낡았거나 못 읽으면 `None` 과 로그 한 줄 — 풀이는 사전 없이 돈다."""
-    path = DATA_DIR / f"{name}_ik_prior.npz"
+    """`{name}_ik_prior.npz`. 없거나 낡았거나 못 읽으면 `None` 과 로그 한 줄 — 풀이는 사전 없이 돈다."""
+    path = folder(name) / f"{name}_ik_prior.npz"
     if not path.is_file():
         return None
     try:

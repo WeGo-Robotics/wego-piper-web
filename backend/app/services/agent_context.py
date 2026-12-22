@@ -52,6 +52,7 @@ DOCS_BY_ACTIVITY = {
     "policy_server": ("feature/cloud-training.md",),
     "teleop": ("feature/teleoperation.md",),
     "detector_train": ("feature/detector-training.md",),
+    "goal_bake": ("feature/ai-ik-solver.md",),
     "plugin": ("feature/plugins.md", "plugins/README.md"),
 }
 

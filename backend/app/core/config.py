@@ -89,6 +89,8 @@ class Settings(BaseSettings):
     # 검출 학습용 이미지 데이터셋 (feature/detector-training.md). LeRobot 데이터셋
     # (datasets_dir)과 완전히 다른 물건이라 섞지 않는다.
     detector_datasets_dir: Path = _BACKEND_DIR / "data" / "detector_datasets"
+    # 이 기계에서 구운 길 모델 (feature/ai-ik-solver.md §5-6). LeRobot 모델 폴더와 섞지 않는다 — 과제 정책이 아니다.
+    goal_models_dir: Path = _BACKEND_DIR / "data" / "goal_models"
     # 사용자가 설치한 플러그인 폴더 (feature/plugins.md). 저장소의 번들 예제(`<repo>/plugins/`)는
     # 레지스트리가 함께 읽는다. 실행 중 설정·venv 는 이 아래 `.runtime/<name>/` 에.
     plugins_dir: Path = _BACKEND_DIR / "data" / "plugins"
