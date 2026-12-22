@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Elbowroom — 블럭도와 다이어그램</title>
+<style>
+:root {
+  --background: #f9f9f9; --foreground: #191919; --muted-foreground: #666666; --card: #ffffff; --secondary: #f0f0f0;
+  --border: #e2e2e2; --line-strong: #b4b4b4; --primary: #1f6fd0; --code-background: #efefef;
+  --destructive: #d23b3c; --success: #0a9a20; --warning: #b97a00; --chart-2: #e0661f; --radius: 10px;
+  --font-sans: system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans CJK KR", "Malgun Gothic", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Noto Sans Mono CJK KR", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0b0b0b; --foreground: #efefef; --muted-foreground: #9c9c9c; --card: #191919; --secondary: #262626;
+    --border: #303030; --line-strong: #5a5a5a; --primary: #5aa5f2; --code-background: #262626;
+    --destructive: #eb6263; --success: #2fc44a; --warning: #fbb315; --chart-2: #f08a4b;
+  }
+}
+html { background: var(--background); }
+body { max-width: 1040px; margin: 0 auto; padding: 32px 20px 72px; font-family: var(--font-sans); font-size: 14px;
+  line-height: 1.65; color: var(--foreground); }
+h1 { font-size: 22px; line-height: 1.35; margin: 0 0 10px; }
+h2 { font-size: 16px; margin: 40px 0 10px; }
+p { margin: 8px 0; }
+a { color: var(--primary); text-underline-offset: 2px; }
+code { font-family: var(--font-mono); font-size: 12px; background: var(--code-background); padding: 1px 5px; border-radius: 4px; }
+.lead { color: var(--muted-foreground); font-size: 13px; }
+nav ol { margin: 12px 0 0; padding-left: 20px; columns: 2; font-size: 13px; }
+figure { margin: 0; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 16px 12px; }
+figcaption { font-size: 13px; color: var(--muted-foreground); margin-top: 10px; }
+figure svg { display: block; width: 100%; height: auto; color: var(--foreground); }
+
+svg text { fill: currentColor; font-family: var(--font-sans); font-size: 12px; text-anchor: middle; }
+svg text.l { text-anchor: start; }
+svg text.r { text-anchor: end; }
+svg text.b { font-weight: 650; }
+svg text.s { font-size: 11px; }
+svg text.m { fill: var(--muted-foreground); }
+svg text.mono { font-family: var(--font-mono); font-size: 11px; }
+svg text.warn { fill: var(--warning); }
+svg text.acc { fill: var(--primary); }
+svg .box { fill: var(--card); stroke: var(--line-strong); stroke-width: 1.2; }
+svg .sub { fill: var(--secondary); stroke: var(--line-strong); stroke-width: 1; }
+svg .grp { fill: none; stroke: var(--line-strong); stroke-width: 1.2; stroke-dasharray: 6 4; }
+svg .core { fill: color-mix(in srgb, var(--primary) 6%, var(--card)); stroke: var(--primary); stroke-width: 1.4; }
+svg .accb { fill: color-mix(in srgb, var(--primary) 12%, var(--card)); stroke: var(--primary); stroke-width: 1.2; }
+svg .ai { fill: none; stroke: var(--chart-2); stroke-width: 1.2; stroke-dasharray: 5 3; }
+svg .warnb { fill: color-mix(in srgb, var(--warning) 12%, var(--card)); stroke: var(--warning); stroke-width: 1.2; }
+svg .ok { fill: color-mix(in srgb, var(--success) 14%, var(--card)); stroke: var(--line-strong); }
+svg .no { fill: color-mix(in srgb, var(--warning) 16%, var(--card)); stroke: var(--line-strong); }
+svg .ln { stroke: currentColor; stroke-width: 1.3; fill: none; opacity: .7; }
+svg .ln-acc { stroke: var(--primary); stroke-width: 1.5; fill: none; }
+svg .ln-warn { stroke: var(--warning); stroke-width: 1.4; fill: none; }
+svg .dash { stroke-dasharray: 4 3; }
+svg .lifeline { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 3 4; }
+svg .k-sim { fill: var(--muted-foreground); }
+svg .k-safe { fill: var(--primary); }
+svg .k-stop { fill: var(--warning); }
+svg .k-move { fill: var(--destructive); }
+svg .tick { stroke: currentColor; stroke-width: 1; opacity: .6; }
+svg .seg { fill: var(--secondary); stroke: var(--line-strong); }
+svg .seg-open { fill: color-mix(in srgb, var(--warning) 12%, var(--card)); stroke: var(--warning); stroke-dasharray: 4 3; }
+svg .mk { fill: currentColor; }
+svg .mk-acc { fill: var(--primary); }
+svg .mk-warn { fill: var(--warning); }
+</style>
+</head>
+<body>
+
+<h1>Elbowroom — 블럭도와 다이어그램</h1>
+<p class="lead">기획서 <a href="space-middleware.md">space-middleware.md</a>의 그림 사본이다 (2026-12-22, 코드 없음).
+기획서와 그림이 다르면 기획서가 맞다. 수치는 기획서 §3의 실측(개발 PC CPU)이고 현장 NUC 은 아직 재지 않았다.</p>
+<nav><ol>
+  <li><a href="#f1">블럭도 — 핵심과 문 셋</a></li>
+  <li><a href="#f2">PIPER STUDIO 옆 배치</a></li>
+  <li><a href="#f3">프레임 하나의 흐름과 지연</a></li>
+  <li><a href="#f4">감시 — 무엇이 서게 하나</a></li>
+  <li><a href="#f5">계획 — 솔버가 내고 Elbowroom 이 검사</a></li>
+  <li><a href="#f6">능력 선언과 낮춰 돌기</a></li>
+  <li><a href="#f7">AI 가 부르는 순서</a></li>
+  <li><a href="#f8">단계와 관문</a></li>
+</ol></nav>
+
+<!-- ───────────────────────── 1 ───────────────────────── -->
+<h2 id="f1">1. 블럭도 — 핵심은 로봇을 모르고, 문 셋으로만 만난다</h2>
+<figure>
+<svg viewBox="0 0 1000 510" role="img" aria-label="깊이 어댑터와 팔 어댑터가 문 둘을 통해 elbowroomd 핵심에 들어가고, 로봇 기술 파일이 실린다. 선택인 길 문으로 AI 역기구학 솔버가 길 초안을 넣는다. 핵심 안에서 깊이는 팔 지우기, 투영 통합, 복셀, 거리장을 거쳐 감시와 계획이 같이 쓴다. 표면은 화면, REST, MCP, 파이썬이다.">
+  <defs>
+    <marker id="f1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+
+  <!-- 깊이 -->
+  <rect class="box" x="20" y="62" width="130" height="72" rx="8"/>
+  <text class="b" x="85" y="92">깊이 카메라</text>
+  <text class="s m" x="85" y="112">D435 급 · 고정</text>
+  <rect class="sub" x="180" y="62" width="150" height="72" rx="8"/>
+  <text class="b" x="255" y="86">깊이 어댑터</text>
+  <text class="mono" x="255" y="106">realsense·mujoco</text>
+  <text class="mono" x="255" y="122">replay·ros2</text>
+  <line class="ln" x1="150" y1="98" x2="178" y2="98" marker-end="url(#f1a)"/>
+  <line class="ln" x1="330" y1="98" x2="446" y2="98" marker-end="url(#f1a)"/>
+  <text class="mono b" x="372" y="90">DepthPort</text>
+  <text class="s m" x="372" y="114">uint16·눈금·t</text>
+
+  <!-- 팔 -->
+  <rect class="box" x="20" y="270" width="130" height="72" rx="8"/>
+  <text class="b" x="85" y="296">로봇 팔</text>
+  <text class="s m" x="85" y="314">PIPER · SO-101</text>
+  <text class="s m" x="85" y="332">(UR 은 나중)</text>
+  <rect class="sub" x="180" y="270" width="150" height="72" rx="8"/>
+  <text class="b" x="255" y="294">팔 어댑터</text>
+  <text class="mono" x="255" y="314">piper-studio</text>
+  <text class="mono" x="255" y="330">mujoco·ros2</text>
+  <line class="ln" x1="152" y1="306" x2="178" y2="306" marker-start="url(#f1a)" marker-end="url(#f1a)"/>
+  <line class="ln" x1="330" y1="294" x2="446" y2="294" marker-end="url(#f1a)"/>
+  <text class="mono b" x="372" y="286">ArmPort.state</text>
+  <line class="ln-acc" x1="446" y1="322" x2="332" y2="322" marker-end="url(#f1a)"/>
+  <text class="mono acc" x="372" y="338">guard·stop</text>
+  <polyline class="ln dash" points="418,294 418,112 446,112" marker-end="url(#f1a)"/>
+  <polyline class="ln-acc dash" points="446,372 300,372 300,344" marker-end="url(#f1a)"/>
+  <text class="mono acc" x="374" y="366">command</text>
+  <text class="s m" x="374" y="388">선언했을 때만</text>
+
+  <!-- 로봇 기술 -->
+  <rect class="box" x="20" y="170" width="310" height="72" rx="8"/>
+  <text class="b" x="175" y="192">로봇 기술 파일</text>
+  <text class="mono" x="175" y="212">URDF → elbowroom bake</text>
+  <text class="s m" x="175" y="231">사슬·한계·덮개 구·자기 충돌 쌍</text>
+  <line class="ln" x1="330" y1="206" x2="428" y2="206" marker-end="url(#f1a)"/>
+  <text class="s" x="372" y="198">싣는다</text>
+
+  <!-- 길 -->
+  <rect class="ai" x="20" y="410" width="130" height="76" rx="8"/>
+  <text class="b" x="85" y="436">AI 역기구학</text>
+  <text class="b" x="85" y="454">솔버</text>
+  <text class="s m" x="85" y="474">STUDIO · PIPER</text>
+  <rect class="sub" x="180" y="410" width="150" height="76" rx="8"/>
+  <text class="b" x="255" y="434">길 어댑터</text>
+  <text class="mono" x="255" y="454">piper·builtin</text>
+  <text class="s m" x="255" y="474">선택</text>
+  <line class="ln" x1="150" y1="448" x2="178" y2="448" marker-end="url(#f1a)"/>
+  <polyline class="ln" points="330,448 400,448 400,404 446,404" marker-end="url(#f1a)"/>
+  <text class="mono b" x="365" y="440">PlanPort</text>
+  <text class="s m" x="365" y="466">길 초안</text>
+
+  <!-- 핵심 -->
+  <rect class="core" x="430" y="20" width="350" height="480" rx="12"/>
+  <text class="b" x="605" y="44">elbowroomd — 핵심 (로봇을 모른다)</text>
+  <text class="l s m" x="448" y="68">공간</text>
+  <rect class="box" x="448" y="74" width="150" height="48" rx="6"/>
+  <text x="523" y="103">팔·든 물체 지우기</text>
+  <rect class="box" x="612" y="74" width="150" height="48" rx="6"/>
+  <text x="687" y="94">투영 통합</text>
+  <text class="s m" x="687" y="112">로그 오즈</text>
+  <line class="ln" x1="598" y1="98" x2="610" y2="98" marker-end="url(#f1a)"/>
+  <rect class="box" x="612" y="140" width="150" height="48" rx="6"/>
+  <text x="687" y="160">복셀 10mm</text>
+  <text class="s m" x="687" y="178">빈·찬·모름 + 나이</text>
+  <line class="ln" x1="687" y1="122" x2="687" y2="138" marker-end="url(#f1a)"/>
+  <rect class="box" x="448" y="140" width="150" height="48" rx="6"/>
+  <text x="523" y="160">거리장</text>
+  <text class="s m" x="523" y="178">EDT · 프레임마다</text>
+  <line class="ln" x1="612" y1="164" x2="600" y2="164" marker-end="url(#f1a)"/>
+  <rect class="grp" x="530" y="204" width="232" height="36" rx="6"/>
+  <text class="s" x="646" y="227">위 두 층: 고정물 · 이름 붙은 물체</text>
+
+  <text class="l s m" x="448" y="266">감시</text>
+  <rect class="box" x="448" y="274" width="314" height="56" rx="6"/>
+  <text x="605" y="297">팔 덮개 ↔ 거리장 — 지금 + 0.3초 앞</text>
+  <text class="mono" x="605" y="317">advise → slow → hold</text>
+  <line class="ln" x1="510" y1="188" x2="510" y2="272" marker-end="url(#f1a)"/>
+  <line class="ln" x1="646" y1="240" x2="646" y2="272" marker-end="url(#f1a)"/>
+
+  <text class="l s m" x="448" y="352">계획 · 손</text>
+  <rect class="box" x="448" y="360" width="314" height="56" rx="6"/>
+  <text x="605" y="383">배운 길 → 관절 직선 → 넘어서 → 찾아서</text>
+  <text class="s m" x="605" y="403">길은 받고 검사는 여기서 · 집기 후보 · 거절 code</text>
+  <line class="ln" x1="510" y1="330" x2="510" y2="358" marker-end="url(#f1a)"/>
+  <text class="l s m" x="520" y="349">같은 검사</text>
+
+  <rect class="ai" x="448" y="432" width="314" height="52" rx="6"/>
+  <text x="605" y="454">AI 돕기 — 초안만</text>
+  <text class="s m" x="605" y="474">덩어리 이름 · 못 보는 곳 · 말 → 호출</text>
+
+  <!-- 표면 -->
+  <rect class="grp" x="810" y="20" width="170" height="250" rx="10"/>
+  <text class="b" x="895" y="44">표면</text>
+  <rect class="box" x="826" y="60" width="138" height="40" rx="6"/><text x="895" y="85">자기 화면 (3D)</text>
+  <rect class="box" x="826" y="110" width="138" height="40" rx="6"/><text class="mono" x="895" y="135">REST</text>
+  <rect class="box" x="826" y="160" width="138" height="40" rx="6"/><text class="mono" x="895" y="185">MCP</text>
+  <rect class="box" x="826" y="210" width="138" height="40" rx="6"/><text class="mono" x="895" y="235">Python</text>
+  <line class="ln" x1="782" y1="160" x2="808" y2="160" marker-start="url(#f1a)" marker-end="url(#f1a)"/>
+
+  <rect class="sub" x="826" y="330" width="138" height="40" rx="6"/><text x="895" y="355">사람</text>
+  <rect class="sub" x="826" y="380" width="138" height="40" rx="6"/><text x="895" y="405">코딩 에이전트</text>
+  <rect class="sub" x="826" y="430" width="138" height="40" rx="6"/><text x="895" y="455">STUDIO · 목표 리더</text>
+  <line class="ln" x1="895" y1="328" x2="895" y2="272" marker-end="url(#f1a)"/>
+  <text class="l s m" x="905" y="304">부른다</text>
+</svg>
+<figcaption>핵심이 로봇에 대해 아는 것은 로봇 기술 파일, 팔 문(ArmPort), 깊이 문(DepthPort) 셋뿐이고, 선택으로 길 문(PlanPort)이 있다(§11·§11-9).
+길 문 뒤의 AI 역기구학 솔버가 길의 초안을 내고 핵심이 그것을 복셀과 대조한다(§7) — 솔버는 장면을 모른다.
+점선 화살표는 팔 상태로 덮개를 세워 깊이에서 팔을 지우는 길이다. 파란 화살표(팔을 세우기·시키기)는 어댑터가 그 능력을
+선언했을 때만 있다. 감시와 계획은 같은 거리장 검사를 쓰고 여유만 다르다. AI 는 초안만 낸다 — 닿는지의 판정은 하지 않는다.</figcaption>
+</figure>
+
+<!-- ───────────────────────── 2 ───────────────────────── -->
+<h2 id="f2">2. PIPER STUDIO 옆 배치 — STUDIO 를 고치지 않고</h2>
+<figure>
+<svg viewBox="0 0 1000 455" role="img" aria-label="같은 호스트에서 PIPER STUDIO 는 그대로 두고, elbowroomd 의 piper-studio 어댑터가 shm 을 관찰자로 읽고 게이트웨이의 pause, hold, estop API 로 세운다. 깊이는 전용 D435 를 realsense 어댑터가 직접 연다. 화면은 게이트웨이의 장치 확장 프록시로 열린다.">
+  <defs>
+    <marker id="f2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="f2b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk-acc" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+  <rect class="grp" x="10" y="10" width="980" height="430" rx="12"/>
+  <text class="l b" x="26" y="32">STUDIO 호스트 (같은 기계)</text>
+
+  <!-- STUDIO -->
+  <rect class="box" x="30" y="46" width="430" height="350" rx="10"/>
+  <text class="l s m" x="46" y="68">PIPER STUDIO — 무변경</text>
+  <rect class="sub" x="50" y="90" width="170" height="60" rx="6"/>
+  <text class="mono b" x="135" y="114">piper-robotd</text>
+  <text class="s m" x="135" y="134">CAN 독점 · 안전 필터</text>
+  <rect class="sub" x="270" y="90" width="170" height="60" rx="6"/>
+  <text class="mono b" x="355" y="114">/dev/shm</text>
+  <text class="mono" x="355" y="134">piper.arm.&lt;이름&gt;.state</text>
+  <line class="ln" x1="220" y1="120" x2="268" y2="120" marker-end="url(#f2a)"/>
+  <text class="s m" x="245" y="112">발행</text>
+  <rect class="sub" x="50" y="200" width="170" height="60" rx="6"/>
+  <text class="b" x="135" y="235">PIPER 팔</text>
+  <line class="ln" x1="135" y1="150" x2="135" y2="198" marker-start="url(#f2a)" marker-end="url(#f2a)"/>
+  <text class="l s m" x="145" y="180">CAN</text>
+  <rect class="sub" x="270" y="210" width="170" height="90" rx="6"/>
+  <text class="mono b" x="355" y="234">piper-gateway</text>
+  <text class="mono" x="355" y="256">/api/params/pause·hold</text>
+  <text class="mono" x="355" y="276">/api/estop/trigger</text>
+  <rect class="sub" x="50" y="320" width="170" height="60" rx="6"/>
+  <text class="mono b" x="135" y="344">piper-rsd</text>
+  <text class="s m" x="135" y="364">정책용 카메라 — 안 건드림</text>
+
+  <!-- Elbowroom -->
+  <rect class="core" x="600" y="46" width="370" height="350" rx="10"/>
+  <text class="l s acc" x="616" y="68">Elbowroom — 장치 확장으로 얹힌다</text>
+  <rect class="box" x="615" y="80" width="340" height="190" rx="8"/>
+  <text class="l mono b" x="630" y="100">elbowroomd</text>
+  <rect class="accb" x="630" y="114" width="160" height="56" rx="6"/>
+  <text x="710" y="137">piper-studio 어댑터</text>
+  <text class="mono" x="710" y="156">state·guard·stop</text>
+  <rect class="accb" x="630" y="196" width="160" height="56" rx="6"/>
+  <text x="710" y="219">realsense 어댑터</text>
+  <text class="mono" x="710" y="238">DepthPort</text>
+  <rect class="sub" x="810" y="114" width="130" height="138" rx="6"/>
+  <text class="b" x="875" y="166">핵심</text>
+  <text class="s m" x="875" y="186">공간·감시·계획</text>
+  <text class="s m" x="875" y="204">자기 화면</text>
+  <line class="ln" x1="790" y1="142" x2="808" y2="142" marker-end="url(#f2a)"/>
+  <line class="ln" x1="790" y1="224" x2="808" y2="224" marker-end="url(#f2a)"/>
+  <rect class="box" x="630" y="316" width="160" height="60" rx="6"/>
+  <text class="b" x="710" y="341">전용 D435</text>
+  <text class="s m" x="710" y="361">다른 시리얼 · 고정</text>
+  <line class="ln" x1="710" y1="314" x2="710" y2="254" marker-start="url(#f2a)" marker-end="url(#f2a)"/>
+  <text class="l s m" x="718" y="290">USB</text>
+
+  <!-- 경계를 넘는 것 -->
+  <line class="ln" x1="440" y1="128" x2="628" y2="128" marker-end="url(#f2a)"/>
+  <text class="s" x="530" y="120">관찰자로 읽기</text>
+  <polyline class="ln-acc" points="630,158 530,158 530,240 442,240" marker-end="url(#f2b)"/>
+  <text class="r s acc" x="524" y="182">REST — hold 는 추론 중에만</text>
+  <text class="r mono acc" x="524" y="198">pause·hold·estop</text>
+  <polyline class="ln dash" points="355,300 355,414 875,414 875,254" marker-end="url(#f2a)"/>
+  <text class="s m" x="560" y="432">화면: /ext/elbowroom/ui/ 프록시</text>
+</svg>
+<figcaption>STUDIO 쪽은 하나도 바뀌지 않는다(§11-7·§12). 어댑터는 shm 을 관찰자로 읽고, 세우는 것은 게이트웨이의 지금 API 로 한다 —
+추론 중에만 된다(텔레옵·수집 중에는 세울 길이 없다고 선언한다). 팔을 시키는 길(command)은 첫 출시에 없다.
+깊이는 rsd 를 거치지 않고 Elbowroom 전용 카메라를 직접 연다.</figcaption>
+</figure>
+
+<!-- ───────────────────────── 3 ───────────────────────── -->
+<h2 id="f3">3. 프레임 하나의 흐름과 지연 예산</h2>
+<figure>
+<svg viewBox="0 0 1000 240" role="img" aria-label="깊이 프레임에서 가드까지 일곱 단계. 깊이 한 프레임 33ms, 통합 25ms, 거리장 17.5ms 로 약 76ms 이고 그 뒤에 로봇의 가드 지연이 붙는다. 초속 0.25m 로 움직이는 팔은 그 사이 19mm 를 간다.">
+  <defs>
+    <marker id="f3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+  <rect class="box" x="20" y="30" width="118" height="56" rx="6"/><text class="b" x="79" y="53">깊이 프레임</text><text class="s m" x="79" y="72">30Hz · uint16</text>
+  <rect class="box" x="160" y="30" width="118" height="56" rx="6"/><text class="b" x="219" y="53">시각 맞추기</text><text class="s m" x="219" y="72">팔 상태와</text>
+  <rect class="box" x="300" y="30" width="118" height="56" rx="6"/><text class="b" x="359" y="53">팔 지우기</text><text class="s m" x="359" y="72">덮개 + 든 물체</text>
+  <rect class="box" x="440" y="30" width="118" height="56" rx="6"/><text class="b" x="499" y="53">투영 통합</text><text class="s m" x="499" y="72">25ms</text>
+  <rect class="box" x="580" y="30" width="118" height="56" rx="6"/><text class="b" x="639" y="53">거리장</text><text class="s m" x="639" y="72">17.5ms</text>
+  <rect class="box" x="720" y="30" width="118" height="56" rx="6"/><text class="b" x="779" y="53">감시 검사</text><text class="s m" x="779" y="72">0.12ms</text>
+  <rect class="warnb" x="860" y="30" width="118" height="56" rx="6"/><text class="b mono" x="919" y="53">guard</text><text class="s m" x="919" y="72">어댑터 → 로봇</text>
+  <line class="ln" x1="138" y1="58" x2="158" y2="58" marker-end="url(#f3a)"/>
+  <line class="ln" x1="278" y1="58" x2="298" y2="58" marker-end="url(#f3a)"/>
+  <line class="ln" x1="418" y1="58" x2="438" y2="58" marker-end="url(#f3a)"/>
+  <line class="ln" x1="558" y1="58" x2="578" y2="58" marker-end="url(#f3a)"/>
+  <line class="ln" x1="698" y1="58" x2="718" y2="58" marker-end="url(#f3a)"/>
+  <line class="ln" x1="838" y1="58" x2="858" y2="58" marker-end="url(#f3a)"/>
+
+  <!-- 시간 막대: 6px = 1ms -->
+  <rect class="seg" x="40" y="126" width="198" height="26"/><text class="s" x="139" y="144">깊이 한 프레임 33</text>
+  <rect class="seg" x="238" y="126" width="150" height="26"/><text class="s" x="313" y="144">통합 25</text>
+  <rect class="seg" x="388" y="126" width="105" height="26"/><text class="s" x="440" y="144">거리장 17.5</text>
+  <rect class="seg-open" x="495" y="126" width="270" height="26"/><text class="s" x="630" y="144">로봇의 가드 지연 — 어댑터가 선언</text>
+  <line class="tick" x1="40" y1="152" x2="40" y2="160"/><text class="s m" x="40" y="174">0</text>
+  <line class="tick" x1="238" y1="152" x2="238" y2="160"/><text class="s m" x="238" y="174">33ms</text>
+  <line class="tick" x1="495" y1="152" x2="495" y2="160"/><text class="s m" x="495" y="174">≈ 76ms</text>
+  <text class="l s m" x="775" y="144">+ 칸 + 덮개 = 여유</text>
+  <line class="tick" x1="40" y1="196" x2="495" y2="196"/>
+  <line class="tick" x1="40" y1="190" x2="40" y2="202"/><line class="tick" x1="495" y1="190" x2="495" y2="202"/>
+  <text class="s" x="267" y="220">0.25 m/s 로 가는 팔은 이 사이 19mm 를 간다</text>
+</svg>
+<figcaption>막대의 길이는 시간에 비례한다(1ms = 6px). 앞의 76ms 는 개발 PC 의 실측이고(§3-2), 그 뒤의 가드 지연은 로봇마다 달라
+어댑터가 선언하고 적합성 검사 7번이 잰다. 감속을 시작할 거리 = 속도 × (76ms + 가드 지연) + 칸(10mm) + 덮개의 뚱뚱함 —
+사람이 고르는 것은 그 위의 여유 하나다(§6-3).</figcaption>
+</figure>
+
+<!-- ───────────────────────── 4 ───────────────────────── -->
+<h2 id="f4">4. 감시 — 무엇이 서게 하나, 그리고 켜는 순서</h2>
+<figure>
+<svg viewBox="0 0 1000 250" role="img" aria-label="집게와 손목은 작업 구역 안의 배경에는 가까이 가도 되고, 그 밖의 경우와 팔뚝·팔꿈치는 가까우면 선다. 반응은 off, advise, enforce 순서로 사람이 켠다.">
+  <defs>
+    <marker id="f4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+  <rect class="sub" x="160" y="20" width="160" height="50"/><text class="b" x="240" y="41">배경</text><text class="s m" x="240" y="59">작업 구역 안</text>
+  <rect class="sub" x="320" y="20" width="160" height="50"/><text class="b" x="400" y="41">배경</text><text class="s m" x="400" y="59">작업 구역 밖</text>
+  <rect class="sub" x="480" y="20" width="160" height="50"/><text class="b" x="560" y="41">새것</text><text class="s m" x="560" y="59">나중에 들어온 것</text>
+  <rect class="sub" x="20" y="70" width="140" height="55"/><text class="b" x="90" y="102">집게 · 손목</text>
+  <rect class="sub" x="20" y="125" width="140" height="55"/><text class="b" x="90" y="157">팔뚝 · 팔꿈치</text>
+  <rect class="ok" x="160" y="70" width="160" height="55"/><text x="240" y="102">가까이 가도 된다</text>
+  <rect class="no" x="320" y="70" width="160" height="55"/><text x="400" y="102">가까우면 선다</text>
+  <rect class="no" x="480" y="70" width="160" height="55"/><text x="560" y="102">가까우면 선다</text>
+  <rect class="no" x="160" y="125" width="160" height="55"/><text x="240" y="157">가까우면 선다</text>
+  <rect class="no" x="320" y="125" width="160" height="55"/><text x="400" y="157">가까우면 선다</text>
+  <rect class="no" x="480" y="125" width="160" height="55"/><text x="560" y="157">가까우면 선다</text>
+  <text class="l s m" x="20" y="206">"배경" = 시작할 때 본 공간(테이블·통·놓인 물체). 계획에서는 모름이 막힌 곳이지만, 감시에서는 모름을 새것으로 보지 않는다.</text>
+
+  <rect class="box" x="700" y="20" width="120" height="40" rx="6"/><text class="mono b" x="760" y="45">off</text>
+  <rect class="accb" x="700" y="90" width="280" height="50" rx="6"/>
+  <text class="mono b" x="840" y="111">advise</text>
+  <text class="s m" x="840" y="129">기록만 · 어떤 로봇에서도 · 첫 출시</text>
+  <rect class="warnb" x="700" y="170" width="280" height="66" rx="6"/>
+  <text class="mono b" x="840" y="190">enforce</text>
+  <rect class="box" x="716" y="200" width="120" height="26" rx="5"/><text class="mono s" x="776" y="218">slow · scale 0~1</text>
+  <rect class="box" x="852" y="200" width="112" height="26" rx="5"/><text class="mono s" x="908" y="218">hold</text>
+  <line class="ln" x1="760" y1="60" x2="760" y2="88" marker-end="url(#f4a)"/>
+  <text class="l s m" x="770" y="79">사람이 켠다</text>
+  <line class="ln" x1="760" y1="140" x2="760" y2="168" marker-end="url(#f4a)"/>
+  <text class="l s m" x="770" y="159">V4·V5 숫자를 본 뒤 사람이</text>
+</svg>
+<figcaption>서는 경우는 셋이다 — 팔뚝·팔꿈치가 무엇에든 가깝다, 어느 부분이든 새것에 가깝다, 작업 구역 밖에서 집게가 배경에
+가깝다(§6-2). 집으려면 닿아야 하니 작업 구역 안의 집게만 풀어 준다. 켜는 것은 한 칸씩이고, <code>enforce</code> 에서도
+팔 문이 선언한 만큼만 한다(§6-3·§11-5).</figcaption>
+</figure>
+
+<!-- ───────────────────────── 5 ───────────────────────── -->
+<h2 id="f5">5. 계획 — 솔버가 길을 내고, Elbowroom 이 검사한다</h2>
+<figure>
+<svg viewBox="0 0 1000 325" role="img" aria-label="길 문 뒤의 AI 역기구학 솔버가 끝점 하나와 길 초안을 낸다. 사다리는 배운 길, 관절 직선, 넘어서, 찾아서 순서이고 단마다 Elbowroom 이 거리장으로 검사한다. 넷 다 막히면 code 와 비킬 거리로 거절하고, 통과하면 움직이지 않는 plan, 사람의 허락, go, 감시로 이어진다.">
+  <defs>
+    <marker id="f5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+  <rect class="ai" x="170" y="14" width="620" height="46" rx="8"/>
+  <text class="b" x="480" y="34">길 문 — piper: AI 역기구학 솔버 · 없으면 builtin</text>
+  <text class="s m" x="480" y="52">ik_far → 끝점 하나 · plan_to → 배운 길 / 관절 직선 · 장면은 모른다</text>
+  <line class="ln" x1="240" y1="60" x2="240" y2="88" marker-end="url(#f5a)"/>
+  <line class="ln" x1="400" y1="60" x2="400" y2="88" marker-end="url(#f5a)"/>
+  <line class="ln" x1="560" y1="60" x2="560" y2="88" marker-end="url(#f5a)"/>
+  <line class="ln dash" x1="720" y1="60" x2="720" y2="88" marker-end="url(#f5a)"/>
+  <text class="l s m" x="726" y="80">끝점만</text>
+
+  <rect class="box" x="20" y="90" width="130" height="66" rx="6"/><text class="b" x="85" y="118">목표</text><text class="s m" x="85" y="138">이름 · 자세</text>
+  <rect class="box" x="170" y="90" width="140" height="66" rx="6"/><text class="b" x="240" y="118">1 배운 길</text><text class="s m" x="240" y="138">궤적 모델 · demo</text>
+  <rect class="box" x="330" y="90" width="140" height="66" rx="6"/><text class="b" x="400" y="118">2 관절 직선</text><text class="s m" x="400" y="138">joint</text>
+  <rect class="box" x="490" y="90" width="140" height="66" rx="6"/><text class="b" x="560" y="118">3 넘어서</text><text class="s m" x="560" y="138">구간마다 길 문</text>
+  <rect class="box" x="650" y="90" width="140" height="66" rx="6"/><text class="b" x="720" y="118">4 찾아서</text><text class="s m" x="720" y="138">RRT-Connect · 2초</text>
+  <rect class="warnb" x="810" y="90" width="170" height="66" rx="6"/><text class="b" x="895" y="112">거절 + code</text><text class="s m" x="895" y="130">무엇이 무엇과 · 어디서</text><text class="s m" x="895" y="147">얼마나 비키면</text>
+  <line class="ln" x1="150" y1="123" x2="168" y2="123" marker-end="url(#f5a)"/>
+  <line class="ln" x1="310" y1="123" x2="328" y2="123" marker-end="url(#f5a)"/>
+  <line class="ln" x1="470" y1="123" x2="488" y2="123" marker-end="url(#f5a)"/>
+  <line class="ln" x1="630" y1="123" x2="648" y2="123" marker-end="url(#f5a)"/>
+  <line class="ln" x1="790" y1="123" x2="808" y2="123" marker-end="url(#f5a)"/>
+  <text class="s m" x="319" y="84">막히면 다음 단</text>
+
+  <line class="ln" x1="240" y1="156" x2="240" y2="174" marker-start="url(#f5a)" marker-end="url(#f5a)"/>
+  <line class="ln" x1="400" y1="156" x2="400" y2="174" marker-start="url(#f5a)" marker-end="url(#f5a)"/>
+  <line class="ln" x1="560" y1="156" x2="560" y2="174" marker-start="url(#f5a)" marker-end="url(#f5a)"/>
+  <line class="ln" x1="720" y1="156" x2="720" y2="174" marker-start="url(#f5a)" marker-end="url(#f5a)"/>
+  <rect class="core" x="170" y="176" width="620" height="38" rx="6"/>
+  <text class="b" x="480" y="200">Elbowroom 검사 — 경유점 사이까지 거리장 · 자기 충돌 · 한계, 끝점은 FK 로</text>
+  <line class="ln" x1="265" y1="214" x2="265" y2="248" marker-end="url(#f5a)"/>
+  <text class="l s m" x="273" y="236">통과</text>
+
+  <rect class="accb" x="170" y="250" width="190" height="62" rx="6"/><text class="mono b" x="265" y="274">plan</text><text class="s m" x="265" y="294">경유점 · via · 유령 팔</text>
+  <rect class="box" x="400" y="250" width="150" height="62" rx="6"/><text class="b" x="475" y="274">사람의 허락</text><text class="s m" x="475" y="294">실물이면</text>
+  <rect class="box" x="590" y="250" width="150" height="62" rx="6"/><text class="mono b" x="665" y="274">go</text><text class="s m" x="665" y="294">0.5초 치씩 넘긴다</text>
+  <rect class="box" x="780" y="250" width="200" height="62" rx="6"/><text class="b" x="880" y="274">감시 + 마지막 접근</text><text class="s m" x="880" y="294">남은 경유점 · 집게 직선</text>
+  <line class="ln" x1="360" y1="281" x2="398" y2="281" marker-end="url(#f5a)"/>
+  <line class="ln" x1="550" y1="281" x2="588" y2="281" marker-end="url(#f5a)"/>
+  <line class="ln" x1="740" y1="281" x2="778" y2="281" marker-end="url(#f5a)"/>
+</svg>
+<figcaption>플래너는 둘로 나뉜다(§7) — 길을 내는 것은 길 문 뒤의 생성기(PIPER 에서는 <a href="ai-ik-solver.md">AI 역기구학 솔버</a>),
+검사하는 것은 Elbowroom 이다. 솔버는 이미지를 뺀 모델이라 장면을 모르고, Elbowroom 은 길을 지어내지 않는다. 네 단이 같은
+끝점(<code>ik_far</code> 의 해)으로 가고, 어느 단이 냈는지(<code>via</code>)를 싣는다. 4단(찾아서)은 Elbowroom 이 직접
+탐색하고 끝점만 솔버에서 받는다. 거절은 <code>collision</code>·<code>unknown</code>·<code>unreachable</code>·<code>no_path</code> 등의 code 와
+비킬 거리를 돌려준다(§8). 내려가 쥐기 같은 마지막 접근은 사다리가 아니라 집게 직선으로 간다.</figcaption>
+</figure>
+
+<!-- ───────────────────────── 6 ───────────────────────── -->
+<h2 id="f6">6. 능력 선언과 낮춰 돌기</h2>
+<figure>
+<svg viewBox="0 0 1000 320" role="img" aria-label="팔 문이 선언한 능력에 따라 계단처럼 기능이 늘어난다. state 만 있으면 공간, advise, plan 미리보기까지. guard hold 가 있으면 알림 다음 정지, slow 까지 있으면 감속, command 가 있으면 go, grasp, release. piper-studio 어댑터는 텔레옵·수집 중에는 첫 칸, 추론 중에는 둘째 칸이다.">
+  <rect class="box" x="20" y="240" width="230" height="70"/>
+  <text class="mono b" x="135" y="266">state</text><text class="s m" x="135" y="288">공간 · advise · plan 미리보기</text>
+  <rect class="box" x="250" y="190" width="230" height="120"/>
+  <text class="mono b" x="365" y="216">+ guard = hold</text><text class="s m" x="365" y="238">알림 → 정지</text>
+  <rect class="box" x="480" y="140" width="230" height="170"/>
+  <text class="mono b" x="595" y="166">+ guard = slow+hold</text><text class="s m" x="595" y="188">알림 → 감속 → 정지</text>
+  <rect class="box" x="710" y="90" width="270" height="220"/>
+  <text class="mono b" x="845" y="116">+ command</text><text class="s m" x="845" y="138">go · grasp · release</text>
+
+  <rect class="accb" x="35" y="204" width="200" height="26" rx="13"/><text class="s" x="135" y="222">piper-studio · 텔레옵·수집 중</text>
+  <rect class="accb" x="275" y="154" width="180" height="26" rx="13"/><text class="s" x="365" y="172">piper-studio · 추론 중</text>
+  <rect class="accb" x="505" y="104" width="180" height="26" rx="13"/><text class="s" x="595" y="122">ros2 · 제어기에 따라</text>
+  <rect class="accb" x="735" y="24" width="220" height="26" rx="13"/><text class="s mono" x="845" y="42">mujoco</text>
+  <rect class="grp" x="735" y="56" width="220" height="26" rx="13"/><text class="s m" x="845" y="74">산업용 팔 (UR — 나중)</text>
+</svg>
+<figcaption>핵심은 로봇의 이름으로 분기하지 않고 선언된 능력만 본다(§11-1·§11-5). 같은 어댑터도 상황에 따라 칸이 바뀐다 —
+STUDIO 에서는 추론 중에만 세울 길이 있다. 선언이 참인지는 <code>elbowroom port check</code> 가 재고, 선언과 다른 능력은 꺼 둔다.
+그림 밖의 경우: 가드는 없고 <code>stop</code> 만 있으면 정지를 <code>stop</code> 으로(기본 꺼짐), 가드 데드맨이 없으면 화면이
+"감시가 죽으면 팔은 서지 않는다" 를 적는다.</figcaption>
+</figure>
+
+<!-- ───────────────────────── 7 ───────────────────────── -->
+<h2 id="f7">7. AI 가 부르는 순서 — "사과를 왼쪽 통에"</h2>
+<figure>
+<svg viewBox="0 0 1000 470" role="img" aria-label="사람이 말하면 AI 에이전트가 장면을 읽고 plan 을 부른다. 충돌로 거절되면 code 와 거리를 읽고 다시 부르고, 통과한 미리보기를 사람이 보고 허락하면 Elbowroom 이 팔에 go 를 넘기고 감시한다.">
+  <defs>
+    <marker id="f7a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="f7w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk-warn" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+  <rect class="box" x="40" y="16" width="120" height="36" rx="6"/><text class="b" x="100" y="39">사람</text>
+  <rect class="box" x="260" y="16" width="140" height="36" rx="6"/><text class="b" x="330" y="39">AI 에이전트</text>
+  <rect class="accb" x="530" y="16" width="140" height="36" rx="6"/><text class="b" x="600" y="39">Elbowroom</text>
+  <rect class="box" x="800" y="16" width="140" height="36" rx="6"/><text class="b" x="870" y="39">팔 · 어댑터</text>
+  <line class="lifeline" x1="100" y1="52" x2="100" y2="460"/>
+  <line class="lifeline" x1="330" y1="52" x2="330" y2="460"/>
+  <line class="lifeline" x1="600" y1="52" x2="600" y2="460"/>
+  <line class="lifeline" x1="870" y1="52" x2="870" y2="460"/>
+
+  <line class="ln" x1="100" y1="88" x2="328" y2="88" marker-end="url(#f7a)"/><text x="215" y="80">사과를 왼쪽 통에</text>
+  <line class="ln" x1="330" y1="124" x2="598" y2="124" marker-end="url(#f7a)"/><text class="mono" x="465" y="116">elbowroom_scene</text>
+  <line class="ln dash" x1="600" y1="160" x2="332" y2="160" marker-end="url(#f7a)"/><text class="s" x="465" y="152">apple_1 · bin_left · 덩어리 3</text>
+  <line class="ln" x1="330" y1="196" x2="598" y2="196" marker-end="url(#f7a)"/><text class="mono" x="465" y="188">plan(grasp apple_1)</text>
+  <line class="ln-warn dash" x1="600" y1="232" x2="332" y2="232" marker-end="url(#f7w)"/><text class="s warn" x="465" y="224">collision — 팔뚝 ↔ 통 벽, 14mm 비키면</text>
+  <line class="ln" x1="330" y1="268" x2="598" y2="268" marker-end="url(#f7a)"/><text class="s" x="465" y="260">plan — 위로 20mm 비켜서</text>
+  <line class="ln dash" x1="600" y1="304" x2="332" y2="304" marker-end="url(#f7a)"/><text class="s" x="465" y="296">ok · 유령 팔 미리보기</text>
+  <line class="ln" x1="330" y1="340" x2="102" y2="340" marker-end="url(#f7a)"/><text class="s" x="215" y="332">미리보기를 보여 준다</text>
+  <line class="ln-acc" x1="100" y1="376" x2="598" y2="376" marker-end="url(#f7a)"/><text class="s acc" x="465" y="368">[실행] — 사람의 허락 (화면)</text>
+  <line class="ln" x1="600" y1="412" x2="868" y2="412" marker-end="url(#f7a)"/><text class="mono" x="735" y="404">go — 0.5초 치씩</text>
+  <rect class="accb" x="594" y="412" width="12" height="40"/>
+  <text class="l s m" x="616" y="446">감시가 남은 경유점을 본다</text>
+</svg>
+<figcaption>AI 는 이름으로 가리키고, 거절의 code 와 "얼마나 비키면" 을 읽고 고쳐 부른다(§9). 닿는지의 판정·여유·서라는 신호는
+기하가 하고, 실물 팔의 <code>go</code> 는 사람의 허락 뒤에만 간다(§13 의 7). <code>plan</code> 은 움직이지 않으니 AI 가 몇 번을 불러도 팔은 그대로다.
+MCP 의 <code>elbowroom_go</code>·<code>grasp</code>·<code>release</code> 는 스위치 뒤에 있다.</figcaption>
+</figure>
+
+<!-- ───────────────────────── 8 ───────────────────────── -->
+<h2 id="f8">8. 단계와 관문</h2>
+<figure>
+<svg viewBox="0 0 1000 260" role="img" aria-label="0단계부터 7단계까지. 0단계 엔진과 인터페이스는 시뮬만, 1·2단계 보이기와 감시 advise 는 팔에 닿지 않고 첫 출시다. 3단계 slow·hold 는 팔을 세우고, 5단계는 시뮬, 6단계 실물 go 는 팔을 움직인다. 3단계와 6단계 앞에서 문을 다시 연다.">
+  <text class="s warn b" x="427" y="40">문 다시 연다</text>
+  <text class="s warn b" x="793" y="40">문 다시 연다</text>
+
+  <rect class="k-sim" x="20" y="50" width="112" height="8"/><rect class="box" x="20" y="58" width="112" height="98"/>
+  <text class="b" x="76" y="82">0</text><text class="s" x="76" y="104">엔진·인터페이스</text><text class="s m" x="76" y="124">시뮬만</text><text class="mono s" x="76" y="144">P0·V0~V2</text>
+  <rect class="k-safe" x="142" y="50" width="112" height="8"/><rect class="box" x="142" y="58" width="112" height="98"/>
+  <text class="b" x="198" y="82">1</text><text class="s" x="198" y="104">보이기</text><text class="s m" x="198" y="124">안 닿음</text><text class="mono s" x="198" y="144">V3</text>
+  <rect class="k-safe" x="264" y="50" width="112" height="8"/><rect class="box" x="264" y="58" width="112" height="98"/>
+  <text class="b" x="320" y="82">2</text><text class="s" x="320" y="104">감시 advise</text><text class="s m" x="320" y="124">안 닿음</text><text class="mono s" x="320" y="144">V4·V5</text>
+  <rect class="k-stop" x="386" y="50" width="112" height="8"/><rect class="box" x="386" y="58" width="112" height="98"/>
+  <text class="b" x="442" y="82">3</text><text class="s" x="442" y="104">slow·hold</text><text class="s m" x="442" y="124">세운다</text>
+  <rect class="k-safe" x="508" y="50" width="112" height="8"/><rect class="box" x="508" y="58" width="112" height="98"/>
+  <text class="b" x="564" y="82">4</text><text class="s" x="564" y="104">이름·things</text><text class="s m" x="564" y="124">안 닿음</text>
+  <rect class="k-sim" x="630" y="50" width="112" height="8"/><rect class="box" x="630" y="58" width="112" height="98"/>
+  <text class="b" x="686" y="82">5</text><text class="s" x="686" y="104">plan·go·MCP</text><text class="s m" x="686" y="124">시뮬만</text><text class="mono s" x="686" y="144">V6·V7</text>
+  <rect class="k-move" x="752" y="50" width="112" height="8"/><rect class="box" x="752" y="58" width="112" height="98"/>
+  <text class="b" x="808" y="82">6</text><text class="s" x="808" y="104">실물 go</text><text class="s m" x="808" y="124">움직인다</text>
+  <rect class="grp" x="874" y="50" width="112" height="106"/>
+  <text class="b" x="930" y="82">7</text><text class="s" x="930" y="104">후보</text><text class="s m" x="930" y="124">ros2 · ur · GPU</text>
+
+  <line class="tick" x1="20" y1="176" x2="376" y2="176"/>
+  <line class="tick" x1="20" y1="170" x2="20" y2="182"/><line class="tick" x1="376" y1="170" x2="376" y2="182"/>
+  <text class="s b" x="198" y="198">첫 출시 — 감시(advise)까지</text>
+
+  <rect class="k-sim" x="20" y="226" width="14" height="10"/><text class="l s" x="40" y="235">시뮬만</text>
+  <rect class="k-safe" x="120" y="226" width="14" height="10"/><text class="l s" x="140" y="235">팔에 안 닿음</text>
+  <rect class="k-stop" x="250" y="226" width="14" height="10"/><text class="l s" x="270" y="235">세운다</text>
+  <rect class="k-move" x="350" y="226" width="14" height="10"/><text class="l s" x="370" y="235">움직인다</text>
+</svg>
+<figcaption>0~2단계는 팔에 닿지 않고 STUDIO 를 고치지 않는다(§15). 0단계는 PIPER(6축)와 SO-101(5축) 시뮬 둘로 관문 표를 채워
+핵심에 PIPER 가 새어 들지 않았음을 보인다. 팔을 세우거나 움직이는 단계(3·6) 앞에서는 앞 단계의 숫자를 보고 사람이 다시 정한다.</figcaption>
+</figure>
+
+</body>
+</html>
