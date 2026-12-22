@@ -25,7 +25,6 @@ z≈0.095 에 둔다 — 그때 손가락 끝이 z≈0.005, 즉 4cm 큐브를 �
 """
 
 import logging
-import math
 import threading
 import time
 
@@ -100,14 +99,10 @@ def _model():
     것이 맞다 — 반대가 아니다.
     """
     from piper_robot.armmodel import ArmModel
-    from piper_robot.joints import JOINT_CALIBRATION
 
-    m = ArmModel.load("piper")
-    cal = np.array([[JOINT_CALIBRATION[j][0], JOINT_CALIBRATION[j][1]] for j in JOINTS]) \
-        * math.pi / 180000.0
-    m.limits = np.stack([np.maximum(m.limits[:, 0], cal[:, 0]),
-                         np.minimum(m.limits[:, 1], cal[:, 1])], axis=1)
-    return m
+    # ⚠ 사본이어야 한다. `load` 는 게이트웨이가 같이 쓰는 캐시라, 그 자리에서 고치면 자세 조종·릴레이의
+    #   한계까지 좁아진다 (2026-12-22 까지 그랬다 — 시연을 한 번 돌리면 접힌 팔에서 IK 가 안 풀린다)
+    return ArmModel.load("piper").commandable()
 
 
 def grasp_rotation(model=None) -> np.ndarray:

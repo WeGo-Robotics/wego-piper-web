@@ -30,13 +30,18 @@ PIPER 의 관절값을 직접 대입할 수는 없다.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from piper_robot import kinematics as K
+from piper_robot.joints import JOINT_CALIBRATION
+
+if TYPE_CHECKING:
+    from piper_robot.trajectory import Trajectory
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 
@@ -50,6 +55,8 @@ class Solution:
     iters: int
     pos_mm: float
     rot_deg: float
+    #: `ik_far` 가 어느 시드로 풀었나 — "current" · "home" · "random". 못 풀었거나 `ik` 면 ""
+    via: str = ""
 
     @property
     def reason(self) -> str:
@@ -57,6 +64,11 @@ class Solution:
             return ""
         return (f"IK 가 목표에 못 닿았습니다 "
                 f"(위치 {self.pos_mm:.0f}mm, 자세 {self.rot_deg:.0f}° 남음)")
+
+
+def _gap(s: Solution) -> float:
+    """남은 오차 하나로 — 어느 쪽이 더 가까운지 고를 때만 쓴다 (1mm 와 1° 를 같게)."""
+    return s.pos_mm + s.rot_deg
 
 
 class ArmModel:
@@ -72,6 +84,20 @@ class ArmModel:
     def with_tool(self, tool) -> "ArmModel":
         """같은 팔에 그리퍼를 단 모델. `None` 이면 자기 자신 — `load` 는 캐시라 고쳐 쓰면 모두가 바뀐다."""
         return self if tool is None else ArmModel(self.name, self.geom, self.limits, tool)
+
+    def commandable(self) -> "ArmModel":
+        """한계를 **캘리브레이션 표로 좁힌** 모델 — 여기서 나온 해는 팔에 그대로 명령할 수 있다.
+
+        기본 한계는 URDF + 5° 라 실제로 앉아 있는 자세를 *표현* 하기 위한 것이고(joint5 ±75°),
+        명령은 정규화 ±100(joint5 ±65°)에서 잘린다. 그 사이의 해를 명령하면 팔이 영영 못 간다.
+        PIPER 가 아니면 표가 없으므로 자기 자신이다.
+        """
+        if self.name != "piper":
+            return self
+        cal = np.radians([JOINT_CALIBRATION[j] for j in K.ARM_JOINTS]) / 1000.0
+        lim = np.stack([np.maximum(self.limits[:, 0], cal[:, 0]),
+                        np.minimum(self.limits[:, 1], cal[:, 1])], axis=1)
+        return ArmModel(self.name, self.geom, lim, self.tool)
 
     # ── 만들기 ──
 
@@ -151,10 +177,14 @@ class ArmModel:
 
     def ik(self, target: np.ndarray, seed: np.ndarray) -> Solution:
         """말단 4x4 → 관절각. **`seed` 에서 출발한다** — 이어짐이 거기서 나온다."""
+        return self._solve(target, seed)
+
+    def _solve(self, target: np.ndarray, seed: np.ndarray,
+               damping: float = K.IK_DAMPING) -> Solution:
         tool = self.tool
         flange = target if tool is None else target @ np.linalg.inv(tool.T)
         r = K.ik(flange, seed, self.limits, geom=self.geom, weights=self.weights,
-                 tol_mm=self.tol_mm, tol_deg=self.tol_deg)
+                 damping=damping, tol_mm=self.tol_mm, tol_deg=self.tol_deg)
         q = np.asarray(r["q"])
         pos_mm = float(r["pos_mm"])
         if tool is not None:
@@ -162,6 +192,54 @@ class ArmModel:
             #   플랜지 값을 그대로 주면 부르는 쪽이 실제보다 잘 맞은 줄 안다
             pos_mm = float(np.linalg.norm(self.fk(q)[:3, 3] - target[:3, 3]) * 1000.0)
         return Solution(bool(r["ok"]), q, int(r["iters"]), pos_mm, float(r["rot_deg"]))
+
+    #: `ik_far` 의 무작위 재시작 횟수
+    RESTARTS = 8
+    #: "거의 다 왔다" 의 기준(mm + °)과, 거기서 이어 풀 때의 감쇠 (평소는 `K.IK_DAMPING` 0.05)
+    CLOSE = 10.0
+    CLOSE_DAMPING = 0.01
+
+    def ik_far(self, target: np.ndarray, current: np.ndarray) -> Solution:
+        """**먼** 목표의 풀이. 시드를 차례로 바꿔 가며 처음 풀린 해를 준다 (feature/ai-ik-solver.md §5-1).
+
+        `ik` 는 시드 = 직전 해일 때 잘 풀린다. 목표가 한 번에 멀리 뛰면 시연이 실제로 간 자세도 넷 중
+        하나는 못 푼다 — 못 가는 것이 아니라 그 시드에서 못 닿는 것이다.
+
+        ⚠ 이어지는 조종에는 쓰지 않는다. 시드가 바뀌면 같은 자세의 **다른 해**로 건너뛸 수 있다.
+        같은 (목표, 지금) 이면 늘 같은 답이다 — 무작위 시드도 고정이다.
+        """
+        rng = np.random.default_rng(0)
+        best, spent = None, 0
+        for i in range(2 + self.RESTARTS):
+            via = ("current", "home")[i] if i < 2 else "random"
+            seed = (current if i == 0 else self.home() if i == 1
+                    else rng.uniform(self.limits[:, 0], self.limits[:, 1]))
+            sol = self._solve(target, seed)
+            spent += sol.iters
+            if not sol.ok and _gap(sol) < self.CLOSE:
+                # 거의 다 와서 반복이 끝난 것은 막힌 것이 아니라 덜 간 것이다. 접힌 자세(손목 중심이 1축 위 —
+                # 시연의 시작·끝이 거기다)처럼 특이점 근처에서는 감쇠가 걸음을 잘게 만든다. 여기서는 오차가
+                # 작아 감쇠를 낮춰도 폭주하지 않는다
+                sol = self._solve(target, sol.q, self.CLOSE_DAMPING)
+                spent += sol.iters
+            if sol.ok:
+                return replace(sol, iters=spent, via=via)
+            if best is None or _gap(sol) < _gap(best):
+                best = sol
+        return replace(best, iters=spent)
+
+    def plan_to(self, target: np.ndarray, current: np.ndarray, **kw) -> "Trajectory":
+        """지금 관절에서 목표 말단 자세까지의 길. 인자와 순서는 `trajectory.plan`."""
+        from piper_robot import trajectory
+
+        return trajectory.plan(self, target, current, **kw)
+
+    def pose_gap(self, q_rad: np.ndarray, target: np.ndarray) -> tuple[float, float]:
+        """이 관절값의 말단이 목표에서 얼마나 떨어졌나 `(mm, °)`."""
+        T = self.fk(q_rad)
+        c = (np.trace(T[:3, :3].T @ target[:3, :3]) - 1.0) / 2.0
+        return (float(np.linalg.norm(T[:3, 3] - target[:3, 3]) * 1000.0),
+                math.degrees(math.acos(min(1.0, max(-1.0, c)))))
 
     def home(self) -> np.ndarray:
         """시드가 없을 때의 출발점. 한계의 가운데다 — 어느 가지에도 안 치우친다."""
