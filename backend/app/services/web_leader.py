@@ -383,6 +383,7 @@ class WebLeader:
         from app.services.relay import RelayError, relays
         from app.services.robot_manager import _call
 
+        from app.services.goal_sim import goal_sim
         from app.services.sim_demo import sim_demo
 
         with self._lock:
@@ -392,6 +393,8 @@ class WebLeader:
             #   알 수 없고, 수집 중이면 그 데이터가 뒤섞인다. 양쪽에서 막는다.
             if sim_demo.is_running:
                 raise RuntimeError("스크립트 시연이 돌고 있습니다 — 먼저 정지하세요")
+            if goal_sim.is_running:
+                raise RuntimeError("길 모델 시험이 돌고 있습니다 — 먼저 멈추세요")
             # 앵커 = 팔로워의 지금 자세 (SO-101 정합과 같다 — 점프 0)
             try:
                 reader = shm_arm.StateReader(follower)

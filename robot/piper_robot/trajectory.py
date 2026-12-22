@@ -62,6 +62,7 @@ class Trajectory:
     note: str = ""           # `demo` 를 못 쓰고 `joint` 로 물러선 까닭
     reason: str = ""
     at: int | None = None    # 걸린 경유점 번호. 길을 그리기 전에 거절했으면 None
+    land_deg: float = 0.0    # 길 모델의 끝을 정확한 해에 꽂느라 옮긴 만큼 (가장 많이 옮긴 관절)
 
     @property
     def seconds(self) -> float:
@@ -158,32 +159,32 @@ def check(model: "ArmModel", q: np.ndarray, target: np.ndarray, *, floor_m: floa
     return "", None
 
 
-def _demo(model: "ArmModel", paths, target: np.ndarray, q0: np.ndarray) -> tuple[np.ndarray | None, str]:
-    """길 모델의 청크를 도착까지 자르고 끝을 꽂는다. `(길, 못 쓴 까닭)`."""
+def _demo(model: "ArmModel", paths, target: np.ndarray, q0: np.ndarray) -> tuple[np.ndarray | None, str, float]:
+    """길 모델의 청크를 도착까지 자르고 끝을 꽂는다. `(길, 못 쓴 까닭, 끝을 옮긴 만큼 °)`."""
     flange = target if model.tool is None else target @ np.linalg.inv(model.tool.T)
     # 배운 적 없는 자리에서는 어쩌다 검사를 통과해도 멀리 도는 길이다 (중앙 2초 더)
     if model.prior is not None and max(model.prior.familiarity(x) for x in (
             flange, K.link_transforms(q0[None], model.geom)[0, model.geom.tip_index])) > KNOWN:
-        return None, "시연이 간 적 없는 자리입니다"
+        return None, "시연이 간 적 없는 자리입니다", 0.0
     raw = paths.chunk(q0, flange).clip(*model.limits.T)
     T = K.link_transforms(np.vstack([q0, raw]), model.geom)[:, model.geom.tip_index]
     mm = np.linalg.norm(T[:, :3, 3] - flange[:3, 3], axis=1) * 1000.0
     deg = np.degrees(np.arccos(((np.einsum("nij,ij->n", T[:, :3, :3], flange[:3, :3]) - 1.0) / 2.0).clip(-1.0, 1.0)))
     far = (mm > ARRIVE_MM) | (deg > ARRIVE_DEG)
     if not far[0]:                                # 모델의 끝 오차보다 가깝다 — 따라가면 나갔다가 돌아온다
-        return None, "목표가 바로 앞이라 곧게 갑니다"
+        return None, "목표가 바로 앞이라 곧게 갑니다", 0.0
     out = np.flatnonzero(far[1:])
     arrive = min(int(out[-1]) + 1, len(raw) - 1) if len(out) else 0
     # 시드는 청크 끝이어야 한다 — 다른 시드로 풀면 같은 자세의 다른 해에 닿아 끝에서 손목이 크게 돈다
     sol = model.settle(target, raw[-1])
     if not sol.ok:
-        return None, "길 모델의 끝이 목표로 안 풀립니다"
+        return None, "길 모델의 끝이 목표로 안 풀립니다", 0.0
     off = math.degrees(float(np.abs(sol.q - raw[arrive]).max()))
     if off > LAND_DEG:
-        return None, f"길 모델의 끝이 목표와 멉니다 ({off:.0f}°)"
+        return None, f"길 모델의 끝이 목표와 멉니다 ({off:.0f}°)", off
     # 보정을 더하면 한계에 붙어 가던 길이 살짝 넘을 수 있다
     lo, hi = np.minimum(model.limits[:, 0], q0), np.maximum(model.limits[:, 1], q0)
-    return land(smooth(np.vstack([q0, raw[: arrive + 1]])), sol.q).clip(lo, hi), ""
+    return land(smooth(np.vstack([q0, raw[: arrive + 1]])), sol.q).clip(lo, hi), "", off
 
 
 def plan(model: "ArmModel", target: np.ndarray, current: np.ndarray, *,
@@ -199,17 +200,17 @@ def plan(model: "ArmModel", target: np.ndarray, current: np.ndarray, *,
     # ⚠ 끝점은 **명령할 수 있는 범위**에서 푼다. URDF 한계로 풀면 robotd 가 ±100 에서 잘라 팔이 목표에 안 선다
     model = model.commandable()
 
-    def finish(path: np.ndarray, via: str, seed: str, note: str = "") -> Trajectory:
+    def finish(path: np.ndarray, via: str, seed: str, note: str = "", land_deg: float = 0.0) -> Trajectory:
         q = retime(path, vmax, amax, hz)
         reason, at = check(model, q, target, floor_m=floor_m, vmax=vmax, amax=amax, hz=hz)
-        return Trajectory(not reason, q, via, hz, seed, note, reason, at)
+        return Trajectory(not reason, q, via, hz, seed, note, reason, at, land_deg)
 
     note = ""
     if shape == "demo":
         paths = paths or goaltraj.load(model.name)
-        path, note = (None, "길 모델이 없습니다") if paths is None else _demo(model, paths, target, q0)
+        path, note, off = (None, "길 모델이 없습니다", 0.0) if paths is None else _demo(model, paths, target, q0)
         if path is not None:
-            out = finish(path, "demo", "chunk")
+            out = finish(path, "demo", "chunk", land_deg=off)
             if out.ok:
                 return out
             note = f"길 모델의 길이 검사에 걸렸습니다: {out.reason}"

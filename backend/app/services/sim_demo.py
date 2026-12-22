@@ -169,6 +169,7 @@ class SimDemo:
     def start(self, episodes: int = 1, relay: bool = True, randomize: bool = True) -> dict:
         """⚠ 웹 리더와 **동시에 못 돈다** — 둘이 같은 팔을 밀면 누가 민 자세인지 알 수 없다."""
         from app.services import sim_robot_client as sim
+        from app.services.goal_sim import goal_sim
         from app.services.web_leader import web_leader
 
         with self._lock:
@@ -176,6 +177,8 @@ class SimDemo:
                 raise DemoError("시연이 이미 돌고 있습니다")
             if web_leader.is_running:
                 raise DemoError("조종 창이 팔을 잡고 있습니다 — 먼저 끝내세요")
+            if goal_sim.is_running:
+                raise DemoError("길 모델 시험이 돌고 있습니다 — 먼저 멈추세요")
             if not sim.sim_available():
                 raise DemoError("simd 가 응답하지 않습니다 — 시뮬 데몬이 떠 있나요?")
             objs = sim.call("objects", default=None)

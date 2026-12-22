@@ -322,8 +322,12 @@ class SimHub:
         """움직이는 물체 전부를 제자리로 (팔은 그대로). 조종 창의 [환경 리셋]."""
         return self._world().reset_objects()
 
-    def place_object(self, oid: str, x: float, y: float) -> list[float]:
-        return self._world().place(str(oid), float(x), float(y))
+    def place_object(self, oid: str, x: float, y: float, yaw_deg: float | None = None) -> list[float]:
+        return self._world().place(str(oid), float(x), float(y), yaw_deg=yaw_deg)
+
+    def contacts(self, watch: bool = True) -> list[list[str]]:
+        """지난번 뒤로 닿은 몸체 짝 (길 모델 시험이 건드린 판을 센다, feature/ai-ik-solver.md §5-6)."""
+        return self._world().contacts(bool(watch))
 
     def point_from_view(self, cam: str = "top", u: float = 0.5, v: float = 0.5,
                         aspect: float = 4.0 / 3.0, z: float = 0.0) -> dict:

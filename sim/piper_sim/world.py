@@ -42,6 +42,8 @@ class World:
         self._hold = True
         self._running = False
         self._thread: threading.Thread | None = None
+        #: 지난번 `contacts` 뒤로 닿은 geom 짝들. `None` 이면 안 센다
+        self._touch: set | None = None
         self.steps = 0
         self.lag_s = 0.0          # 벽시계 대비 밀린 시간 — 진단용
         mujoco.mj_forward(self.model, self.data)
@@ -104,6 +106,17 @@ class World:
             bid = self.jm.objects.get(oid)
             return None if bid is None else [float(v) for v in self.data.xpos[bid]]
 
+    def contacts(self, watch: bool = True) -> list[list[str]]:
+        """지난번에 부른 뒤로 **한 번이라도 닿은** 몸체 짝. 첫 부름은 세기를 켜고 빈 목록을 준다. `watch=False` 면 끈다.
+
+        부른 순간의 접촉만 주면 스친 것을 놓친다 — 그래서 물리 루프가 매 스텝 모은다. 테이블은 `world` 다.
+        """
+        with self._lock:
+            got, self._touch = self._touch or (), set() if watch else None
+            body = self.model.geom_bodyid
+            pairs = {tuple(sorted((self.model.body(body[a]).name, self.model.body(body[b]).name))) for a, b in got}
+        return [list(p) for p in sorted(pairs) if p[0] != p[1]]
+
     def object_at(self, x: float, y: float, radius: float = 0.07) -> dict | None:
         """테이블 위 한 점에 **제일 가까운 움직이는 물체**. 반경 밖이면 None.
 
@@ -122,11 +135,12 @@ class World:
                 best = (o, d)
         return None if best is None else {**best[0], "distance": round(best[1], 4)}
 
-    def place(self, oid: str, x: float, y: float, z: float | None = None) -> list[float]:
+    def place(self, oid: str, x: float, y: float, z: float | None = None,
+              yaw_deg: float | None = None) -> list[float]:
         """물체를 테이블 위 (x, y) 에 다시 놓는다 — 시연 무작위화·에피소드 리셋·클릭 배치.
 
         높이는 모양에서 온다(`scene_spec.rest_z`) — 상수 0.02 는 큐브에만 맞았다. 자세는
-        가상환경이 적은 각도로 되돌린다(굴러간 물체가 반듯하게 선다).
+        가상환경이 적은 각도로 되돌린다(굴러간 물체가 반듯하게 선다). `yaw_deg` 를 주면 세로축 돌림만 그것으로 한다.
 
         ⚠ **고정물은 못 옮긴다.** 자유관절이 없어 qpos 에 자리가 없고 body pos 는 컴파일에
         박혀 있다 — 옮기려면 가상환경을 고쳐 다시 올려야 한다. 조용히 무시하면 "눌렀는데 안
@@ -141,7 +155,8 @@ class World:
         if not obj["movable"]:
             raise ValueError(f"'{oid}' 는 고정물이라 못 옮깁니다 — 가상환경을 고쳐 다시 올리세요")
         zz = scene_spec.rest_z(obj) if z is None else float(z)
-        q = scene_spec.euler_quat(obj["euler_deg"])
+        roll, pitch, yaw = obj["euler_deg"]
+        q = scene_spec.euler_quat([roll, pitch, yaw if yaw_deg is None else float(yaw_deg)])
         with self._lock:
             adr = self.model.jnt_qposadr[mujoco.mj_name2id(
                 self.model, mujoco.mjtObj.mjOBJ_JOINT, f"{oid}_free")]
@@ -197,6 +212,7 @@ class World:
             jm.hold(data)                           # 서보 목표 = 지금 자세 (튐 방지)
             self.model, self.data, self.jm, self.spec = model, data, jm, v
             self._goal, self._hold = None, True
+            self._touch = None if self._touch is None else set()       # 옛 모델의 geom 번호다
         for cb in list(self.on_model_change):
             try:
                 cb()
@@ -376,6 +392,8 @@ class World:
                     self.jm.write_ctrl(self.data, self._goal)
                     self._goal = None       # 한 번 쓰면 액추에이터가 들고 있는다
                 mujoco.mj_step(self.model, self.data)
+                if self._touch is not None and self.data.ncon:
+                    self._touch.update(map(tuple, self.data.contact.geom.tolist()))
             self.steps += 1
             next_t += dt
             now = time.perf_counter()

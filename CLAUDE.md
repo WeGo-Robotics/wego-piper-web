@@ -116,7 +116,7 @@ C4 3계층 다이어그램: [docs/architecture-c4.drawio](docs/architecture-c4.d
 | `PUT`·`DELETE /api/auth/password` | 로그인 켜기·바꾸기·끄기 (끄는 것도 지금 비밀번호가 필요) |
 | `/api/ext/v1/*` | 외부 제어 API — 미션·상태·heartbeat·E-stop ([feature/external-api.md](feature/external-api.md)). `PIPER_API_TOKEN` Bearer 필수, 미설정이면 503 |
 | `/api/leader/goal/*` · `/api/ext/v1/motion/*` | 범용 LLM 직접 조종 — 집게 중심의 목표를 받아 검사하고 걸어가는 **목표 리더**(`goal_<팔로워>`). 범위 밖은 자르지 않고 거절한다. 시뮬 팔만, 외부는 `PIPER_EXT_MOTION` 뒤. 지켜보는 화면은 `/direct`, 누르는 창은 조작판 `/pilot` ([feature/llm-direct-control.md](feature/llm-direct-control.md)) |
-| `/api/goal-models/*` | 길 모델 — 팔이 먼 목표까지 가는 길을 데이터셋에서 굽고(유닛 `piper-goal-bake`, GPU 20~30분), 검증·확인하고, 쓰는 것을 바꾼다 ([feature/ai-ik-solver.md](feature/ai-ik-solver.md) §5-6). 화면은 `/goal-models`. 팔을 움직이지 않는다 |
+| `/api/goal-models/*` | 길 모델 — 팔이 먼 목표까지 가는 길을 데이터셋에서 굽고(유닛 `piper-goal-bake`, GPU 20~30분), 검증·확인하고, 쓰는 것을 바꾼다 ([feature/ai-ik-solver.md](feature/ai-ik-solver.md) §5-6). 화면은 `/goal-models`. 시험 창(`/plan` · `/sim/*`)이 길을 견주고 걷는데 **시뮬 팔만** 움직인다 |
 | `/api/phase/*` | 작업 단계(phase) 분석·라벨·신호 (분류기 자체는 `python -m piper_phase` 로 단독 실행 가능) |
 | `GET /api/datasets/{id}/episodes/{ep}/frames/{cam}/{i}` | 디코딩 캐시 프레임 (에피소드 뷰어) |
 | `GET /api/datasets/{id}/videos/{cam}/{chunk}/{file}` | chunk mp4 Range 서빙 (뷰어 동영상 모드) |

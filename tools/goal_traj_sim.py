@@ -6,7 +6,7 @@
 간다. `ArmModel.plan_to` 를 쓰는 세 이동에서 팔이나 든 블럭이 상자·통·테이블을 건드렸는지, 블럭이 통에 들어갔는지, 이동에
 걸린 시간을 센다. 물리는 MuJoCo 를 화면·데몬 없이 직접 돌린다 — 게이트웨이도 시뮬 데몬도 필요 없다.
 
-손목 방향은 **시연 사전에서** 고른다 — 그 자리에서 사람이 가장 많이 쓴, 아래를 보는 방향. 시뮬 시연(`sim_demo`)의 방향은
+손목 방향은 **시연 사전에서** 고른다 — 그 자리에서 사람이 가장 많이 쓴, 아래를 보는 방향(`goal_sim.wrists`). 시뮬 시연(`sim_demo`)의 방향은
 손으로 찾은 것이라 사람이 쓴 적이 없고, 그러면 길 모델이 아예 안 쓰인다.
 
 ⚠ 둘 다 장면을 모른다. 재는 것은 "사람처럼 가는 것이 덜 부딪히나" 이지 장애물 회피가 아니다.
@@ -29,27 +29,7 @@ for _p in ("robot", "sim", "backend"):
 import numpy as np  # noqa: E402
 
 BIN = (0.32, -0.20)
-#: 옮기는 높이 (link6, m) — 든 블럭 밑이 테이블에서 6cm 쯤이다
-LIFT = 0.175
 WAYS = ("demo", "joint")
-
-
-def wrist(m, x: float, y: float, z: float) -> np.ndarray:
-    """(x, y) 위에서 사람이 가장 많이 쓴, 아래를 보는 회전. 손끝이 그 자리에 오는 것 중에서."""
-    from piper_robot import ikprior
-
-    from app.services import sim_demo as D
-
-    T = ikprior.flange(m.prior.anchors, m.geom)
-    tip = T[:, :3, 3] + D.FINGER_REACH * T[:, :3, 2]
-    near = (np.linalg.norm(tip[:, :2] - (x, y), axis=1) < 0.05) & (np.abs(tip[:, 2] - z) < 0.06) & (T[:, 2, 2] < -0.96)
-    if not near.any():
-        raise LookupError("시연이 아래를 보고 간 적 없는 자리")
-    R = T[np.flatnonzero(near)[m.prior.counts[near].argmax()], :3, :3]
-    # 사람은 조금 기울여 쥔다 — 비교가 그 기울기에 걸리지 않게 곧게 세우고 돌림만 남긴다
-    fwd = R[:, 0] * (1, 1, 0)
-    X, Z = fwd / np.linalg.norm(fwd), np.array([0.0, 0.0, -1.0])
-    return np.stack([X, np.cross(Z, X), Z], axis=1)
 
 
 def scene(rng, cube, yaw_deg: float) -> dict:
@@ -71,12 +51,6 @@ def scene(rng, cube, yaw_deg: float) -> dict:
     return s
 
 
-def pose_at(R, x, y, z) -> np.ndarray:
-    T = np.eye(4)
-    T[:3, :3], T[:3, 3] = R, (x, y, z)
-    return T
-
-
 def one(job) -> dict:
     import mujoco
     from piper_robot import goaltraj
@@ -85,6 +59,8 @@ def one(job) -> dict:
     from piper_sim.world import World
 
     from app.services import sim_demo as D
+    from app.services.goal_sim import LIFT_Z as LIFT
+    from app.services.goal_sim import level, pose_at, wrists
     from app.services.relay import _norm_from_rad
 
     seed, way, file = job
@@ -93,7 +69,7 @@ def one(job) -> dict:
     while True:                                         # 사람이 아래를 보고 간 적 있는 자리에서만
         try:
             cube = np.array([rng.uniform(0.24, 0.42), rng.uniform(-0.05, 0.15)])
-            R, R_bin = wrist(m, *cube, 0.02), wrist(m, *BIN, 0.10)
+            R, R_bin = level(wrists(m, *cube, 0.02)[0]), level(wrists(m, *BIN, 0.10)[0])
         except LookupError:
             continue
         ends = [pose_at(R, *cube, z) for z in (D.GRASP_Z, LIFT)] + [pose_at(R_bin, *BIN, z) for z in (LIFT, D.DROP_Z)]

@@ -10,13 +10,15 @@ import { api } from '../services/api'
 import { fmt, msg, tb, useT } from '../i18n'
 import { useSystemMessage } from '../components/SystemMessages'
 import { BakeProgress, StageChip, pct, useModelId } from '../components/GoalModelBits'
+import GoalTrialWindow from '../components/GoalTrialWindow'
 import PlotlyChart from '../components/PlotlyChart'
-import { DEFAULT_ID, type CurvePoint, type GoalModelDetail, type GoalModelList, type GoalStage } from '../types/goalModels'
+import { DEFAULT_ID, type CurvePoint, type GoalModelDetail, type GoalModelList, type GoalStage, type TrialHistory } from '../types/goalModels'
 
 const TABS = [
   { id: 'overview', label: msg('개요') },
   { id: 'train', label: msg('학습') },
   { id: 'verify', label: msg('검증') },
+  { id: 'trials', label: msg('시험 기록') },
   { id: 'activity', label: msg('활동') },
 ] as const
 type TabId = (typeof TABS)[number]['id']
@@ -136,6 +138,36 @@ function Scores({ d }: { d: GoalModelDetail }) {
   )
 }
 
+function Trials({ got }: { got: TrialHistory }) {
+  const t = useT()
+  if (!got.items.length) return <p className="text-sm text-neutral-500">{t('아직 없다. 왼쪽의 시험 창에서 가상환경으로 돌리면 여기 남는다.')}</p>
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead className="text-left text-xs text-neutral-500">
+          <tr>{[t('때'), t('한 일'), t('결과'), t('걸린 시간')].map((h) => <th key={h} className="py-1 pr-3 font-normal">{h}</th>)}</tr>
+        </thead>
+        <tbody>
+          {got.items.map((r) => (
+            <tr key={r.at} className="border-t border-neutral-700/60 align-top">
+              <td className="whitespace-nowrap py-1.5 pr-3 text-xs leading-5 tabular-nums text-neutral-500">{when(r.at)}</td>
+              <td className="whitespace-nowrap py-1.5 pr-3">{r.kind === 'pick' ? t('집어 옮기기') : t('길 걷기')}</td>
+              <td className="py-1.5 pr-3 tabular-nums">
+                {r.kind === 'pick'
+                  ? <>{t('{done}/{rounds}회 · 통에 넣음 {put} · 건드림 {touched}', { done: r.done ?? 0, rounds: r.rounds ?? 0, put: r.put ?? 0, touched: r.touched ?? 0 })}
+                    <span className="text-neutral-400"> · {t('이동 {n}번 중 {by}번을 길 모델로 감', { n: r.moves ?? 0, by: r.by_model ?? 0 })}</span></>
+                  : <>{r.via === 'demo' ? t('길 모델로 감') : t('관절 직선으로 물러섬')}<span className="text-neutral-400"> · {t('계획에서 {deg}° 벌어짐', { deg: (r.off_deg ?? 0).toFixed(2) })}{!!r.hits?.length && <> · {t('{things} 에 닿음', { things: r.hits.map(tb).join(' · ') })}</>}</span></>}
+                {r.error ? <span className="text-amber-300"> · {tb(r.error)}</span> : r.stopped && <span className="text-neutral-400"> · {t('사람이 멈춤')}</span>}
+              </td>
+              <td className="whitespace-nowrap py-1.5 tabular-nums text-neutral-400">{r.seconds < 90 ? t('{s}초', { s: r.seconds }) : t('{min}분', { min: Math.round(r.seconds / 60) })}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 export default function GoalModelPage() {
   const t = useT()
   const { id = '' } = useParams()
@@ -144,6 +176,8 @@ export default function GoalModelPage() {
   const { notify, confirm: ask } = useSystemMessage()
   const [d, setD] = useState<GoalModelDetail | null>(null)
   const [list, setList] = useState<GoalModelList | null>(null)
+  const [trials, setTrials] = useState<TrialHistory | null>(null)
+  const [trying, setTrying] = useState(false)
   const [tab, setTab] = useState<TabId>('overview')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -151,12 +185,12 @@ export default function GoalModelPage() {
 
   const load = useCallback(async () => {
     try {
-      const [one, all] = await Promise.all([api.get<GoalModelDetail>(`/goal-models/${id}`), api.get<GoalModelList>('/goal-models')])
-      setD(one); setList(all); setError('')
+      const [one, all, tried] = await Promise.all([api.get<GoalModelDetail>(`/goal-models/${id}`), api.get<GoalModelList>('/goal-models'), api.get<TrialHistory>(`/goal-models/${id}/trials`)])
+      setD(one); setList(all); setTrials(tried); setError('')
     } catch (e) { setError(e instanceof Error ? e.message : t('불러오기 실패')) }
   }, [id, t])
   const baking = d?.stage === 'baking'
-  useEffect(() => { setD(null); setEdit(null); void load() }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setD(null); setEdit(null); setTrying(false); void load() }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!baking) return
     const timer = setInterval(() => { void load() }, 3000)
@@ -180,6 +214,7 @@ export default function GoalModelPage() {
     : d.unusable ? tb(d.unusable)
       : d.stage === 'review' ? (left ? t('확인 {left}개가 남았다', { left }) : '')
         : d.stage === 'retired' ? '' : t('검증을 넘은 모델만 쓸 수 있다')
+  const noTry = !['review', 'active', 'retired', 'unfit'].includes(d.stage) ? t('구운 것이 있어야 시험한다') : d.unusable ? tb(d.unusable) : ''
   const noDelete = d.stage === 'active' ? t('쓰는 중에는 버릴 수 없다') : baking ? t('굽는 중에는 버릴 수 없다') : ''
   const next: Record<GoalStage, string> = {
     baking: t('굽는 중이다. 끝나면 기계가 검증한다. 화면을 닫아도 계속된다.'),
@@ -206,13 +241,14 @@ export default function GoalModelPage() {
             <label className={`flex items-start gap-3 text-sm ${c.auto || d.stage !== 'review' ? '' : 'cursor-pointer'}`}>
               <input type="checkbox" className="mt-0.5" checked={!!c.at} disabled={c.auto || d.stage !== 'review' || busy}
                 onChange={(e) => void act(() => api.post(`/goal-models/${d.id}/checks`, { key: c.key, done: e.target.checked }))} />
-              <span className="flex-1">{tb(c.label)}{c.auto && <span className="ml-2 text-xs text-neutral-500">{t('기계가 채운다')}</span>}</span>
+              <span className="flex-1">{tb(c.label)}{c.auto && <span className="ml-2 text-xs text-neutral-500">{t('기계가 채운다')}</span>}
+                {c.key === 'sim' && !!trials?.rounds && <span className="ml-2 text-xs tabular-nums text-neutral-400">{t('지금까지 {n}회 · 통에 넣음 {put} · 건드림 {touched}', { n: trials.rounds, put: trials.put, touched: trials.touched })}</span>}</span>
               {c.at && <span className="text-xs tabular-nums text-neutral-500">{when(c.at)}</span>}
             </label>
           </li>
         ))}
       </ul>
-      {d.stage === 'review' && <p className="text-xs text-neutral-500">{t('견주고 돌려 보는 시험 창은 아직 없다. 지금은 직접 확인한 뒤 체크한다.')}</p>}
+      {d.stage === 'review' && <p className="text-xs text-neutral-500">{t('왼쪽의 시험 창에서 보고 돌린 뒤 체크한다. 시험 창을 띄운 채 체크할 수 있다.')}</p>}
     </Card>
   )
 
@@ -221,7 +257,7 @@ export default function GoalModelPage() {
       <div className="flex flex-wrap items-center gap-4">
         <h1 className="text-2xl font-bold"><span className="font-mono text-neutral-400">{idOf(d.id)}</span> {d.name}</h1>
         <div className="flex">
-          {TABS.filter((x) => !shipped || x.id === 'overview' || x.id === 'verify').map((x) => (
+          {TABS.filter((x) => !shipped || ['overview', 'verify', 'trials'].includes(x.id)).map((x) => (
             <button key={x.id} onClick={() => setTab(x.id)}
               className={`-mb-px border-b-2 px-3 py-1.5 text-sm transition-colors ${
                 tab === x.id ? 'border-blue-500 text-white' : 'border-transparent text-neutral-400 hover:text-neutral-200'}`}>
@@ -261,6 +297,8 @@ export default function GoalModelPage() {
                 {noUse && <p className="text-xs text-neutral-500">{noUse}</p>}
               </>
             )}
+            <button onClick={() => setTrying(true)} disabled={!!noTry || trying} title={noTry}
+              className="w-full rounded bg-neutral-700 px-3 py-1.5 text-sm text-white hover:bg-neutral-600 disabled:cursor-not-allowed disabled:opacity-40">{t('시험 창 열기')}</button>
             {!shipped && (
               <div className="flex gap-4 pt-1 text-sm">
                 <Link to={`/goal-models/new?from=${d.id}`} className="text-neutral-400 hover:text-neutral-200">{t('다시 굽기')}</Link>
@@ -333,6 +371,7 @@ export default function GoalModelPage() {
               </p>
             </>
           )}
+          {tab === 'trials' && trials && <Card title={t('시험 기록')}><Trials got={trials} /></Card>}
           {tab === 'activity' && !shipped && <Card title={t('활동')}><Activity items={d.activity} /></Card>}
         </div>
 
@@ -369,6 +408,7 @@ export default function GoalModelPage() {
           )}
         </div>
       </div>
+      {trying && <GoalTrialWindow key={d.id} id={d.id} sets={(d.held.length ? [...d.held, ...d.sets.map((s) => s.id).filter((x) => !d.held.includes(x))] : d.sets.map((s) => s.id))} onClose={() => setTrying(false)} onTried={() => void load()} />}
     </div>
   )
 }
