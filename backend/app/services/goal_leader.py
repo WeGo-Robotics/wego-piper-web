@@ -18,8 +18,11 @@ link6 이 아니라 **손가락 끝 사이의 점**이다(`TOOL`, link6 에서 9
 자세 열의 모든 경유점을 먼저 풀어 보고, 하나라도 걸리면 **아무것도 움직이지 않는다**. 범위 밖 목표를 잘라서 가지
 않는 이유: 자르면 부른 쪽이 믿는 자리와 실제가 벌어지고, 그 다음 목표가 전부 틀린다.
 
-길은 직선이 먼저다. 접힌 팔(파킹 자세)은 손목이 1축 위에 있어 직선으로는 첫 걸음부터 안 풀린다 — 그때만 관절을
-곧게 잇는 길(`ArmModel.plan_to`)로 간다.
+길은 직선이 먼저다. 접힌 팔(파킹 자세)은 손목이 1축 위에 있어 직선으로는 첫 걸음부터 안 풀린다 — 그때는 관절
+공간의 길(`ArmModel.plan_to` — 시연을 배운 길 모델, 못 쓰면 관절을 곧게)로 간다.
+
+**먼 이동(`far`)은 처음부터 그 길이다.** 한 걸음 상한이 없는 대신 부르는 쪽이 적어서 청해야 한다 — 숫자를 잘못 적은
+것과 멀리 가려는 것을 가르는 자리다. 집게가 곧게 가지 않으므로 내려가 쥐기에는 쓰지 않는다. 물체는 어느 길도 모른다.
 
 ## 박동은 **연 쪽의 것**만 센다
 
@@ -91,7 +94,11 @@ TOOL.setflags(write=False)
 
 _XYZ, _RPY = ("x", "y", "z"), ("roll", "pitch", "yaw")
 _DXYZ, _DRPY = ("dx", "dy", "dz"), ("droll", "dpitch", "dyaw")
-POSE_KEYS = frozenset((*_XYZ, *_RPY, *_DXYZ, *_DRPY, "orient", "gripper"))
+POSE_KEYS = frozenset((*_XYZ, *_RPY, *_DXYZ, *_DRPY, "orient", "gripper", "far"))
+#: 사람이 쓴 방향의 이름 — `demo1` 이 그 자리에서 가장 많이 쓴 것이다
+DEMO, DEMOS = "demo", 3
+#: 사람이 쓴 방향을 찾는 반지름(m). 닿는 것이 없으면 넓힌다 — 팔이 거의 다 뻗는 자리에서는 조금 옆의 방향이라야 닿는다
+DEMO_NEAR_M = (0.05, 0.10, 0.15)
 
 
 @dataclass(frozen=True)
@@ -102,6 +109,10 @@ class Limits:
     step_deg: float = 30.0
     speed_mm: float = 80.0
     speed_deg: float = 30.0
+    #: 먼 이동(`far`)의 빠르기. 빈 곳을 건너는 길이라 따로 둔다 — 80mm/s 로는 중앙 10초, 이것으로는 3초다.
+    #: ⚠ 부르는 쪽이 죽으면 설 때까지(2초) 그만큼 더 간다. 실물에 그대로 쓰지 않는다
+    far_speed_mm: float = 250.0
+    far_speed_deg: float = 90.0
 
 
 class GoalError(RuntimeError):
@@ -109,11 +120,12 @@ class GoalError(RuntimeError):
 
 
 class Rejected(Exception):
-    """안 가는 이유. `at` 은 몇 번째 자세인가(1부터)."""
+    """안 가는 이유. `at` 은 몇 번째 자세인가(1부터), `more` 는 다음 부름에 쓸 것 —
+    `orients`(그 자리에 닿는 사람이 쓴 방향들)·`note`."""
 
-    def __init__(self, code: str, reason: str, at: int = 1) -> None:
+    def __init__(self, code: str, reason: str, at: int = 1, **more) -> None:
         super().__init__(reason)
-        self.code, self.reason, self.at = code, reason, at
+        self.code, self.reason, self.at, self.more = code, reason, at, more
 
 
 @dataclass
@@ -124,6 +136,8 @@ class Leg:
     q: np.ndarray            # 경유점 (N,6), 0 번이 출발점. 안 움직이면 (1,6)
     gripper: float | None    # 도착한 **뒤에** 움직인다
     index: int               # 자세 열에서 몇 번째 (1부터)
+    via: str = ""            # 길을 낸 것 — "line"(집게가 곧게) · "demo"(길 모델) · "joint"(관절을 곧게). 안 움직이면 ""
+    note: str = ""           # 길 모델을 못 쓴 까닭
 
 
 def leader_name(follower: str) -> str:
@@ -188,6 +202,35 @@ class GoalMotion:
 
         return grasp_rotation(self.model)
 
+    def _flange_to_tip(self) -> np.ndarray:
+        return self.tool if self.full.tool is None else np.asarray(self.full.tool.T) @ self.tool
+
+    def orients(self, T: np.ndarray) -> list[tuple[dict, np.ndarray]]:
+        """`T` 의 자리에서 사람이 쓴 방향 중 **거기 닿는 것**, 많이 쓴 것부터. 이름은 그 자리에서만 뜻이 있다."""
+        if self.full.prior is None:
+            return []
+        at = T.copy()
+        for radius in DEMO_NEAR_M:
+            out = []
+            for R, used in self.full.prior.orientations_near(T[:3, 3], DEMOS, self._flange_to_tip(), radius):
+                at[:3, :3] = R
+                if self.model.ik_far(at @ self.tool_inv, self.model.home()).ok:
+                    pose = pose_dict(at)
+                    out.append(({"orient": f"{DEMO}{len(out) + 1}", "used": used,
+                                 "tilt_deg": round(math.degrees(math.acos(min(1.0, max(-1.0, -R[2, 2]))))),
+                                 **{k: pose[k] for k in _RPY}}, R))
+            if out:
+                return out
+        return []
+
+    def _unknown_place(self, T: np.ndarray) -> str:
+        """시연이 간 적 없는 자리면 그 말. 거절에 덧붙일 뿐 그것으로 막지 않는다 — 시연이 덮는 곳은 닿는 곳의 일부다."""
+        from piper_robot.trajectory import KNOWN
+
+        p = self.full.prior
+        far = p is not None and p.familiarity(T @ np.linalg.inv(self._flange_to_tip())) > KNOWN
+        return "시연이 간 적 없는 자리입니다" if far else ""
+
     # ── 목표 읽기 ──
     def target(self, spec: dict, base: np.ndarray, at: int) -> np.ndarray:
         """자세 하나 → 4x4. 안 준 축은 앞 자세(`base`)의 값이다."""
@@ -196,7 +239,7 @@ class GoalMotion:
             raise Rejected("bad_request", f"모르는 값입니다: {', '.join(sorted(extra))}", at)
         given = {k: v for k, v in spec.items() if v is not None}
         for k, v in given.items():
-            if k != "orient" and (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)):
+            if k not in ("orient", "far") and (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)):
                 raise Rejected("bad_request", f"{k} 는 숫자입니다", at)
         for a, b in ((_XYZ, _DXYZ), (_RPY, _DRPY)):
             if any(k in given for k in a) and any(k in given for k in b):
@@ -213,15 +256,24 @@ class GoalMotion:
             elif d in given:
                 T[i, 3] += given[d] / 1000.0
         if "orient" in given:
-            if given["orient"] != "down":
-                raise Rejected("bad_request", 'orient 는 "down" 뿐입니다', at)
-            T[:3, :3] = self.down()
+            T[:3, :3] = self.down() if given["orient"] == "down" else self._demo_rotation(given["orient"], T, at)
         elif any(k in given for k in _RPY):
             now = pose_dict(base)
             T[:3, :3] = rot(*(given.get(k, now[k]) for k in _RPY))
         elif turns:
             T[:3, :3] = rot(*(given.get(k, 0.0) for k in _DRPY)) @ base[:3, :3]
         return T
+
+    def _demo_rotation(self, name: str, T: np.ndarray, at: int) -> np.ndarray:
+        if name not in (f"{DEMO}{i}" for i in range(1, DEMOS + 1)):
+            raise Rejected("bad_request", 'orient 는 "down" 이나 "demo1"~"demo3" 입니다', at)
+        found = self.orients(T)
+        for info, R in found:
+            if info["orient"] == name:
+                return R
+        raise Rejected("unreachable", f"그 자리에서 사람이 쓴 방향은 {len(found)}개뿐입니다" if found
+                       else "그 자리에는 사람이 쓴 방향이 없습니다", at, orients=[i for i, _ in found],
+                       note=self._unknown_place(T))
 
     # ── 검사 + 길 ──
     def plan(self, specs: list[dict], q0: np.ndarray | None = None) -> list[Leg]:
@@ -235,15 +287,18 @@ class GoalMotion:
             base = self.fk(q)
             T = self.target(spec, base, at)
             grip = spec.get("gripper")
-            moves = any(spec.get(k) is not None for k in POSE_KEYS - {"gripper"})
+            moves = any(spec.get(k) is not None for k in POSE_KEYS - {"gripper", "far"})
             if not moves and grip is None:
                 raise Rejected("bad_request", "자세가 비어 있습니다 — 갈 곳이나 gripper 를 주세요", at)
-            path = self._route(q, base, T, spec.get("orient") is not None, at) if moves else q[None].copy()
-            legs.append(Leg(T, path, None if grip is None else float(grip), at))
+            path, via, note = self._route(q, base, T, spec.get("orient"), bool(spec.get("far")), at) if moves \
+                else (q[None].copy(), "", "")
+            legs.append(Leg(T, path, None if grip is None else float(grip), at, via, note))
             q = path[-1]
         return legs
 
-    def _route(self, q, base: np.ndarray, T: np.ndarray, named: bool, at: int) -> np.ndarray:
+    def _route(self, q, base: np.ndarray, T: np.ndarray, orient: str | None, far: bool,
+               at: int) -> tuple[np.ndarray, str, str]:
+        """`(경유점, 길을 낸 것, 길 모델을 못 쓴 까닭)`."""
         p0, p1 = base[:3, 3] * 1000.0, T[:3, 3] * 1000.0
         ok, why = self.box.contains(*p1)
         out0, out1 = self.box.excursion(*p0), self.box.excursion(*p1)
@@ -251,28 +306,47 @@ class GoalMotion:
         if not ok and not (out0 > 0 and out1 < out0):
             raise Rejected("out_of_box", why, at)
         mm, deg = step_size(base, T)
-        if mm > self.limits.step_mm + 0.5:
+        if mm > self.limits.step_mm + 0.5 and not far:
             raise Rejected("too_far", f"한 걸음은 {self.limits.step_mm:.0f}mm 까지입니다 — {mm:.0f}mm 떨어져 있습니다. "
                                       "사이에 자세를 더 넣어 나누세요", at)
         # 이름 붙은 방향은 각도 상한을 안 받는다 — 찾아 둔 해라 잘못 계산한 숫자일 수 없고, 접힌 팔에서는 100° 넘게 돈다
-        if deg > self.limits.step_deg + 0.5 and not named:
+        if deg > self.limits.step_deg + 0.5 and not orient and not far:
             raise Rejected("too_far", f"한 걸음에 도는 각도는 {self.limits.step_deg:.0f}° 까지입니다 — {deg:.0f}° 입니다. "
                                       "나누어 돌리세요", at)
         if mm < 0.05 and deg < 0.05:
-            return np.asarray(q, float)[None].copy()
-        path = self._straight(q, base, T, mm, deg)
-        if path is None:
-            path = self._joint(q, T)
-        if path is None:
-            raise Rejected("unreachable", self._why_unreachable(q, T, named), at)
-        travel = float(np.degrees(np.abs(path[-1] - path[0])).max())
-        if travel > MAX_JOINT_TRAVEL_DEG:
-            raise Rejected("unreachable", f"그 자세로 가려면 관절 하나가 {travel:.0f}° 돌아야 합니다 — 다른 방향으로 다가가세요", at)
+            return np.asarray(q, float)[None].copy(), "", ""
         edge = max(out0, out1) + BULGE_MM
+        # `far` 여도 한 걸음 안이면 곧게 간다 — 적어 둔 것이 가까운 이동의 모양을 바꾸지 않는다
+        if mm <= self.limits.step_mm + 0.5 and (deg <= self.limits.step_deg + 0.5 or orient):
+            path = self._straight(q, base, T, mm, deg)
+            if path is not None:
+                self._check_path(path, edge, at)
+                return self._timed(path), "line", ""
+        no = None
+        for shape in ("demo", "joint"):
+            got = self.full.plan_to(T @ self.tool_inv, q, floor_m=None, shape=shape)
+            if not got.ok:
+                raise Rejected("unreachable", self._why_unreachable(q, T, orient), at,
+                               orients=[i for i, _ in self.orients(T)], note=self._unknown_place(T))
+            try:
+                # 멀리 가면 많이 도는 것이 정상이다 (시연 자세 사이에서도 2% 가 120° 를 넘는다)
+                self._check_path(got.q, edge, at, turns=not far)
+            except Rejected as r:
+                no = r
+                if got.via == "joint":
+                    break
+                continue
+            note = got.note or (f"길 모델의 길이 검사에 걸렸습니다: {no.reason}" if no else "")
+            return self._timed(got.q, far), got.via, note
+        raise no
+
+    def _check_path(self, path: np.ndarray, edge: float, at: int, turns: bool = True) -> None:
+        travel = float(np.degrees(np.abs(path[-1] - path[0])).max())
+        if turns and travel > MAX_JOINT_TRAVEL_DEG:
+            raise Rejected("unreachable", f"그 자세로 가려면 관절 하나가 {travel:.0f}° 돌아야 합니다 — 다른 방향으로 다가가세요", at)
         if any(self.box.excursion(*(self.fk(x)[:3, 3] * 1000.0)) > edge for x in path):
             raise Rejected("out_of_box", "가는 길이 작업 공간을 벗어납니다 — 더 짧게 나누세요", at)
         self._check_floor(path, at)
-        return self._timed(path)
 
     def _check_floor(self, path: np.ndarray, at: int) -> None:
         from app.services.relay import below_floor
@@ -300,14 +374,9 @@ class GoalMotion:
             out.append(sol.q)
         return np.asarray(out)
 
-    def _joint(self, q, T) -> np.ndarray | None:
-        """관절을 곧게 잇는 길 — 직선이 안 풀릴 때만. 바닥은 뒤에서 같이 본다."""
-        got = self.full.plan_to(T @ self.tool_inv, q, floor_m=None)
-        return got.q if got.ok else None
-
-    def _why_unreachable(self, q, T, named: bool) -> str:
+    def _why_unreachable(self, q, T, orient: str | None) -> str:
         p = T[:3, 3] * 1000.0
-        if named:
+        if orient == "down":
             # 아래를 보는 자세는 낮은 데서만 풀린다. 얼마나 내려야 하는지를 같이 말해야 다음 부름이 맞는다
             lower = T.copy()
             for z in range(int(p[2] // 10) * 10 - 10, 0, -10):
@@ -316,17 +385,18 @@ class GoalMotion:
                     return (f"아래를 보는 자세로는 거기 못 닿습니다. 같은 x·y 에서 z {z}mm 이하면 닿습니다")
         return f"그 자세로는 거기 못 닿습니다 (x {p[0]:.0f}, y {p[1]:.0f}, z {p[2]:.0f}mm) — 가까이 하거나 방향을 바꾸세요"
 
-    def _timed(self, path: np.ndarray) -> np.ndarray:
+    def _timed(self, path: np.ndarray, far: bool = False) -> np.ndarray:
         """서서 출발, 서서 도착. 관절 속도와 **집게 속도** 둘 다 상한 안으로."""
         from piper_robot import trajectory as TR
 
+        lim = self.limits
+        cap_mm, cap_deg = (lim.far_speed_mm, lim.far_speed_deg) if far else (lim.speed_mm, lim.speed_deg)
         v, a = math.radians(TR.VMAX_DEG), math.radians(TR.AMAX_DEG)
         for _ in range(6):
             out = TR.retime(path, v, a, HZ)
             Ts = [self.fk(x) for x in out]
             steps = [step_size(p, n) for p, n in zip(Ts[:-1], Ts[1:])]
-            over = max(max(s[0] for s in steps) * HZ / self.limits.speed_mm,
-                       max(s[1] for s in steps) * HZ / self.limits.speed_deg)
+            over = max(max(s[0] for s in steps) * HZ / cap_mm, max(s[1] for s in steps) * HZ / cap_deg)
             if over <= 1.02:
                 break
             v, a = v / over, a / over ** 2
@@ -652,6 +722,7 @@ class GoalSession:
         self._pushed = False
         self._planning = False             # 길을 푸는 중 — 락 밖에서 푼다(못 닿는 목표는 1초쯤 걸린다)
         self._rejects: Counter = Counter()
+        self._ways: Counter = Counter()    # 길을 무엇이 냈나 — 길 모델이 없어도 팔은 가므로 세어 두지 않으면 모른다
         self._stops = self._empty = 0
         self._writer = self._reader = None
         self._lock = threading.Lock()
@@ -837,17 +908,18 @@ class GoalSession:
         with self._lock:
             self._require_open()
             if no is not None:
-                return self._answer(specs, no.code, no.reason, 0, no.at, t0)
+                return self._answer(specs, no.code, no.reason, 0, no.at, t0, **no.more)
             if m.halts != halts:
                 return self._answer(specs, "halted", HALTED, 0, 1, t0)
             was = m.gripper
             m.begin(legs)
+            ways = self._count_ways(legs)
             while m.moving and not self._stop.is_set():
                 self._arrived.wait(0.5)
             code, reason, at = m.outcome or ("closed", self.ended, 0)
             self._last_call = time.monotonic()
             closed = code == "ok" and m.gripper < was and m.gripper < 50.0
-            out = self._answer(specs, code, reason, m.done, at, t0)
+            out = self._answer(specs, code, reason, m.done, at, t0, **ways)
             if closed and not out["gripper"]["holding"]:
                 self._empty += 1
             spent = self.moves >= MAX_MOVES
@@ -869,6 +941,8 @@ class GoalSession:
                     raise Rejected("busy", "앞의 걸음을 아직 풀고 있습니다")
                 if len(m.legs) >= MAX_MOVES - self.moves:
                     raise Rejected("budget", f"남은 동작이 {MAX_MOVES - self.moves}개입니다")
+                if spec.get("far"):
+                    raise Rejected("bad_request", "클릭 한 번으로 멀리 갈 수 없습니다")
                 m.check_room(spec)
             except Rejected as r:
                 return self._answer([spec], r.code, r.reason, 0, 1, t0)
@@ -884,14 +958,15 @@ class GoalSession:
         with self._lock:
             self._require_open()
             if no is not None:
-                return self._answer([spec], no.code, no.reason, 0, 1, t0)
+                return self._answer([spec], no.code, no.reason, 0, 1, t0, **no.more)
             # 푸는 사이에 섰다(멈춤·못 따라옴) — 서기 전의 목표에 이은 길이라 버린다
             if m.halts != halts or not np.array_equal(m.end_q(), q0):
                 return self._answer([spec], "halted", HALTED, 0, 1, t0)
             grips = [m.gripper, *(leg.gripper for leg in m.legs if leg.gripper is not None)]
             m.append(legs)
             self._pushed = True
-            row = {"kind": "call", "t": time.time(), "call": "move", "args": {"path": [spec]}, "code": "going", "reason": ""}
+            row = {"kind": "call", "t": time.time(), "call": "move", "args": {"path": [spec]}, "code": "going", "reason": "",
+                   **self._count_ways(legs)}
             self.calls.append(row)
             self._queued.append((row, m.total + len(m.legs), t0, grips[-1]))
             return {"ok": True, "code": "going", "reason": "", **m.report(), **self._budget(),
@@ -950,15 +1025,22 @@ class GoalSession:
         if self._writer is None or self._stop.is_set():
             raise GoalError(f"세션이 닫혔습니다 — {self.ended or '이유를 모릅니다'}")
 
-    def _answer(self, specs, code: str, reason: str, done: int, at: int, t0: float) -> dict:
-        out = {"ok": code == "ok", "code": code, "reason": reason, **self.motion.report(),
+    def _count_ways(self, legs: list[Leg]) -> dict:
+        """걸음마다 길을 낸 것과, 길 모델을 못 쓴 첫 까닭."""
+        self._ways.update(leg.via for leg in legs if leg.via)
+        note = next((leg.note for leg in legs if leg.note), "")
+        return {"via": [leg.via for leg in legs], **({"note": note} if note else {})}
+
+    def _answer(self, specs, code: str, reason: str, done: int, at: int, t0: float, **more) -> dict:
+        more = {k: v for k, v in more.items() if v}
+        out = {"ok": code == "ok", "code": code, "reason": reason, **more, **self.motion.report(),
                "done": done, "at": at, **self._budget(), "elapsed_s": round(time.monotonic() - t0, 1)}
         if code in STOPPED:
             self._stops += 1
         elif code not in ("ok", "closed"):
             self._rejects[code] += 1
         self._log("move", {"path": specs}, code, reason, done=done, at=at, pose=out["pose"],
-                  error_mm=out["error_mm"], gripper=out["gripper"], elapsed_s=out["elapsed_s"])
+                  error_mm=out["error_mm"], gripper=out["gripper"], elapsed_s=out["elapsed_s"], **more)
         return out
 
     def _budget(self) -> dict:
@@ -983,7 +1065,7 @@ class GoalSession:
     def summary(self) -> dict:
         secs = (self._t_end or time.monotonic()) - self._t0 if self._t0 else 0.0
         return {"moves": self.moves, "seconds": round(secs, 1),
-                "rejected": dict(self._rejects), "empty_grasps": self._empty, "stops": self._stops}
+                "rejected": dict(self._rejects), "paths": dict(self._ways), "empty_grasps": self._empty, "stops": self._stops}
 
     def status(self) -> dict:
         m = self.motion
@@ -1075,9 +1157,12 @@ class GoalLeaderPool:
         self.close(why="E-stop")
 
     def status(self) -> dict:
+        from piper_robot import goaltraj
+
         ended = [{"follower": s.follower, "id": s.id, "owner": s.owner, "ended": s.ended, "summary": s.summary()}
                  for s in list(self._sessions.values()) if not s.running]
-        return {"sessions": [s.status() for s in self.sessions()], "ended": ended, "gate": gate()}
+        return {"sessions": [s.status() for s in self.sessions()], "ended": ended, "gate": gate(),
+                "path_model": goaltraj.load("piper") is not None}     # 없어도 길은 나온다 — 화면이 말해야 안다
 
 
 def gate() -> dict:

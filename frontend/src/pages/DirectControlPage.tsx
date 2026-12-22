@@ -16,12 +16,15 @@ import { fmt, msg, tb, useT } from '../i18n'
 
 type Pose = Record<'x' | 'y' | 'z' | 'roll' | 'pitch' | 'yaw', number>
 type Grip = { commanded: number; opening_mm: number; holding: boolean }
-type Spec = Record<string, number | string>
+type Spec = Record<string, number | string | boolean>
 type Call = {
-  t: number; call: string; code: string; reason: string; at?: number; elapsed_s?: number
+  t: number; call: string; code: string; reason: string; at?: number; elapsed_s?: number; via?: string[]; note?: string
   args: { path?: Spec[]; cameras?: string[] | null }
 }
-type Summary = { moves: number; seconds: number; rejected: Record<string, number>; empty_grasps: number; stops: number }
+type Summary = {
+  moves: number; seconds: number; rejected: Record<string, number>; empty_grasps: number; stops: number
+  paths?: Record<string, number>      // 전에 남긴 기록에는 없다
+}
 type Session = {
   id: string; follower: string; owner: 'external' | 'web'; started: number; state: 'still' | 'moving'
   leg: number; legs: number; pose: Pose; error_mm: number; gripper: Grip
@@ -30,7 +33,7 @@ type Session = {
 }
 export type MotionGate = { value: string; open: boolean; real: boolean; token: boolean }
 type Status = {
-  sessions: Session[]; gate: MotionGate
+  sessions: Session[]; gate: MotionGate; path_model: boolean
   ended: { follower: string; id: string; owner: string; ended: string; summary: Summary }[]
 }
 type Past = { id: string; follower: string; owner: string; started: number; ended: string | null; summary: Summary | null }
@@ -43,6 +46,9 @@ const CODES: Record<string, string> = {
   floor: msg('바닥'), busy: msg('아직 가는 중'), going: msg('가는 중'), halted: msg('멈춤'), tracking: msg('못 따라옴'), budget: msg('예산'),
   bad_request: msg('잘못 부름'), heartbeat: msg('박동 끊김'), closed: msg('세션 닫힘'),
 }
+
+/** 길을 무엇이 냈나. 직선이 보통이라 호출 표에서는 말하지 않는다. */
+const WAYS: Record<string, string> = { line: msg('직선'), demo: msg('길 모델'), joint: msg('관절 직선') }
 
 const card = 'rounded-lg border border-neutral-700 bg-neutral-800 p-5'
 const at = (sec: number) => fmt.time(sec * 1000, { hour12: false })
@@ -117,6 +123,9 @@ function Sessions() {
     <div className="space-y-6">
       <div className={card}><MotionGateLine gate={st.gate} /></div>
       {err && <p className="text-sm text-red-300">{t('상태를 못 읽고 있습니다 — 아래는 마지막으로 읽은 것입니다')}</p>}
+      {!st.path_model && (
+        <p className="text-sm text-amber-300">{t('길 모델 없음 — 먼 이동은 관절 직선으로 갑니다')}</p>
+      )}
       {st.sessions.map((s) => <SessionCard key={s.id} s={s} onChange={read} />)}
       {st.sessions.length === 0 && (
         <div className={`${card} text-sm text-neutral-400`}>
@@ -220,9 +229,11 @@ function Bar({ label, now, max, text }: { label: string; now: number; max: numbe
 
 /** 자세 하나를 한 줄로 — 준 값만 적는다. */
 function specText(p: Spec, t: ReturnType<typeof useT>): string {
-  const rest = Object.entries(p).filter(([k]) => k !== 'gripper' && k !== 'orient').map(([k, v]) => `${k} ${v}`)
+  const rest = Object.entries(p).filter(([k]) => k !== 'gripper' && k !== 'orient' && k !== 'far').map(([k, v]) => `${k} ${v}`)
   if (p.orient === 'down') rest.push(t('아래 보기'))
-  if (p.gripper !== undefined) rest.push(t('집게 {v}', { v: p.gripper }))
+  else if (p.orient) rest.push(t('사람이 쓴 방향 {n}', { n: String(p.orient).replace('demo', '') }))
+  if (p.far) rest.push(t('먼 이동'))
+  if (p.gripper !== undefined) rest.push(t('집게 {v}', { v: Number(p.gripper) }))
   return rest.join(' · ')
 }
 
@@ -242,12 +253,16 @@ function Calls({ calls }: { calls: Call[] }) {
               <td className="whitespace-nowrap px-2 py-1.5 font-mono text-neutral-400">{at(c.t)}</td>
               <td className="px-2 py-1.5">
                 {c.call === 'look' ? t('화면 보기') : c.call === 'halt' ? t('멈춤') : (c.args.path ?? []).map((p, k) => (
-                  <div key={k} className={`font-mono ${c.code !== 'ok' && c.code !== 'going' && c.at === k + 1 ? 'text-red-300' : ''}`}>{specText(p, t)}</div>
+                  <div key={k} className={`font-mono ${c.code !== 'ok' && c.code !== 'going' && c.at === k + 1 ? 'text-red-300' : ''}`}>
+                    {specText(p, t)}
+                    {WAYS[c.via?.[k] ?? ''] && c.via?.[k] !== 'line' && <span className="text-neutral-400"> ({t(WAYS[c.via![k]])})</span>}
+                  </div>
                 ))}
               </td>
               <td className="px-2 py-1.5">
                 <span className={c.code === 'ok' ? 'text-emerald-300' : c.code === 'going' ? 'text-amber-300' : 'text-red-300'}>{t(CODES[c.code] ?? c.code)}</span>
                 {c.reason && <div className="text-neutral-400">{tb(c.reason)}</div>}
+                {c.note && <div className="text-amber-300">{tb(c.note)}</div>}
               </td>
             </tr>
           ))}
@@ -260,10 +275,12 @@ function Calls({ calls }: { calls: Call[] }) {
 function SummaryLine({ s }: { s: Summary }) {
   const t = useT()
   const no = Object.entries(s.rejected).map(([k, n]) => `${t(CODES[k] ?? k)} ${n}`).join(', ')
+  const ways = Object.entries(s.paths ?? {}).map(([k, n]) => `${t(WAYS[k] ?? k)} ${n}`).join(', ')
   return (
     <p className="text-xs text-neutral-400">
       {t('동작 {n}번 · {time}', { n: s.moves, time: mmss(s.seconds) })}
       {' · '}{no ? t('거절 {list}', { list: no }) : t('거절 없음')}
+      {ways && <>{' · '}{ways}</>}
       {' · '}{t('허공 쥐기 {n}번', { n: s.empty_grasps })}
       {' · '}{t('가다가 멈춤 {n}번', { n: s.stops })}
     </p>

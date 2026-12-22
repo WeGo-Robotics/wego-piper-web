@@ -20,7 +20,7 @@ Elbowroom 을 모른다.
 | 팔 시키기 | 없다(첫 출시). [목표 리더](llm-direct-control.md)가 생기면 다시 묻는다 | §11-7·§16-6 |
 | 깊이 | shm `piper.depth.<스트림 이름>` — rsd 가 깊이 스트림이 연결된 동안 내는 uint16 원본. 렌즈·눈금·컬러와의 자세가 같이 실린다(아래) | §11-7 |
 | 컬러 | shm `piper.cam.<스트림 이름>` — 늘 내던 것. 태그 보정에 쓴다 | §11-7 |
-| 플래너의 생성기 | `piper` 길 어댑터가 [AI 역기구학 솔버](ai-ik-solver.md)의 `ArmModel.ik_far`·`plan_to`(+ `wrapper/goal_traj.py`)를 부른다. 솔버가 길 초안을 내고 Elbowroom 이 거리장으로 검사한다. 굽는 도구(화면 포함)는 솔버 쪽에 둔다 | §7·§11-9·§16-10 |
+| 플래너의 생성기 | `piper` 길 어댑터가 [AI 역기구학 솔버](ai-ik-solver.md)의 `ArmModel.ik_far`·`plan_to` 를 부른다(12-22, Elbowroom `adapters/piper_plan.py` — 같은 프로세스 안에서 numpy 로 돈다). 솔버가 길 초안을 내고 Elbowroom 이 거리장으로 검사한다. 굽는 도구(화면 포함)는 솔버 쪽에 둔다 | §7·§11-9·§16-10 |
 | 설치·화면 | 장치 확장으로 얹는다(PIKA 와 같은 길) — `/ext/elbowroom/ui/` | §12 |
 
 ## 깊이 원본 `piper.depth.*`

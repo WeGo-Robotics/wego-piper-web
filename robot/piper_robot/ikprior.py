@@ -2,6 +2,7 @@
 
     seed(T)          말단 자세 → 관절각 **초안**. 작은 신경망 하나를 numpy 로 곱한다
     familiarity(T)   시연이 다닌 자리에서 얼마나 먼가 (mm 상당)
+    orientations_near(xyz)   그 자리에서 사람이 쓴 손목 방향들, 많이 쓴 것부터
 
 ⚠ `seed` 는 답이 아니다. 혼자서는 중앙 2~3mm 어긋난다 — 수치해(`ArmModel.ik_far`)가 거기서 출발해 마무리하고
 FK 가 검산한다. 그래서 사전이 틀려도 틀린 답이 나가지 않고, **없어도 된다**: 느려질 뿐이다.
@@ -29,6 +30,8 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 _FROM: dict[str, Path] = {}
 #: 익숙함에서 방향 숫자 1 의 차이를 위치 몇 m 로 치나 (30° ≈ 52mm)
 ROT_M = 0.1
+#: 방향 후보 — 이 안의 시연 자세를 모으고(m), 이만큼 다르면(°) 다른 방향으로 친다
+NEAR_M, SAME_DEG = 0.05, 30.0
 
 
 def features(T: np.ndarray) -> np.ndarray:
@@ -81,8 +84,12 @@ class IkPrior:
         return x[0].astype(float) * self._half + self._mid
 
     @cached_property
+    def _anchor_T(self) -> np.ndarray:
+        return flange(self.anchors, self._geom)
+
+    @cached_property
     def _anchor_x(self) -> np.ndarray:
-        return self._scaled(flange(self.anchors, self._geom))
+        return self._scaled(self._anchor_T)
 
     @staticmethod
     def _scaled(T: np.ndarray) -> np.ndarray:
@@ -97,6 +104,31 @@ class IkPrior:
         """
         d = self._anchor_x - self._scaled(target[None])
         return float(np.sqrt(np.einsum("ij,ij->i", d, d).min()) * 1000.0)
+
+    def orientations_near(self, xyz: np.ndarray, k: int = 3, tool: np.ndarray | None = None,
+                          radius: float = NEAR_M) -> list[tuple[np.ndarray, int]]:
+        """그 위치(m) 근처에서 사람이 쓴 말단 회전 `(3x3, 머문 프레임 수)`, 많이 쓴 것부터 `k` 개까지.
+
+        평균을 내지 않고 가장 가까이 있었던 자세의 것을 준다(많이 쓴 것을 고르면 못 닿는 후보가 11% → 16%). `tool` 은
+        플랜지 → 말단(4x4)이고, 주면 `xyz` 가 그 말단의 자리다. ⚠ 그 방향으로 **정확히 거기** 닿는지는 안 본다. 부르는
+        쪽이 푼다.
+        """
+        T = self._anchor_T if tool is None else self._anchor_T @ tool
+        d = np.linalg.norm(T[:, :3, 3] - np.asarray(xyz, float), axis=1)
+        i = np.flatnonzero(d < radius)
+        if not len(i):
+            return []
+        R, n = T[i, :3, :3], self.counts[i]
+        flat = R.reshape(len(i), 9)
+        same = flat @ flat.T > 1.0 + 2.0 * np.cos(np.radians(SAME_DEG))       # trace(AᵀB) = 1 + 2cosθ
+        left, out = np.ones(len(i), bool), []
+        while left.any() and len(out) < k:
+            top = int(np.argmax(np.where(left, same @ (n * left), -1)))
+            group = same[top] & left
+            best = int(np.argmin(np.where(group, d[i], np.inf)))
+            out.append((R[best].copy(), int(n[group].sum())))
+            left &= ~(group | same[best])
+        return out
 
 
 def stale(z, geom: K.Geometry) -> str:

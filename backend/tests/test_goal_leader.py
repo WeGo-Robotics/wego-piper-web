@@ -184,6 +184,84 @@ class _Relays:
 FOLLOWER = "sim_goaltest"
 
 
+# ── 먼 이동과 사람이 쓴 방향 (feature/ai-ik-solver.md §6 의 2단계) ──
+
+@pytest.fixture(scope="module")
+def human():
+    """시연이 자주 있었던 자세 중 작업 공간 안의 것들."""
+    m = ArmModel.load("piper")
+    g = G.GoalMotion(m, m.home(), 0.0)
+    top = m.prior.anchors[np.argsort(-m.prior.counts)]
+    return [q for q in top[:400] if g.box.contains(*(g.fk(q)[:3, 3] * 1000))[0]]
+
+
+def _pairs(human, n):
+    rng, g, out = np.random.default_rng(3), G.GoalMotion(ArmModel.load("piper"), human[0], 0.0, floor_cm=-4.0), []
+    while len(out) < n:
+        a, b = (human[i] for i in rng.integers(len(human), size=2))
+        if G.step_size(g.fk(a), g.fk(b))[0] > 150:
+            out.append((a, g.fk(b)))
+    return out
+
+
+def test_a_far_move_has_to_be_asked_for(human):
+    a, T = _pairs(human, 1)[0]
+    m = G.GoalMotion(ArmModel.load("piper"), a, 0.0, floor_cm=-4.0)
+    assert _reject(m, G.pose_dict(T)).code == "too_far"
+    assert _reject(m, {**G.pose_dict(T), "far": False}).code == "too_far"
+    assert _reject(m, {"x": 900, "far": True}).code == "out_of_box"
+    assert _reject(m, {"far": True}).code == "bad_request"
+    assert m.plan([{**G.pose_dict(T), "far": True}])
+
+
+def test_far_moves_reach_where_people_went_and_keep_every_other_guard(human):
+    m, via, fast = ArmModel.load("piper"), [], []
+    for a, T in _pairs(human, 30):
+        g = G.GoalMotion(m, a, 0.0, floor_cm=-4.0)
+        [leg] = g.plan([{**G.pose_dict(T), "far": True}])
+        via.append(leg.via)
+        pts = np.array([g.fk(q)[:3, 3] * 1000 for q in leg.q])
+        assert np.linalg.norm(pts[-1] - T[:3, 3] * 1000) < 1.0
+        speed = np.linalg.norm(np.diff(pts, axis=0), axis=1).max() * G.HZ
+        assert speed <= g.limits.far_speed_mm * 1.05
+        fast.append(speed > g.limits.speed_mm * 1.05)
+        assert max(g.box.excursion(*p) for p in pts) <= max(g.box.excursion(*pts[0]), 0) + G.BULGE_MM
+        assert leg.via != "joint" or leg.note, "길 모델을 못 쓴 까닭이 없다"
+    assert sum(fast) > 25, "먼 이동이 가까운 이동의 빠르기로 간다"
+    from piper_robot import goaltraj
+    if goaltraj.load("piper") is not None:
+        assert via.count("demo") >= 27, via
+
+
+def test_without_the_path_model_far_moves_still_go_and_say_so(human, monkeypatch):
+    monkeypatch.setattr("piper_robot.goaltraj.load", lambda name: None)
+    a, T = _pairs(human, 1)[0]
+    [leg] = G.GoalMotion(ArmModel.load("piper"), a, 0.0, floor_cm=-4.0).plan([{**G.pose_dict(T), "far": True}])
+    assert (leg.via, leg.note) == ("joint", "길 모델이 없습니다")
+
+
+def test_far_changes_nothing_within_one_step(motion):
+    [a], [b] = motion.plan([{"x": 340, "y": 60}]), motion.plan([{"x": 340, "y": 60, "far": True}])
+    assert a.via == b.via == "line" and np.array_equal(a.q, b.q)
+
+
+def test_human_directions_are_named_and_reachable(motion):
+    T = motion.target({"x": 330, "y": 80, "z": 200}, motion.fk(motion.q), 1)
+    found = [i for i, _ in motion.orients(T)]
+    assert [i["orient"] for i in found] == [f"demo{n}" for n in range(1, len(found) + 1)] and found
+    assert [i["used"] for i in found] == sorted((i["used"] for i in found), reverse=True)
+    for i in found:
+        [leg] = motion.plan([{"x": 330, "y": 80, "z": 200, "orient": i["orient"], "far": True}])
+        assert {k: G.pose_dict(leg.T)[k] for k in ("roll", "pitch", "yaw")} == {k: i[k] for k in ("roll", "pitch", "yaw")}
+    assert _reject(motion, {"dz": 5, "orient": "demo9"}).code == "bad_request"
+
+
+def test_an_unreachable_direction_comes_back_with_the_ones_that_reach(motion):
+    r = _reject(motion, {"x": 300, "y": 0, "z": 200, "orient": "down"})
+    assert r.code == "unreachable" and r.more["orients"], "아래를 볼 수 없는 높이인데 대신할 방향을 안 준다"
+    motion.plan([{"x": 300, "y": 0, "z": 200, "orient": r.more["orients"][0]["orient"]}])
+
+
 @pytest.fixture
 def arm(over_q, monkeypatch, tmp_path):
     """상태를 발행하는 가짜 시뮬 팔 — 가상 리더가 내는 목표를 그대로 따라간다."""
@@ -260,11 +338,22 @@ def test_a_session_moves_reports_and_leaves_a_journal_without_pictures(arm, beat
     assert "images" in ok and "jpeg" not in (tmp_path / "motion_sessions" / f"{s.id}.jsonl").read_text()
     done = G.goal_leaders.close(owner="external")
     assert done[0]["summary"] | {"seconds": 0} == {"moves": 1, "seconds": 0, "rejected": {"out_of_box": 1},
-                                                   "empty_grasps": 1, "stops": 0}
+                                                   "paths": {"line": 1}, "empty_grasps": 1, "stops": 0}
     assert arm.synced[-1] is False and not arm.relays.live
     [row] = G.sessions_log()
     assert row["summary"]["moves"] == 1 and [c["code"] for c in G.session_calls(row["id"])] == ["out_of_box", "ok"]
     assert G.session_calls("../secrets") is None
+
+
+def test_answers_say_which_path_was_taken_and_what_reaches_instead(arm, beating):
+    G.goal_leaders.start(FOLLOWER, "external")
+    s = G.goal_leaders.get(None, "external")
+    no = s.move([{"z": 200, "orient": "down"}], look=False)
+    assert no["code"] == "unreachable" and no["orients"][0]["orient"] == "demo1"
+    ok = s.move([{"z": 130}, {"gripper": 40}], look=False)
+    assert ok["via"] == ["line", ""] and "note" not in ok and s.summary()["paths"] == {"line": 1}
+    assert s.calls[-1]["via"] == ["line", ""] and s.calls[-2]["orients"]
+    assert isinstance(G.goal_leaders.status()["path_model"], bool)
 
 
 def test_the_arm_stops_when_the_agent_dies_even_if_a_browser_is_open(arm, beating, monkeypatch):
@@ -516,6 +605,11 @@ def test_clicks_spend_the_budget_and_close_the_session(arm, beating, monkeypatch
     s.push({"dy": 10}); s.push({"dy": 10})
     assert s.push({"dy": 10})["code"] == "budget"
     assert _wait(lambda: not s.running) and "예산" in s.ended
+
+
+def test_a_click_cannot_ask_for_a_far_move(arm, beating):
+    s = _web(arm)
+    assert s.push({"dx": 150, "far": True})["code"] == "bad_request" and not s.motion.moving
 
 
 def test_a_click_that_closes_on_nothing_is_an_empty_grasp(arm, beating):

@@ -102,6 +102,21 @@ def test_familiarity_tells_a_demonstrated_place_from_a_new_one(model):
     assert model.prior.familiarity(model.fk(model.prior.anchors[0])) < 0.1
 
 
+def test_directions_people_used_near_a_spot(model):
+    p = model.prior
+    q = p.anchors[int(np.argmax(p.counts))]
+    here = model.fk(q)
+    got = p.orientations_near(here[:3, 3], 3)
+    assert 1 <= len(got) <= 3 and [n for _, n in got] == sorted((n for _, n in got), reverse=True)
+    turn = lambda A, B: np.degrees(np.arccos(np.clip((np.trace(A.T @ B) - 1) / 2, -1, 1)))
+    assert min(turn(R, here[:3, :3]) for R, _ in got) < ikprior.SAME_DEG
+    assert all(turn(a, b) > ikprior.SAME_DEG for i, (a, _) in enumerate(got) for b, _ in got[:i]), "같은 방향이 두 번"
+    # 말단을 90mm 앞으로 잡으면 그 말단의 자리로 찾는다
+    tip = np.eye(4); tip[2, 3] = 0.09
+    assert p.orientations_near((here @ tip)[:3, 3], 3, tip)
+    assert p.orientations_near(np.array([0.0, 0.0, 2.0])) == []
+
+
 # ── 없거나 낡으면 0단계로 돈다 ──
 
 def test_without_the_file_the_solver_is_the_one_before_it(model, tmp_path, monkeypatch):

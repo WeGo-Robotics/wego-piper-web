@@ -27,7 +27,8 @@ router = APIRouter(prefix="/api/leader/goal", tags=["goal-leader"])
 
 
 class PoseSpec(BaseModel):
-    """자세 하나. 안 준 값은 앞 자세의 것이다. mm·도, 팔 기준(x 앞·y 왼쪽·z 위), 집게 중심."""
+    """자세 하나. 안 준 값은 앞 자세의 것이다. mm·도, 팔 기준(x 앞·y 왼쪽·z 위), 집게 중심.
+    `orient` 는 `down` 이나 `demo1`~`demo3`(그 자리에서 사람이 쓴 방향, 많이 쓴 것부터)."""
 
     model_config = {"extra": "forbid"}
 
@@ -45,6 +46,8 @@ class PoseSpec(BaseModel):
     dyaw: float | None = None
     orient: str | None = None
     gripper: float | None = None
+    #: 한 걸음 상한을 넘는 이동을 청한다 — 집게가 곧게 가지 않는다
+    far: bool | None = None
 
 
 class StartRequest(BaseModel):

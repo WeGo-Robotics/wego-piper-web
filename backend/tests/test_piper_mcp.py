@@ -275,6 +275,8 @@ def test_look_and_move_return_text_then_labelled_pictures():
     # 거절은 도구 오류가 아니라 읽을 수 있는 결과다. 안 준 축은 보내지 않고, 0 은 준 것이다
     assert json.loads(parts[0].text)["code"] == "out_of_box"
     assert api.calls[-1] == ("POST", f"{EXT}/motion/move", {"x": 900, "gripper": 0, "look": True})
+    call("piper_move", {"x": 400, "orient": "demo1", "far": True, "look": False})
+    assert api.calls[-1][2] == {"x": 400, "orient": "demo1", "far": True, "look": False}
 
 
 def test_motion_pump_beats_until_the_session_closes():

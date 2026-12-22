@@ -512,8 +512,12 @@ MOVE_DESCRIPTION = """집게를 목표 자리로 옮기고, 팔이 선 뒤의 �
 테이블 위 물건을 쥐려면 z 를 물건 윗면보다 10~20mm 아래로 내린다. 안 준 축은 지금 값을 유지한다.
 방향: 위에서 내려다보고 잡을 때는 orient="down". 각도(roll·pitch·yaw, 도)를 직접 계산하지 않아도 된다. 아래를 보는 자세는
 z 가 높으면 못 닿는다. 그때 손가락은 앞뒤(x)로 벌어진다. 팔이 접혀 있으면 먼저 아래를 보게 하고 멀리 간다.
+orient="demo1"~"demo3" 은 바로 그 자리에서 사람이 쓴 방향이다(많이 쓴 것부터, 자리마다 다르다). 높은 곳이나 옆은 이쪽이 잘 닿는다.
+unreachable 이면 그 자리에 닿는 것들이 orients 로 온다 — tilt_deg 는 똑바로 아래에서 기운 각도다. 지어내지 말고 거기서 고른다.
 gripper: 0 닫힘 ~ 100 열림(약 68mm). 그 자리에 **도착한 뒤에** 움직인다. 닫은 뒤 gripper.holding 이 true 면 무언가를 쥔 것이다.
 한 걸음은 100mm·30° 까지다(orient="down" 은 각도 제한 없음). 더 먼 곳은 path 로 나눈다.
+far=true: 한 걸음보다 먼 빈 곳을 한 번에 건너간다. 집게가 곧게 가지 않고 물건을 피하지도 않는다 — 물건 위로 먼저 올라간 뒤에
+쓰고, 내려가 쥐는 데는 쓰지 않는다.
 path: 자세를 넷까지 차례로 간다. 하나라도 범위 밖이면 **아무것도 움직이지 않고** 몇 번째(at)가 왜 걸렸는지 온다.
 범위 밖 목표는 잘라서 가지 않고 거절한다(ok=false). code: out_of_box · too_far · unreachable · floor · busy · budget · bad_request,
 가다가 선 것은 tracking, 사람이 화면에서 멈춘 것은 halted — 이어 가기 전에 사람에게 묻는다.
@@ -548,9 +552,9 @@ def _motion_tools(server, core: PiperMcp, run, READ, ACT, STOP) -> None:
                    orient: str | None = None, gripper: float | None = None,
                    dx: float | None = None, dy: float | None = None, dz: float | None = None,
                    droll: float | None = None, dpitch: float | None = None, dyaw: float | None = None,
-                   path: list[dict[str, Any]] | None = None, look: bool = True) -> list:
+                   far: bool | None = None, path: list[dict[str, Any]] | None = None, look: bool = True) -> list:
         body = {k: v for k, v in dict(x=x, y=y, z=z, roll=roll, pitch=pitch, yaw=yaw, orient=orient, gripper=gripper,
-                                      dx=dx, dy=dy, dz=dz, droll=droll, dpitch=dpitch, dyaw=dyaw, path=path).items()
+                                      dx=dx, dy=dy, dz=dz, droll=droll, dpitch=dpitch, dyaw=dyaw, far=far, path=path).items()
                 if v is not None}
         return _with_images(run(core.move, {**body, "look": look}))
 
