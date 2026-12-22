@@ -175,8 +175,10 @@ def main() -> int:
     # 이름이 사용자 몫이라 접두사(`rs_`)로는 누구 것인지 모른다 — 헤더의 발행자 pid 로 본다.
     # pid 가 없는 옛 세그먼트만 옛 규칙 접두사로 가른다.
     try:
-        from piper_shm import dead_segments, unlink
+        from piper_shm import dead_segments, depth, unlink
 
+        for name in depth.dead_segments():
+            depth.unlink(name)
         stale = dead_segments(legacy_prefix="rs_")
         for name in stale:
             unlink(name)

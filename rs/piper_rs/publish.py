@@ -7,11 +7,12 @@
 import logging
 
 import numpy as np
-from piper_shm import Publisher, segment_for_camera, unlink
+from piper_shm import DepthWriter, Publisher, segment_for_camera, unlink
 
 logger = logging.getLogger(__name__)
 
 _pubs: dict[str, Publisher] = {}
+_depths: dict[str, DepthWriter] = {}      # 깊이 원본 — 같은 이름, 다른 접두사 (piper_shm.depth)
 
 
 def publish_frame(cam_id: str, frame: np.ndarray) -> bool:
@@ -42,6 +43,29 @@ def publish_frame(cam_id: str, frame: np.ndarray) -> bool:
         return False
 
 
+def publish_depth(cam_id: str, raw: np.ndarray, meta: dict, wall_ns: int) -> bool:
+    """깊이 원본. `meta`(렌즈·눈금·컬러와의 자세)가 바뀌면 세그먼트를 갈아 끼운다 — 읽는 쪽은 `orphaned` 로 안다."""
+    name = segment_for_camera(cam_id)
+    try:
+        w = _depths.get(name)
+        if w is None or w.orphaned or w.meta != meta:
+            new = DepthWriter(name, meta)
+            if w is not None:
+                w.close(unlink_segment=False)      # 파일은 이미 새것이다
+            w = _depths[name] = new
+        w.publish(raw, wall_ns)
+        return True
+    except Exception as exc:
+        logger.warning("깊이 원본 발행 실패 (%s): %s", name, exc)
+        return False
+
+
+def _stop_depth(name: str) -> None:
+    w = _depths.pop(name, None)
+    if w is not None:
+        w.close()
+
+
 def stop(cam_id: str, unlink_segment: bool = True) -> None:
     """발행 중지.
 
@@ -51,7 +75,10 @@ def stop(cam_id: str, unlink_segment: bool = True) -> None:
 
     ⚠ 그 세그먼트는 발행자가 없으므로 **정지 화면**이다. 소비자(녹화·추론)는
     `prepare_cameras` 가 카메라를 연결한 뒤에 붙으므로 그때는 살아 있는 세그먼트를 본다.
+
+    깊이 원본은 **늘 지운다** — 썸네일로 쓰는 곳이 없고, 거리를 재는 쪽이 멈춘 깊이를 지금이라고 보면 안 된다.
     """
+    _stop_depth(segment_for_camera(cam_id))
     pub = _pubs.pop(segment_for_camera(cam_id), None)
     if pub is not None:
         pub.close(unlink=unlink_segment)
@@ -75,6 +102,7 @@ def rename(cam_id: str, name: str) -> str:
     if name == old:
         return old
     set_segment_name(cam_id, name)          # 충돌이면 여기서 ValueError — 아무것도 안 바뀐 채
+    _stop_depth(old)
     pub = _pubs.pop(old, None)
     if pub is not None:
         pub.close()
@@ -91,3 +119,5 @@ def stop_all() -> None:
         except Exception:
             unlink(name)
     _pubs.clear()
+    for name in list(_depths):
+        _stop_depth(name)

@@ -57,7 +57,7 @@ C4 3계층 다이어그램: [docs/architecture-c4.drawio](docs/architecture-c4.d
 호스트 상시 유닛 (게이트웨이와 별도 프로세스, Restart=always)
    piper-estopd    heartbeat 감시 → 타임아웃 시 버스의 활동 PID 를 직접 SIGKILL
    piper-robotd    CAN 독점 · 기구학 안전 필터   ─┐
-   piper-camerad   /dev/video* (V4L2) 독점       ├→ /dev/shm (piper.arm.* · piper.cam.*)
+   piper-camerad   /dev/video* (V4L2) 독점       ├→ /dev/shm (piper.arm.* · piper.cam.* · piper.depth.*)
    piper-rsd       RealSense 파이프라인 독점     ─┘
    piper-ollama    로컬 판단 LLM 런타임
 ```

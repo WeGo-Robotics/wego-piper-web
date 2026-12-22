@@ -12,6 +12,7 @@ from piper_shm.arm import (
     StateReader,
     StateWriter,
 )
+from piper_shm.depth import DepthReader, DepthWriter
 from piper_shm.frames import Publisher, Subscriber
 from piper_shm.grip import (
     GripActionReader,
@@ -48,6 +49,8 @@ __all__ = [
     "segment_overrides", "owner_pid", "dead_segments", "has_readers",
     # 디렉토리 — macOS 는 RAM 디스크 (feature/mac-host.md §4-1)
     "dir_problem",
+    # 깊이 원본 — 거리를 재는 소비자가 읽는다. 카메라 목록에는 안 보인다
+    "DepthWriter", "DepthReader",
     # 팔 — 카메라와 달리 **양방향**이라 이름이 방향을 말한다
     "StateWriter", "StateReader", "ActionWriter", "ActionReader",
     "ArmSegmentError", "JOINTS",

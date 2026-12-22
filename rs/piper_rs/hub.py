@@ -249,6 +249,29 @@ def _read_profiles(device) -> tuple[dict[str, list[tuple[int, int, int]]], bool]
     return {k: sorted(v) for k, v in found.items()}, ok
 
 
+def lens_dict(i) -> dict:
+    """librealsense intrinsics → 평범한 값. 화소의 중심이 정수인 librealsense 규약 그대로다."""
+    return {"fx": float(i.fx), "fy": float(i.fy),
+            "cx": float(i.ppx), "cy": float(i.ppy),
+            "width": int(i.width), "height": int(i.height),
+            "model": str(i.model), "coeffs": [float(c) for c in i.coeffs]}
+
+
+def captured_ns(frame) -> int:
+    """프레임이 **찍힌** 시각(벽시계 ns). 장치 자기 시계뿐이거나 터무니없으면 지금.
+
+    받은 때와 수십 ms 차이가 난다 — 움직이는 팔을 깊이에서 지우려면 그 시각의 자세가 필요하다.
+    """
+    now = time.time_ns()
+    try:
+        if frame.get_frame_timestamp_domain() == rs.timestamp_domain.hardware_clock:
+            return now
+        t = int(frame.get_timestamp() * 1e6)
+    except Exception:
+        return now
+    return t if -500_000_000 < t - now < 50_000_000 else now
+
+
 class _RSDevice:
     """물리 디바이스 1대. 파이프라인 1개를 활성 스트림 집합에 맞춰 운용."""
 
@@ -283,6 +306,10 @@ class _RSDevice:
         # raw 한 단위가 몇 미터인가. **장치가 답한다** — D435 는 0.001 이지만
         # D405 는 0.0001 이라 안 물어보면 10배 틀린 거리를 인코딩한다.
         self.depth_units_m: float = DEFAULT_UNITS_M
+        # 깊이 원본(`piper.depth.*`)에 싣는 렌즈 값. 파이프라인을 세울 때 한 번 읽는다. None 이면 원본을 안 낸다 —
+        # 렌즈를 모르는 깊이는 거리를 재는 쪽에 쓸모가 없다
+        self._calib: dict | None = None
+        self._depth_meta_cache: tuple = (None, None)
         # 깊이로 컬러의 배경을 지울 것인가.
         self.mask_background: bool = False
         # 지우는 경계(mm). **None 이면 깊이 창의 `far_mm` 을 따라간다** — 처음엔
@@ -518,6 +545,7 @@ class _RSDevice:
         self._running_profile = self._read_active_profiles(pipeline, streams)
         if "depth" in self._active:
             self.depth_units_m = self._read_depth_units(pipeline)
+            self._calib = self._read_calib(pipeline)
         self._start_thread()
         return True
 
@@ -556,6 +584,7 @@ class _RSDevice:
                     self._running_profile = self._read_active_profiles(pipeline, opened)
                     if "depth" in opened:
                         self.depth_units_m = self._read_depth_units(pipeline)
+                        self._calib = self._read_calib(pipeline)
                     self._start_thread()
                     return True
             except Exception as exc:
@@ -618,6 +647,55 @@ class _RSDevice:
         logger.info("RealSense %s: depth_units=%g (raw 1 = %.3gmm)",
                     self.serial, scale, scale * 1000.0)
         return scale
+
+    def _read_calib(self, pipeline) -> dict | None:
+        """깊이 렌즈, 컬러 렌즈, 둘 사이의 자세(공장 값). 못 읽으면 None — **지어내지 않는다.**
+
+        `_read_depth_units` 와 같은 자리에서만 부른다(같은 이유).
+        """
+        try:
+            prof = pipeline.get_active_profile()
+            depth = prof.get_stream(rs.stream.depth).as_video_stream_profile()
+            out: dict = {"depth": lens_dict(depth.get_intrinsics()), "color": None}
+        except Exception as exc:
+            logger.warning("RealSense %s: 깊이 렌즈 값을 못 읽어 깊이 원본을 내지 않습니다: %s", self.serial, exc)
+            return None
+        try:
+            color = prof.get_stream(rs.stream.color).as_video_stream_profile()
+        except Exception:
+            return out                     # 컬러가 안 켜져 있다
+        try:
+            ext = color.get_extrinsics_to(depth)
+            r, t = [float(x) for x in ext.rotation], [float(x) for x in ext.translation]
+            # librealsense 의 회전은 **열 우선**이다
+            out["color"] = {**lens_dict(color.get_intrinsics()),
+                            "T_depth_color": [[r[i], r[i + 3], r[i + 6], t[i]] for i in range(3)] + [[0.0, 0.0, 0.0, 1.0]]}
+        except Exception as exc:
+            logger.warning("RealSense %s: 컬러 렌즈 값을 못 읽었습니다: %s", self.serial, exc)
+        return out
+
+    def _depth_meta(self) -> dict | None:
+        """깊이 원본에 싣는 값(`piper_shm.depth`). 바뀔 때만 새로 만든다 — 프레임마다 불린다."""
+        cal = self._calib
+        if cal is None:
+            return None
+        from piper_cam.fit import fit_intrinsics
+        from piper_shm import segment_for_camera
+
+        seg = segment_for_camera(make_id(self.serial, "color")) if "color" in self._active else None
+        fps = (self._running_profile.get("depth") or (0, 0, 0))[2]
+        key = (cal, seg, self._output.get("color"), self.depth_units_m, fps)
+        if self._depth_meta_cache[0] != key:
+            color = None
+            if seg and cal["color"]:
+                # 줄여서 발행하는 컬러면 렌즈도 같이. `fit_intrinsics` 의 자르기·배율은 화소의 **모서리**를 0 으로 볼
+                # 때 맞으므로 반 화소 옮겼다 되돌린다
+                c = cal["color"]
+                f = fit_intrinsics({**c, "cx": c["cx"] + 0.5, "cy": c["cy"] + 0.5}, self._output.get("color"))
+                color = {**f, "cx": f["cx"] - 0.5, "cy": f["cy"] - 0.5, "segment": seg}
+            self._depth_meta_cache = (key, {**cal["depth"], "units_m": self.depth_units_m, "fps": fps,
+                                            "serial": self.serial, "device": self.model, "color": color})
+        return self._depth_meta_cache[1]
 
     @staticmethod
     def _read_active_profiles(pipeline, streams: set[str]
@@ -713,6 +791,7 @@ class _RSDevice:
         self._active = set()
         self._opened = set()
         self._running_profile = {}
+        self._calib = None
 
     # ── 프레임 캡처 ──
 
@@ -812,6 +891,7 @@ class _RSDevice:
                     continue
                 empty = 0
                 updates: dict[str, object] = {}
+                raw = None                     # (깊이 원본, 찍힌 시각)
                 # ⚠ 정렬한 깊이는 **마스킹에만** 쓴다. 발행하는 깊이는 원본
                 #   그대로다 — 정렬하면 시점과 해상도가 컬러 쪽으로 바뀌는데,
                 #   그걸 조용히 바꾸면 예전 데이터셋과 뜻이 달라진다.
@@ -844,6 +924,7 @@ class _RSDevice:
                         # 된다. `depth.encode_depth` 참고.
                         updates["depth"] = encode_depth(depth, self.depth_encoding,
                                                         self.depth_units_m)
+                        raw = depth, captured_ns(df)
                 if "infrared" in self._active:
                     irf = frames.get_infrared_frame(1)
                     if irf:
@@ -860,10 +941,14 @@ class _RSDevice:
                         self._latest.update(updates)
                     # 스트림마다 **항상** 세그먼트에 흘린다 — 어떤 실행에 어떤 키로
                     # 쓰일지는 발행자가 알 바 아니다 (rsd 로 옮겨도 그대로).
-                    from piper_rs.publish import publish_frame
+                    from piper_rs.publish import publish_depth, publish_frame
 
                     for stream, frame in updates.items():
                         publish_frame(f"rs:{self.serial}:{stream}", frame)
+                    # 원본은 컬러 **뒤에** 낸다 — 새 깊이를 보고 컬러를 읽는 쪽이 같은 때의 컬러를 본다
+                    meta = self._depth_meta() if raw else None
+                    if meta:
+                        publish_depth(f"rs:{self.serial}:depth", raw[0], meta, raw[1])
             except Exception as exc:
                 # ⚠ **예외도 실패로 센다.** 장치를 뽑으면 librealsense 가 던지는데,
                 # 예전에는 여기서 삼키고 0.1초 자며 영원히 돌았다 — `empty` 가 안 늘어
@@ -1855,10 +1940,7 @@ class RealSenseHub:
         # ⚠ 왜곡 계수도 **같이 낸다.** "RealSense 는 보정된 프레임을 준다" 는
         #   모델마다 참이 아니다 — 0 이라고 가정하면 그 가정이 틀린 카메라에서
         #   mm 단위 답이 조용히 치우친다. 값을 넘겨 받는 쪽이 판단하게 한다.
-        raw = {"fx": float(i.fx), "fy": float(i.fy),
-               "cx": float(i.ppx), "cy": float(i.ppy),
-               "width": int(i.width), "height": int(i.height),
-               "model": str(i.model), "coeffs": [float(c) for c in i.coeffs]}
+        raw = lens_dict(i)
         # ⚠ 출력 해상도로 줄여 발행하면 **내부 파라미터도 같이 바뀐다.** 그대로 두면
         #   정렬 검사의 mm 답이 조용히 틀린다 — 프레임과 같은 자르기·축소를 적용한다.
         from piper_cam.fit import fit_intrinsics

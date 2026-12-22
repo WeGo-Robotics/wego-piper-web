@@ -89,9 +89,11 @@ class IdleReaper:
         has_readers = self._has_readers
         exists = self._segment_exists
         if has_readers is None or exists is None:
-            from piper_shm import has_readers as _hr, segment_path
+            from piper_shm import depth, segment_path
+            from piper_shm import has_readers as _hr
 
-            has_readers = has_readers or _hr
+            # 깊이는 두 벌이다 — 원본만 읽는 소비자가 있어도 쓰는 중이다
+            has_readers = has_readers or (lambda seg: _hr(seg) or depth.has_readers(seg))
             exists = exists or (lambda seg: segment_path(seg).exists())
 
         stopped: list[tuple[str, int]] = []

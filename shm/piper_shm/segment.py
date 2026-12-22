@@ -283,10 +283,15 @@ def has_readers(name: str) -> bool:
 
     모르면 `True`(있다) — 닫지 않는 쪽이 안전하다. 세그먼트가 없으면 `False`.
     """
+    return path_has_readers(segment_path(name))
+
+
+def path_has_readers(path: Path) -> bool:
+    """`has_readers` 의 몸통 — 접두사가 다른 세그먼트(`piper_shm.depth`)도 같은 표지를 쓴다."""
     import fcntl
 
     try:
-        fd = os.open(segment_path(name), os.O_RDONLY)
+        fd = os.open(path, os.O_RDONLY)
     except OSError:
         return False
     try:
