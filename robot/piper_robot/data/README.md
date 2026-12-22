@@ -9,6 +9,10 @@
 | `arm_geometry.npz` | PIPER | 6 | `link6` | `vendor/agx_arm_urdf` 서브모듈 (AgileX) |
 | `so101_geometry.npz` | SO-101 | 5 | `gripper_frame_link` | [SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100) `Simulation/SO101/so101_new_calib.urdf`, Apache-2.0 |
 
+`piper_ik_prior.npz` 는 다른 것이다 — 학습용 데이터셋에서 구운 **시연 사전**(먼 목표 풀이의 시드 · 익숙함, `ikprior.py`).
+없어도 풀이는 돈다(느려질 뿐). ⚠ **PIPER 지오메트리나 캘리브레이션 표를 고치면 다시 굽는다** — 안 그러면 읽기를 거절하고
+로그에 남긴다. 데이터셋이 있는 기계에서 `python3 tools/build_ik_prior.py` (CPU, 5분쯤, torch 필요).
+
 ## 다시 굽기
 
 ```bash

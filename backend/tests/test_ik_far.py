@@ -26,7 +26,8 @@ WORK = np.array([(-45, 45), (20, 130), (-110, -20), (-40, 40), (-20, 60), (-60, 
 
 @pytest.fixture(scope="module")
 def model():
-    return ArmModel.load("piper")
+    """사전 없는 풀이 — 사전은 `test_ik_prior.py` 가 본다."""
+    return ArmModel.load("piper").with_prior(None)
 
 
 def _poses(n, seed=0):
@@ -71,13 +72,13 @@ def test_the_current_seed_comes_first(model):
 
 
 def test_a_folded_goal_is_continued_not_restarted(model):
-    """접힌 자세는 걸음이 잘아 60회로는 1mm 앞에서 끝난다. 시드를 바꿀 일이 아니라 이어 풀 일이다."""
+    """접힌 자세는 걸음이 잘아 60회로는 1mm 앞에서 끝난다. 시드를 바꿀 일이 아니라 감쇠를 낮춰 이을 일이다."""
     goal = np.radians([0.0, 1.0, -1.0, 0.0, 20.0, 0.0])
     start = np.radians([30.0, 70.0, -60.0, 10.0, 30.0, 20.0])
     once = model.ik(model.fk(goal), start)
     assert not once.ok and once.pos_mm + once.rot_deg < model.CLOSE, "전제가 바뀌었다"
     s = model.ik_far(model.fk(goal), start)
-    assert s.ok and s.via == "current" and s.iters > K.IK_MAX_ITERS
+    assert s.ok and s.via == "current" and s.iters < K.IK_MAX_ITERS
 
 
 def test_an_unreachable_goal_says_how_far_it_fell_short_and_is_repeatable(model):

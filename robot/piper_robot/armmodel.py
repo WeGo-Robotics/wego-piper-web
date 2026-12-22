@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from piper_robot import ikprior
 from piper_robot import kinematics as K
 from piper_robot.joints import JOINT_CALIBRATION
 
@@ -55,7 +56,7 @@ class Solution:
     iters: int
     pos_mm: float
     rot_deg: float
-    #: `ik_far` 가 어느 시드로 풀었나 — "current" · "home" · "random". 못 풀었거나 `ik` 면 ""
+    #: `ik_far` 가 어느 시드로 풀었나 — "prior"(시연 사전) · "current" · "home" · "random". 못 풀었거나 `ik` 면 ""
     via: str = ""
 
     @property
@@ -74,16 +75,22 @@ def _gap(s: Solution) -> float:
 class ArmModel:
     """한 팔의 FK·IK. 지오메트리 파일 하나에서 전부 나온다."""
 
-    def __init__(self, name: str, geom: K.Geometry, limits: np.ndarray, tool=None) -> None:
+    def __init__(self, name: str, geom: K.Geometry, limits: np.ndarray, tool=None,
+                 prior: ikprior.IkPrior | None = None) -> None:
         self.name = name
         self.geom = geom
         self.limits = limits
         #: 팔 끝에 단 외부 그리퍼(`end_effector.Tool`). 있으면 FK·IK 의 말단이 **집게 중심**이다
         self.tool = tool
+        #: 시연 사전 — `ik_far` 의 시드. 없어도 풀린다
+        self.prior = prior
 
     def with_tool(self, tool) -> "ArmModel":
         """같은 팔에 그리퍼를 단 모델. `None` 이면 자기 자신 — `load` 는 캐시라 고쳐 쓰면 모두가 바뀐다."""
-        return self if tool is None else ArmModel(self.name, self.geom, self.limits, tool)
+        return self if tool is None else ArmModel(self.name, self.geom, self.limits, tool, self.prior)
+
+    def with_prior(self, prior: ikprior.IkPrior | None) -> "ArmModel":
+        return ArmModel(self.name, self.geom, self.limits, self.tool, prior)
 
     def commandable(self) -> "ArmModel":
         """한계를 **캘리브레이션 표로 좁힌** 모델 — 여기서 나온 해는 팔에 그대로 명령할 수 있다.
@@ -97,7 +104,7 @@ class ArmModel:
         cal = np.radians([JOINT_CALIBRATION[j] for j in K.ARM_JOINTS]) / 1000.0
         lim = np.stack([np.maximum(self.limits[:, 0], cal[:, 0]),
                         np.minimum(self.limits[:, 1], cal[:, 1])], axis=1)
-        return ArmModel(self.name, self.geom, lim, self.tool)
+        return ArmModel(self.name, self.geom, lim, self.tool, self.prior)
 
     # ── 만들기 ──
 
@@ -106,7 +113,7 @@ class ArmModel:
     def load(cls, name: str = "piper") -> "ArmModel":
         """`data/{name}_geometry.npz` 에서. `piper` 는 기존 파일을 그대로 쓴다."""
         if name == "piper":
-            return cls(name, K.geometry(), K.joint_limits())
+            return cls(name, K.geometry(), K.joint_limits(), prior=ikprior.load(name, K.geometry()))
         path = DATA_DIR / f"{name}_geometry.npz"
         if not path.is_file():
             raise FileNotFoundError(
@@ -119,7 +126,7 @@ class ArmModel:
             raise ValueError(f"{path} 에 관절 한계(limits)가 없습니다 — 다시 구우세요")
         # PIPER 와 같은 이유로 여유를 준다 — 실제 팔은 명목 한계 밖에 앉는다.
         m = math.radians(K.IK_LIMIT_MARGIN_DEG)
-        return cls(name, geom, np.asarray(lim, dtype=float) + np.array([-m, m]))
+        return cls(name, geom, np.asarray(lim, dtype=float) + np.array([-m, m]), prior=ikprior.load(name, geom))
 
     @staticmethod
     def available() -> list[str]:
@@ -180,11 +187,11 @@ class ArmModel:
         return self._solve(target, seed)
 
     def _solve(self, target: np.ndarray, seed: np.ndarray,
-               damping: float = K.IK_DAMPING) -> Solution:
+               damping: float = K.IK_DAMPING, max_iters: int = K.IK_MAX_ITERS) -> Solution:
         tool = self.tool
         flange = target if tool is None else target @ np.linalg.inv(tool.T)
         r = K.ik(flange, seed, self.limits, geom=self.geom, weights=self.weights,
-                 damping=damping, tol_mm=self.tol_mm, tol_deg=self.tol_deg)
+                 damping=damping, max_iters=max_iters, tol_mm=self.tol_mm, tol_deg=self.tol_deg)
         q = np.asarray(r["q"])
         pos_mm = float(r["pos_mm"])
         if tool is not None:
@@ -195,12 +202,22 @@ class ArmModel:
 
     #: `ik_far` 의 무작위 재시작 횟수
     RESTARTS = 8
+    #: 여기까지 풀어 보고 형편을 본다 (보통은 7회면 끝난다)
+    EARLY = 10
     #: "거의 다 왔다" 의 기준(mm + °)과, 거기서 이어 풀 때의 감쇠 (평소는 `K.IK_DAMPING` 0.05)
     CLOSE = 10.0
     CLOSE_DAMPING = 0.01
+    #: 사전을 **먼저** 쓰는 조건 — 목표가 지금에서 이보다 멀고(mm + °), 시연이 다닌 자리에서 이보다 가깝다(mm 상당).
+    #: 둘 다가 아니면 지금 자세가 먼저다. 늘 먼저 쓰면 시연 밖에서 5° 옆으로 가는 데 일곱 번에 한 번꼴로
+    #: 관절이 170° 돈다 — 같은 자세의 다른 해를 고르는 것이다 (실측 2026-12-22)
+    NEAR = 100.0
+    FAMILIAR = 50.0
 
     def ik_far(self, target: np.ndarray, current: np.ndarray) -> Solution:
         """**먼** 목표의 풀이. 시드를 차례로 바꿔 가며 처음 풀린 해를 준다 (feature/ai-ik-solver.md §5-1).
+
+        순서는 시연 사전(`ikprior` — 있으면) · 지금 자세 · 한계 가운데 · 무작위다. 목표가 가깝거나 시연이
+        간 적 없는 자리면 지금 자세가 사전보다 먼저다. 사전은 빠르게 할 뿐, 없어도 같은 목표가 풀린다.
 
         `ik` 는 시드 = 직전 해일 때 잘 풀린다. 목표가 한 번에 멀리 뛰면 시연이 실제로 간 자세도 넷 중
         하나는 못 푼다 — 못 가는 것이 아니라 그 시드에서 못 닿는 것이다.
@@ -209,19 +226,26 @@ class ArmModel:
         같은 (목표, 지금) 이면 늘 같은 답이다 — 무작위 시드도 고정이다.
         """
         rng = np.random.default_rng(0)
+        seeds = [("current", current), ("home", self.home())]
+        if self.prior is not None:
+            flange = target if self.tool is None else target @ np.linalg.inv(self.tool.T)
+            first = sum(self.pose_gap(current, target)) > self.NEAR and self.prior.familiarity(flange) < self.FAMILIAR
+            seeds.insert(0 if first else 1, ("prior", self.prior.seed(flange).clip(*self.limits.T)))
         best, spent = None, 0
-        for i in range(2 + self.RESTARTS):
-            via = ("current", "home")[i] if i < 2 else "random"
-            seed = (current if i == 0 else self.home() if i == 1
-                    else rng.uniform(self.limits[:, 0], self.limits[:, 1]))
-            sol = self._solve(target, seed)
+        for i in range(len(seeds) + self.RESTARTS):
+            via, seed = seeds[i] if i < len(seeds) else ("random", rng.uniform(*self.limits.T))
+            sol = self._solve(target, seed, max_iters=self.EARLY)
             spent += sol.iters
-            if not sol.ok and _gap(sol) < self.CLOSE:
-                # 거의 다 와서 반복이 끝난 것은 막힌 것이 아니라 덜 간 것이다. 접힌 자세(손목 중심이 1축 위 —
+            if not sol.ok:
+                # 벌써 거의 다 왔는데 안 끝났으면 막힌 것이 아니라 기어가는 것이다. 접힌 자세(손목 중심이 1축 위 —
                 # 시연의 시작·끝이 거기다)처럼 특이점 근처에서는 감쇠가 걸음을 잘게 만든다. 여기서는 오차가
                 # 작아 감쇠를 낮춰도 폭주하지 않는다
-                sol = self._solve(target, sol.q, self.CLOSE_DAMPING)
+                near = _gap(sol) < self.CLOSE
+                sol = self._solve(target, sol.q, self.CLOSE_DAMPING if near else K.IK_DAMPING)
                 spent += sol.iters
+                if not sol.ok and not near and _gap(sol) < self.CLOSE:
+                    sol = self._solve(target, sol.q, self.CLOSE_DAMPING)
+                    spent += sol.iters
             if sol.ok:
                 return replace(sol, iters=spent, via=via)
             if best is None or _gap(sol) < _gap(best):

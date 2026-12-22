@@ -42,16 +42,21 @@ HELD = {"wego-mink/singlearm_apple_random", "wego-hansu/two_arm_bolt_2", "wego-h
         "wego-hansu/sim_two_box", "wego-hansu/yeonwonju-0709-team4"}
 
 
-def load(root: str) -> dict:
-    """데이터셋 → `q`(라디안) · `ep`(데이터셋·팔·에피소드마다 다른 번호) · `held` · `fps`."""
+def load(root: str, skip: tuple[str, ...] = ()) -> tuple[dict, list[str]]:
+    """데이터셋 → `q`(라디안) · `ep`(데이터셋·팔·에피소드마다 다른 번호) · `held` · `fps` 와 쓴 데이터셋 이름.
+
+    `skip` 은 이름에 들어 있으면 뺄 글자들이다.
+    """
     import pyarrow.parquet as pq
 
     cal = np.array([JOINT_CALIBRATION[j] for j in K.ARM_JOINTS], float)
     out: dict[str, list] = {"q": [], "ep": [], "held": [], "fps": []}
-    seen, base, copies = set(), 0, 0
+    seen, used, base, copies = set(), [], 0, 0
     for info_p in sorted(glob.glob(f"{root}/*/*/meta/info.json")):
         d = os.path.dirname(os.path.dirname(info_p))
         name = os.path.relpath(d, root)
+        if any(x in name for x in skip):
+            continue
         info = json.load(open(info_p))
         feat = info["features"].get("observation.state") or {}
         dim = (feat.get("shape") or [0])[0]
@@ -74,6 +79,7 @@ def load(root: str) -> dict:
             copies += 1
             continue
         seen.add(key)
+        used.append(name)
         two = str((feat.get("names") or [""])[0]).startswith("left_")
         for off in (0, 7) if two else (0,):
             raw = cal[:, 0] + (st[:, off:off + 6] + 100.0) / 200.0 * (cal[:, 1] - cal[:, 0])
@@ -86,7 +92,7 @@ def load(root: str) -> dict:
         sys.exit(f"PIPER 데이터셋이 없습니다: {root}")
     s = {k: np.concatenate(v) for k, v in out.items()}
     print(f"표본 {len(s['q']):,} 팔·프레임 · 데이터셋 {len(seen)}개 (사본 {copies}개 제외) · 에피소드·팔 {base:,}")
-    return s
+    return s, used
 
 
 def pairs(s: dict, n: int, rng) -> tuple[np.ndarray, np.ndarray]:
@@ -189,7 +195,7 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--workers", type=int, default=max((os.cpu_count() or 2) // 2, 1))
     a = ap.parse_args()
-    s = load(a.root)
+    s, _ = load(a.root)
     rng = np.random.default_rng(a.seed)
     if a.what in ("all", "accel"):
         accel(s)
