@@ -23,6 +23,10 @@
 외부가 하는 일: 미션 제출 → 진행 감시 → 중단. 내부 `/api/*` 전체를 외부에
 그대로 여는 것은 **하지 않는다** — 외부 계약은 좁을수록 오래 산다.
 
+**예외 하나 — 직접 조종 (2026-12-22).** 범용 LLM 이 집게를 한 걸음씩 옮기는 `/motion/*` 를 스위치 뒤에서 연다.
+`PIPER_EXT_MOTION` 이 `off`(기본)면 403 이고, 지금은 `sim` — 시뮬 팔만 된다. 관절 지령은 여전히 없다: 받는 것은 집게
+중심이 갈 자리이고, 범위 밖이면 자르지 않고 거절한다. 설계와 실물을 여는 조건은 [llm-direct-control.md](llm-direct-control.md).
+
 ### 안전 계약은 바뀌지 않는다 — 외부 호출자가 곧 운영자다
 
 - **heartbeat 의무가 외부로 이전된다.** 브라우저가 하던 생존 신호를 외부
@@ -61,7 +65,7 @@
 | `GET` | `/api/ext/v1/detections` | 살아 있는 검출 (detectord 페이로드 그대로 — `text` 포함) |
 | `POST` | `/api/ext/v1/vision/start` | detectord 기동 (`{"cams": {...}, "model", "conf"}`) |
 | `POST` | `/api/ext/v1/vision/stop` | detectord 정지 |
-| `POST` | `/api/ext/v1/heartbeat` | 데드맨 생존 신호 — **미션 중 의무** |
+| `POST` | `/api/ext/v1/heartbeat` | 데드맨 생존 신호 — **미션·직접 조종 중 의무** |
 | `POST` | `/api/ext/v1/estop` | 긴급 정지 |
 | `GET` | `/api/ext/v1/diag/context` | 에이전트용 컨텍스트 꾸러미 — 버전·유닛·활동·E-stop·장치·경고 이상 저널·미션 저널 (markdown, `format=json`) — [agent-cli.md §4-4](agent-cli.md) |
 | `GET` | `/api/ext/v1/datasets` | 로컬 데이터셋 목록 — 이름·에피소드·프레임·fps·카메라·구운 사본·노트 (`features`·경로는 안 낸다) |
@@ -69,6 +73,9 @@
 | `GET` | `/api/ext/v1/datasets/{id}/episodes/{ep}/bundle` | 에피소드 묶음 zip — 키프레임(`at=phases`\|`every:N`, `cams=`)·timeline.json·state_action.csv·README ([agent-cli.md §4-5](agent-cli.md)) |
 | `GET` | `/api/ext/v1/eval/stats` | 평가 통계 (`/api/eval/stats` 그대로) |
 | `GET` | `/api/ext/v1/training` | 학습 상태·진행률·러너 + job 목록 |
+| `POST` | `/api/ext/v1/motion/start` · `move` | 직접 조종 — 세션 열기, 집게를 한 걸음(또는 자세 넷까지) 옮기기. 팔이 선 뒤에 답한다. 가드의 거절은 200 + `ok: false`·`code`·`reason`, 문이 닫혔으면 403, 세션이 없으면 409 ([llm-direct-control.md](llm-direct-control.md)) |
+| `GET` | `/api/ext/v1/motion/look` · `status` | 화면(JPEG)과 집게 자세 · 열린 세션 |
+| `POST` | `/api/ext/v1/motion/stop` | 세션 닫기 — 세션 요약이 온다. `status`·`stop` 은 문이 닫혀 있어도 된다 |
 
 미션 타입은 지금 `recycling` 하나다 (설정 = `OrchestratorConfig`: 회차 수·대기·
 규칙·프로바이더/모델·dry_run). **오케스트레이터 2단계(YAML 시나리오 스펙)가 오면
@@ -96,6 +103,7 @@ curl -H "$T" -X POST $B/missions/$MID/cancel                                 # �
 |---|---|
 | 정책 배포·추론 시작 | 로봇·카메라 준비에 사람 판단이 낌. 미션 전제 조건으로 검사만 한다 (없으면 409 + 사유) |
 | 장치 관리 (스캔·연결·캘리브레이션) | 하드웨어 상태는 현장 몫 |
+| 실물 팔 직접 조종 · 관절 지령 | 직접 조종은 시뮬만 열었다(§1). 실물은 측정한 숫자를 보고 다시 정한다. 관절 지령은 안 연다 |
 | 녹화·학습 미션 | 다음 후보 — 미션 타입 추가로 들어온다 |
 | WS 스트림 | v1 은 폴링 (`GET /missions/{id}`). 필요해지면 `/api/ext/v1/events` SSE |
 | ~~MCP 서버~~ | ☑ **`piper-mcp`(stdio)** — 이 REST 위의 어댑터. 도구는 이 표와 1:1, heartbeat 는 서버가 자기 미션에만 펌프한다 ([agent-cli.md §4-3](agent-cli.md)) |

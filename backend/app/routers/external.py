@@ -2,7 +2,9 @@
 
 외부 시스템이 이 로봇으로 **미션 수준** 프로젝트를 수행하는 창구다.
 장치 수준을 열지 않는다 — 준비(정책 배포·장치)는 로컬 운영자 몫이고,
-외부는 미션 제출·감시·중단만 한다. 내부 서비스를 직접 호출한다
+외부는 미션 제출·감시·중단만 한다. **예외가 하나 있다**: `motion/*` 은 말단 목표로 팔을 직접
+움직이고, `PIPER_EXT_MOTION` 을 켜야만 열린다(기본 꺼짐, 지금은 시뮬 팔만 —
+feature/llm-direct-control.md). 내부 서비스를 직접 호출한다
 (자기 HTTP 호출 금지 — 게이트웨이 안의 규칙).
 
 안전 계약: **외부 호출자가 곧 운영자다.** 브라우저가 하던 heartbeat 를
@@ -22,6 +24,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from app.core.config import settings
+from app.routers import goal_leader as goal_api
 from app.routers import vision as vision_api
 from app.services import exclusivity
 from app.services.estop_bridge import estop_bridge
@@ -201,13 +204,66 @@ async def vision_stop():
     return await vision_api.stop_detectord()
 
 
+# ── 직접 조종 (feature/llm-direct-control.md §6) — 문이 따로 있다 ──
+
+
+def _require_motion() -> None:
+    from app.services.goal_leader import gate
+
+    if not gate()["open"]:
+        raise HTTPException(403, "외부 직접 조종이 꺼져 있습니다 — 게이트웨이의 PIPER_EXT_MOTION=sim 으로 사람이 켭니다")
+
+
+class MotionStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    follower: str = "sim_follower1"
+
+
+@router.post("/motion/start", dependencies=[Depends(_require_motion)])
+async def motion_start(body: MotionStartRequest | None = None):
+    """세션을 연다. 여는 순간부터 `/heartbeat` 가 의무다 — 끊기면 2초에 팔이 서고 세션이 닫힌다."""
+    return await goal_api.start_session((body or MotionStartRequest()).follower, "external")
+
+
+@router.post("/motion/move", dependencies=[Depends(_require_motion)])
+async def motion_move(body: goal_api.MoveRequest):
+    """집게를 그 자리로. 팔이 설 때까지 기다린다. 안 가는 목표는 200 + `ok:false` + `code`·`reason` 이고 팔은 안 움직인다."""
+    return await goal_api.move_session(body, "external")
+
+
+@router.get("/motion/look", dependencies=[Depends(_require_motion)])
+async def motion_look(follower: str | None = None, cameras: str | None = None, long_side: int = 768):
+    """카메라 화면(JPEG, base64)과 팔 상태. 팔이 가는 중이면 선 뒤의 것이다."""
+    return await goal_api.look_session(follower, cameras, long_side, "external")
+
+
+@router.get("/motion/status")
+async def motion_status():
+    """외부가 연 세션들. 문이 닫혀 있어도 읽힌다 — 박동을 보내는 쪽이 세션이 끝났는지 여기서 안다."""
+    from app.services.goal_leader import goal_leaders
+
+    st = goal_leaders.status()
+    return {"gate": st["gate"], "sessions": [s for s in st["sessions"] if s["owner"] == "external"],
+            "ended": [s for s in st["ended"] if s["owner"] == "external"]}
+
+
+@router.post("/motion/stop")
+async def motion_stop():
+    """외부가 연 세션을 닫고 요약을 준다. 세우는 길이라 문과 무관하게 열려 있다."""
+    import asyncio
+
+    from app.services.goal_leader import goal_leaders
+
+    return {"stopped": await asyncio.to_thread(goal_leaders.close, None, owner="external", why="연 쪽이 닫았다")}
+
+
 # ── 안전 — 미션 중 heartbeat 는 의무다 ──
 
 
 @router.post("/heartbeat")
 async def heartbeat():
     """데드맨 생존 신호. 외부 클라이언트가 500ms~1s 주기로 보내야 한다."""
-    estop_bridge.heartbeat()
+    estop_bridge.heartbeat(external=True)
     return {"status": "ok"}
 
 

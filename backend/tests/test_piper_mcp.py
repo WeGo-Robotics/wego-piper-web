@@ -234,6 +234,77 @@ def test_read_only_routes_are_resources_and_the_context_is_also_a_tool():
     assert text.startswith("# PIPER")
 
 
+# ── 팔 직접 조종 (--motion, llm-direct-control.md §6) ─────────────────────────
+
+SHOT = {"camera": "sim_top", "width": 2, "height": 2, "age_s": 0.0, "jpeg_b64": "/9j/2Q=="}
+
+
+def _motion_api(**over):
+    def ok(obj):
+        return Response(200, json.dumps(obj).encode())
+    api = FakeApi({
+        f"POST {EXT}/motion/start": ok({"id": "s1", "follower": "sim_follower1", "cameras": ["sim_top"], "calls": [1]}),
+        f"GET {EXT}/motion/look": ok({"ok": True, "code": "ok", "images": [SHOT]}),
+        f"POST {EXT}/motion/move": ok({"ok": False, "code": "out_of_box", "reason": "x 는 500 까지", "images": [SHOT]}),
+        f"POST {EXT}/motion/stop": ok({"moves": 1}),
+        f"GET {EXT}/motion/status": lambda: ok({"sessions": [{"id": "s1"}] if api.live else []}),
+    })
+    api.routes.update(over)
+    return api
+
+
+def test_motion_tools_exist_only_when_asked_for():
+    plain, motion = (M.build_server(M.PiperMcp(FakeApi()), motion=m) for m in (False, True))
+    names = [{t.name for t in asyncio.run(s.list_tools())} for s in (plain, motion)]
+    assert names[0] == set(M.TOOL_NAMES) and names[1] == set(M.TOOL_NAMES) | set(M.MOTION_TOOL_NAMES)
+    assert plain.instructions == M.INSTRUCTIONS and motion.instructions == M.INSTRUCTIONS + M.MOTION_INSTRUCTIONS
+
+
+def test_look_and_move_return_text_then_labelled_pictures():
+    api = _motion_api()
+    server = M.build_server(M.PiperMcp(api), motion=True)
+
+    def call(name, args):
+        res = asyncio.run(server.call_tool(name, args))
+        return res.content if hasattr(res, "content") else (res[0] if isinstance(res, tuple) else res)
+
+    for name, args in (("piper_look", {}), ("piper_move", {"x": 900, "path": None, "gripper": 0})):
+        parts = call(name, args)
+        assert [p.type for p in parts] == ["text", "text", "image"]
+        assert "sim_top" in parts[1].text and "jpeg_b64" not in parts[0].text and parts[2].data == "/9j/2Q=="
+    # 거절은 도구 오류가 아니라 읽을 수 있는 결과다. 안 준 축은 보내지 않고, 0 은 준 것이다
+    assert json.loads(parts[0].text)["code"] == "out_of_box"
+    assert api.calls[-1] == ("POST", f"{EXT}/motion/move", {"x": 900, "gripper": 0, "look": True})
+
+
+def test_motion_pump_beats_until_the_session_closes():
+    api = _motion_api()
+    core = M.PiperMcp(api, heartbeat_s=0.02, poll_s=0.05)
+    assert "calls" not in core.motion_start()
+    assert _wait(lambda: core.motion_pump.beats >= 3)
+    api.live = False                                   # 사람이 화면에서 닫았다
+    assert _wait(lambda: not core.motion_pump.alive) and core.motion_pump.ended_reason == "session closed"
+    core.close()
+    assert not any(c[1] == f"{EXT}/motion/stop" for c in api.calls)     # 이미 닫힌 것은 다시 안 닫는다
+
+
+def test_closing_the_server_closes_its_motion_session_before_the_beat_stops():
+    api = _motion_api()
+    core = M.PiperMcp(api, heartbeat_s=0.02, poll_s=0.05)
+    core.motion_start()
+    core.close()
+    assert ("POST", f"{EXT}/motion/stop", None) in api.calls and _wait(lambda: not core.motion_pump.alive)
+
+
+def test_a_closed_gate_sends_the_model_to_a_person():
+    api = _motion_api(**{f"POST {EXT}/motion/start": Response(403, json.dumps({"detail": "문이 닫혀 있습니다"}).encode())})
+    core = M.PiperMcp(api)
+    with pytest.raises(M.GatewayError) as ei:
+        core.motion_start()
+    assert ei.value.status == 403 and "문이 닫혀" in str(ei.value) and "사람" in str(ei.value)
+    assert core.motion_pump is None
+
+
 TOKEN = "mcp-test-token"
 
 

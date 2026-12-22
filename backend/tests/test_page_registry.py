@@ -114,7 +114,7 @@ def test_inference_analysis_lives_next_to_inference_inside_the_shell():
     assert '"추론 분석"에서 확인' in (_SRC / "pages" / "InferencePage.tsx").read_text()
 
 
-@pytest.mark.parametrize("page", ["LogsPage.tsx", "CloudPage.tsx", "PluginDetailPage.tsx"])
+@pytest.mark.parametrize("page", ["LogsPage.tsx", "CloudPage.tsx", "PluginDetailPage.tsx", "DirectControlPage.tsx"])
 def test_in_page_tabs_sit_right_beside_the_title(page):
     """⚠ **규칙(사용자, 2026-09-11): 페이지 안의 탭은 항상 페이지 제목 옆에 둔다.**
 
@@ -175,7 +175,8 @@ def test_the_estop_button_sits_at_the_end_of_the_status_bar_and_never_shrinks():
     assert "shrink-0" in estop, "좁아지면 줄어든다 — 급할 때 작아지는 버튼이 된다"
     assert "fixed" not in estop, "아직 떠 있는 자리 지정이 남았다"
 
-    sites = [f for f in _SRC.rglob("*.tsx") if "<EStopButton" in f.read_text()]
+    # 앱 틀 밖의 창(`standalone`)은 상태바가 없다 — 조작판은 자기 것을 하나 둔다. 한 화면에 하나인 것은 같다
+    sites = [f for f in _SRC.rglob("*.tsx") if "<EStopButton" in f.read_text() and f.name != "PilotPage.tsx"]
     assert [f.name for f in sites] == ["StatusBar.tsx"], \
         f"E-stop 을 그리는 곳이 하나가 아니다: {[f.name for f in sites]}"
 
@@ -412,3 +413,18 @@ def test_the_scene_page_uses_the_same_card_and_accent_as_the_rest():
     assert shell, "레이아웃 셸의 배경색을 못 찾았다"
     assert f"bg-{shell.group(1)} p-4" not in src, \
         f"카드가 앱 셸과 같은 색이다(bg-{shell.group(1)}) — 보이지 않는다"
+
+
+def test_the_control_panel_is_a_bare_window_with_nothing_but_its_own_buttons():
+    """조작판은 화면을 누르는 모델이 쓴다 (feature/llm-direct-control.md §4-4). 앱 틀이 있으면 다른 페이지로
+    새고, 모달·사라지는 알림은 못 보고, 누르고 있기·글자 입력은 못 한다. 실물의 [허락]을 두면 스스로 누른다."""
+    from conftest import code_only
+
+    e = next(x for x in _entries() if x["path"] == "/pilot")
+    assert e.get("standalone") and not e.get("nav")
+    page = code_only((_SRC / "pages" / "PilotPage.tsx").read_text())
+    assert "<EStopButton" in page, "이 창에는 상태바가 없다 — E-stop 과 heartbeat 가 같이 사라진다"
+    for stray in ("confirm(", "Modal", "useSystemMessage", "onMouseDown", "onPointerDown", "onKeyDown", "<input", "<Link",
+                  "/leader/goal/arm"):
+        assert stray not in page, f"조작판에 {stray} 가 있다"
+    assert "/stream" not in page, "MJPEG 스트림은 브라우저 연결을 붙잡고, 멎어도 모른다 — 스냅샷을 이어 받는다"

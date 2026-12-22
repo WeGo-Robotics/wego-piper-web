@@ -251,6 +251,7 @@ async def agent_link():
     from app.core.config import settings
     from app.routers import external as ext
     from app.services import agent_link as AL
+    from app.services.goal_leader import gate as motion_gate
 
     link = await asyncio.to_thread(AL.collect)      # --version 프로세스·unitd RPC 가 든다 — 루프 밖에서
     mcp = None
@@ -266,6 +267,7 @@ async def agent_link():
         "mcp": mcp,
         "install": "pip install 'piper_plugin[mcp]'",
         "docs": "feature/agent-cli.md",
+        "motion_gate": motion_gate(),
         **link,
     }
 

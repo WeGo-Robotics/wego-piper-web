@@ -1,0 +1,305 @@
+import { useCallback, useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { api } from '../services/api'
+import { useSystemMessage } from '../components/SystemMessages'
+import { fmt, msg, tb, useT } from '../i18n'
+
+/**
+ * 직접 조종 — 외부 에이전트가 팔을 움직이는 것을 **지켜보는** 화면 (feature/llm-direct-control.md §4-6).
+ *
+ * 에이전트는 화면 없이 도구로 팔을 움직인다. 그래서 무엇을 시켰고 왜 거절됐는지가 여기 말고는 안 보인다.
+ * 이 페이지는 조종하지 않는다 — 이동 버튼이 없고, 있는 것은 보는 것과 세우는 것([멈춤]·[세션 닫기])이다. 누르는 창은
+ * 조작판(`/pilot`)이고 여기서 연다.
+ *
+ * 문(`PIPER_EXT_MOTION`)은 상태만 보여 준다. 화면에서 바꿀 수 있으면 화면을 누르는 모델도 바꾼다.
+ */
+
+type Pose = Record<'x' | 'y' | 'z' | 'roll' | 'pitch' | 'yaw', number>
+type Grip = { commanded: number; opening_mm: number; holding: boolean }
+type Spec = Record<string, number | string>
+type Call = {
+  t: number; call: string; code: string; reason: string; at?: number; elapsed_s?: number
+  args: { path?: Spec[]; cameras?: string[] | null }
+}
+type Summary = { moves: number; seconds: number; rejected: Record<string, number>; empty_grasps: number; stops: number }
+type Session = {
+  id: string; follower: string; owner: 'external' | 'web'; started: number; state: 'still' | 'moving'
+  leg: number; legs: number; pose: Pose; error_mm: number; gripper: Grip
+  budget: { moves: number; max_moves: number; seconds: number; max_seconds: number }
+  cameras: string[]; calls: Call[]; summary: Summary
+}
+export type MotionGate = { value: string; open: boolean; real: boolean; token: boolean }
+type Status = {
+  sessions: Session[]; gate: MotionGate
+  ended: { follower: string; id: string; owner: string; ended: string; summary: Summary }[]
+}
+type Past = { id: string; follower: string; owner: string; started: number; ended: string | null; summary: Summary | null }
+
+const TABS = [{ id: 'sessions', label: msg('세션') }, { id: 'history', label: msg('기록') }] as const
+type TabId = (typeof TABS)[number]['id']
+
+const CODES: Record<string, string> = {
+  ok: msg('됨'), out_of_box: msg('작업 공간 밖'), too_far: msg('한 걸음 초과'), unreachable: msg('안 닿음'),
+  floor: msg('바닥'), busy: msg('아직 가는 중'), going: msg('가는 중'), halted: msg('멈춤'), tracking: msg('못 따라옴'), budget: msg('예산'),
+  bad_request: msg('잘못 부름'), heartbeat: msg('박동 끊김'), closed: msg('세션 닫힘'),
+}
+
+const card = 'rounded-lg border border-neutral-700 bg-neutral-800 p-5'
+const at = (sec: number) => fmt.time(sec * 1000, { hour12: false })
+
+export default function DirectControlPage() {
+  const t = useT()
+  const [params, setParams] = useSearchParams()
+  const tab: TabId = params.get('tab') === 'history' ? 'history' : 'sessions'
+  const setTab = (id: TabId) => setParams(id === 'history' ? { tab: id } : {})
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center gap-4">
+        <h1 className="text-2xl font-bold">{t('직접 조종')}</h1>
+        <div className="flex rounded-lg border border-neutral-700 overflow-hidden text-sm">
+          {TABS.map((x) => (
+            <button key={x.id} onClick={() => setTab(x.id)}
+              className={`px-4 py-1.5 ${tab === x.id
+                ? 'bg-neutral-700 text-white' : 'bg-neutral-900 text-neutral-400 hover:text-white'}`}>
+              {t(x.label)}
+            </button>
+          ))}
+        </div>
+        <button onClick={() => window.open('/pilot', 'piper-pilot', 'popup,width=1280,height=820')}
+          className="rounded bg-neutral-700 px-3 py-1.5 text-sm hover:bg-neutral-600">{t('조작판 창 열기 ↗')}</button>
+      </div>
+      {tab === 'sessions' ? <Sessions /> : <History />}
+    </div>
+  )
+}
+
+/** 외부 조종의 문 — 읽기만 한다. 설정 → 에이전트도 이것을 쓴다. */
+export function MotionGateLine({ gate }: { gate: MotionGate }) {
+  const t = useT()
+  const row = (ok: boolean, text: string) => (
+    <span className={ok ? 'text-emerald-300' : 'text-neutral-400'}>{ok ? '● ' : '○ '}{text}</span>
+  )
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+        {row(gate.open, gate.open ? t('외부 조종 열림 — 시뮬 팔만') : t('외부 조종 닫힘'))}
+        {row(gate.token, gate.token ? t('외부 API 켜짐') : t('외부 API 꺼짐'))}
+        {row(false, t('실물 팔은 아직 열리지 않습니다'))}
+      </div>
+      <p className="text-xs text-neutral-500">
+        {t.rich('게이트웨이의 환경변수 {env} 가 정합니다(지금 {value}). 에이전트 쪽은 {flag} 로 띄워야 합니다. 화면에서는 못 바꿉니다.', {
+          env: <code>PIPER_EXT_MOTION</code>, value: <code>{gate.value}</code>, flag: <code>piper-mcp --motion</code>,
+        })}
+      </p>
+    </div>
+  )
+}
+
+function Sessions() {
+  const t = useT()
+  const [st, setSt] = useState<Status | null>(null)
+  const [err, setErr] = useState('')
+  const read = useCallback(() => {
+    api.get<Status>('/leader/goal/status')
+      .then((r) => { setSt(r); setErr('') })
+      .catch((e) => setErr(e instanceof Error ? e.message : t('읽지 못했습니다')))
+  }, [t])
+  useEffect(() => {
+    read()
+    const id = setInterval(read, 500)
+    return () => clearInterval(id)
+  }, [read])
+
+  if (!st) return err ? <p className="text-sm text-red-300">{tb(err)}</p> : null
+  const ended = st.ended.filter((e) => !st.sessions.some((s) => s.follower === e.follower))
+  return (
+    <div className="space-y-6">
+      <div className={card}><MotionGateLine gate={st.gate} /></div>
+      {err && <p className="text-sm text-red-300">{t('상태를 못 읽고 있습니다 — 아래는 마지막으로 읽은 것입니다')}</p>}
+      {st.sessions.map((s) => <SessionCard key={s.id} s={s} onChange={read} />)}
+      {st.sessions.length === 0 && (
+        <div className={`${card} text-sm text-neutral-400`}>
+          {t('열린 세션이 없습니다. 에이전트가 조종을 시작하면 여기 나타납니다.')}
+        </div>
+      )}
+      {ended.map((e) => (
+        <div key={e.id} className={`${card} space-y-2`}>
+          <div className="text-sm"><span className="font-semibold">{e.follower}</span>
+            <span className="text-neutral-400"> · {t('닫혔습니다 — {why}', { why: tb(e.ended) })}</span></div>
+          <SummaryLine s={e.summary} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function SessionCard({ s, onChange }: { s: Session; onChange: () => void }) {
+  const t = useT()
+  const { notify } = useSystemMessage()
+  const [busy, setBusy] = useState(false)
+  const [cam, setCam] = useState('')
+  const shown = s.cameras.includes(cam) ? cam : s.cameras.find((c) => c.includes('top')) ?? s.cameras[0]
+
+  const act = async (path: 'halt' | 'stop', failed: string) => {
+    setBusy(true)
+    try {
+      await api.post(`/leader/goal/${path}`, { follower: s.follower })
+      onChange()
+    } catch (e) {
+      notify({ level: 'error', source: t('직접 조종'), text: e instanceof Error ? e.message : failed })
+    } finally { setBusy(false) }
+  }
+
+  const state = s.state === 'moving'
+    ? (s.legs > 1 ? t('가는 중 — 자세 {n}/{total}', { n: s.leg, total: s.legs }) : t('가는 중'))
+    : t('서 있음')
+  return (
+    <div className={`${card} space-y-4`}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <h2 className="text-lg font-semibold">{s.follower}</h2>
+        <span className="text-sm text-neutral-400">{s.owner === 'external' ? t('외부 에이전트') : t('조작판')}</span>
+        <span className={`text-sm ${s.state === 'moving' ? 'text-amber-300' : 'text-emerald-300'}`}>● {state}</span>
+        <button onClick={() => act('halt', t('멈추지 못했습니다'))} disabled={busy}
+          className="ml-auto rounded bg-amber-600 px-4 py-2 text-sm font-semibold text-black hover:bg-amber-500 disabled:opacity-50">
+          {t('멈추기')}
+        </button>
+        <button onClick={() => act('stop', t('세션을 닫지 못했습니다'))} disabled={busy}
+          className="rounded bg-red-700 px-4 py-2 text-sm font-semibold hover:bg-red-600 disabled:opacity-50">
+          {t('세션 닫기')}
+        </button>
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,360px)_1fr]">
+        <div className="space-y-3">
+          {shown ? (
+            <>
+              <img key={shown} src={`/api/cameras/${encodeURIComponent(shown)}/stream?fps=10`} alt={shown}
+                className="w-full rounded border border-neutral-700 bg-black" />
+              <div className="flex flex-wrap gap-1.5">
+                {s.cameras.map((c) => (
+                  <button key={c} onClick={() => setCam(c)}
+                    className={`rounded px-2 py-1 text-xs ${c === shown ? 'bg-blue-600' : 'bg-neutral-700 hover:bg-neutral-600'}`}>{c}</button>
+                ))}
+              </div>
+            </>
+          ) : <p className="rounded border border-neutral-700 bg-neutral-900 p-4 text-xs text-neutral-400">{t('보이는 카메라가 없습니다')}</p>}
+          <Bar label={t('동작')} now={s.budget.moves} max={s.budget.max_moves} text={`${s.budget.moves} / ${s.budget.max_moves}`} />
+          <Bar label={t('시간')} now={s.budget.seconds} max={s.budget.max_seconds}
+            text={`${mmss(s.budget.seconds)} / ${mmss(s.budget.max_seconds)}`} />
+          <p className="font-mono text-xs text-neutral-300">
+            x {s.pose.x.toFixed(0)} · y {s.pose.y.toFixed(0)} · z {s.pose.z.toFixed(0)} mm
+          </p>
+          <p className="text-xs text-neutral-400">
+            {t('집게 {mm}mm', { mm: s.gripper.opening_mm.toFixed(0) })}
+            {s.gripper.holding && <span className="text-emerald-300"> · {t('쥐고 있음')}</span>}
+          </p>
+        </div>
+        <div className="min-w-0 space-y-3">
+          <Calls calls={s.calls} />
+          <SummaryLine s={s.summary} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`
+
+function Bar({ label, now, max, text }: { label: string; now: number; max: number; text: string }) {
+  const part = Math.min(1, max ? now / max : 0)
+  return (
+    <div className="space-y-1">
+      <div className="flex justify-between text-xs text-neutral-400"><span>{label}</span><span>{text}</span></div>
+      <div className="h-1.5 rounded bg-neutral-700">
+        <div className={`h-full rounded ${part > 0.8 ? 'bg-amber-500' : 'bg-blue-500'}`} style={{ width: `${part * 100}%` }} />
+      </div>
+    </div>
+  )
+}
+
+/** 자세 하나를 한 줄로 — 준 값만 적는다. */
+function specText(p: Spec, t: ReturnType<typeof useT>): string {
+  const rest = Object.entries(p).filter(([k]) => k !== 'gripper' && k !== 'orient').map(([k, v]) => `${k} ${v}`)
+  if (p.orient === 'down') rest.push(t('아래 보기'))
+  if (p.gripper !== undefined) rest.push(t('집게 {v}', { v: p.gripper }))
+  return rest.join(' · ')
+}
+
+function Calls({ calls }: { calls: Call[] }) {
+  const t = useT()
+  if (!calls.length) return <p className="text-sm text-neutral-500">{t('아직 부른 것이 없습니다')}</p>
+  return (
+    <div className="max-h-96 overflow-y-auto rounded border border-neutral-700">
+      <table className="w-full text-xs">
+        <thead className="sticky top-0 bg-neutral-900 text-left text-neutral-400">
+          <tr><th className="px-2 py-1.5 font-normal">{t('시각')}</th><th className="px-2 py-1.5 font-normal">{t('호출')}</th>
+            <th className="px-2 py-1.5 font-normal">{t('결과')}</th></tr>
+        </thead>
+        <tbody>
+          {[...calls].reverse().map((c, i) => (
+            <tr key={`${c.t}-${i}`} className="border-t border-neutral-700/60 align-top">
+              <td className="whitespace-nowrap px-2 py-1.5 font-mono text-neutral-400">{at(c.t)}</td>
+              <td className="px-2 py-1.5">
+                {c.call === 'look' ? t('화면 보기') : c.call === 'halt' ? t('멈춤') : (c.args.path ?? []).map((p, k) => (
+                  <div key={k} className={`font-mono ${c.code !== 'ok' && c.code !== 'going' && c.at === k + 1 ? 'text-red-300' : ''}`}>{specText(p, t)}</div>
+                ))}
+              </td>
+              <td className="px-2 py-1.5">
+                <span className={c.code === 'ok' ? 'text-emerald-300' : c.code === 'going' ? 'text-amber-300' : 'text-red-300'}>{t(CODES[c.code] ?? c.code)}</span>
+                {c.reason && <div className="text-neutral-400">{tb(c.reason)}</div>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function SummaryLine({ s }: { s: Summary }) {
+  const t = useT()
+  const no = Object.entries(s.rejected).map(([k, n]) => `${t(CODES[k] ?? k)} ${n}`).join(', ')
+  return (
+    <p className="text-xs text-neutral-400">
+      {t('동작 {n}번 · {time}', { n: s.moves, time: mmss(s.seconds) })}
+      {' · '}{no ? t('거절 {list}', { list: no }) : t('거절 없음')}
+      {' · '}{t('허공 쥐기 {n}번', { n: s.empty_grasps })}
+      {' · '}{t('가다가 멈춤 {n}번', { n: s.stops })}
+    </p>
+  )
+}
+
+function History() {
+  const t = useT()
+  const [rows, setRows] = useState<Past[] | null>(null)
+  const [open, setOpen] = useState('')
+  const [calls, setCalls] = useState<Call[]>([])
+  useEffect(() => {
+    api.get<{ sessions: Past[] }>('/leader/goal/journal').then((r) => setRows(r.sessions)).catch(() => setRows([]))
+  }, [])
+  const toggle = (id: string) => {
+    if (open === id) { setOpen(''); return }
+    setCalls([]); setOpen(id)
+    api.get<{ calls: Call[] }>(`/leader/goal/journal/${encodeURIComponent(id)}`).then((r) => setCalls(r.calls)).catch(() => {})
+  }
+  if (!rows) return null
+  if (!rows.length) return <div className={`${card} text-sm text-neutral-400`}>{t('지난 세션이 없습니다')}</div>
+  return (
+    <div className="space-y-3">
+      {rows.map((r) => (
+        <div key={r.id} className={`${card} space-y-2`}>
+          <button onClick={() => toggle(r.id)} className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 text-left text-sm">
+            <span className="font-mono text-neutral-400">{fmt.dateTime(r.started * 1000, { hour12: false })}</span>
+            <span className="font-semibold">{r.follower}</span>
+            <span className="text-neutral-400">{r.owner === 'external' ? t('외부 에이전트') : t('조작판')}</span>
+            <span className="text-neutral-400">{r.ended ? tb(r.ended) : t('끝맺음 없음')}</span>
+            <span className="ml-auto text-xs text-blue-300">{open === r.id ? t('접기') : t('호출 보기')}</span>
+          </button>
+          {r.summary && <SummaryLine s={r.summary} />}
+          {open === r.id && <Calls calls={calls} />}
+        </div>
+      ))}
+    </div>
+  )
+}

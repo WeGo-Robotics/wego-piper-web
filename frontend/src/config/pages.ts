@@ -15,6 +15,8 @@ import VisionPage from '../pages/VisionPage'
 import DetectorDemoPage from '../pages/DetectorDemoPage'
 import PluginsPage from '../pages/PluginsPage'
 import PluginDetailPage from '../pages/PluginDetailPage'
+import DirectControlPage from '../pages/DirectControlPage'
+import PilotPage from '../pages/PilotPage'
 import DetectorTrainPage from '../pages/DetectorTrainPage'
 import EncoderProbePage from '../pages/EncoderProbePage'
 import LogsPage from '../pages/LogsPage'
@@ -206,6 +208,18 @@ export const pages: PageEntry[] = [
     card: true,
   },
 
+  // 에이전트가 팔을 직접 움직이는 것을 지켜본다 (feature/llm-direct-control.md §4-6). 조종하는 화면이 아니다
+  {
+    path: '/direct',
+    label: msg('직접 조종'),
+    description: msg('외부 에이전트가 팔을 움직이는 것을 지켜보고 세운다'),
+    component: DirectControlPage,
+    nav: true,
+    group: msg('통합'),
+    icon: '🕹',
+    card: true,
+  },
+
   // 플러그인 — 폴더 하나로 얹는 사용자 파이썬 (feature/plugins.md §8-1). 목록 하나 + 플러그인별 상세
   {
     path: '/plugins',
@@ -223,6 +237,8 @@ export const pages: PageEntry[] = [
   { path: '/logs', label: msg('로그'), component: LogsPage, nav: true, group: msg('시스템'), icon: '📄' },
   { path: '/settings', label: msg('설정'), component: SettingsPage, nav: true, group: msg('시스템'), icon: '⚙' },
   { path: '/teleop', label: msg('조종 창'), component: TeleopWindowPage, nav: false, standalone: true },
+  // 조작판 — 화면을 누르는 모델이 쓰는 창이라 앱 틀이 없다 (feature/llm-direct-control.md §4-4)
+  { path: '/pilot', label: msg('조작판'), component: PilotPage, nav: false, standalone: true },
   { path: '/scenario-guide', label: msg('시나리오 안내 창'), component: ScenarioGuidePage, nav: false, standalone: true },
 ]
 

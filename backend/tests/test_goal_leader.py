@@ -1,0 +1,546 @@
+"""목표 리더 — 말단 목표를 검사하고, 길을 풀고, 가고, 멈춘다 (feature/llm-direct-control.md §4·§5).
+
+지키는 것 셋: 범위 밖이면 **아무것도 안 움직인다**(자르지 않는다), 못 따라오면 그 자리에 선다,
+연 쪽이 죽으면 브라우저가 떠 있어도 선다.
+"""
+
+import threading
+import time
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.config import settings
+from app.main import app
+from app.services import goal_leader as G
+from app.services.estop_bridge import estop_bridge
+
+from piper_robot import kinematics as K
+from piper_robot.armmodel import ArmModel
+
+PARKED = {"joint1": 0.0, "joint2": -100.0, "joint3": 100.0, "joint4": 0.0, "joint5": 0.0, "joint6": 0.0, "gripper": 0.0}
+#: 위에서 내려다보는 자세 — 집게 중심이 (300, 0, 110)
+OVER = {"x": 300, "y": 0, "z": 110, "orient": "down"}
+
+
+def _rad(values):
+    return K.norm_to_rad(np.array([[values[j] for j in K.ARM_JOINTS]], float))[0]
+
+
+@pytest.fixture(scope="module")
+def over_q():
+    """작업 자세의 관절값 — 접힌 자세에서 실제로 걸어가서 얻는다."""
+    m = G.GoalMotion(ArmModel.load("piper"), _rad(PARKED), 0.0)
+    _go(m, [{"x": 220, "y": 0, "z": 160, "orient": "down"}, dict(OVER)])
+    assert m.outcome == ("ok", "", 2)
+    return m.q.copy()
+
+
+@pytest.fixture
+def motion(over_q):
+    return G.GoalMotion(ArmModel.load("piper"), over_q, 100.0, floor_cm=-4.0)
+
+
+def _go(m, specs, follow=lambda goal: dict(goal), limit_s=60.0):
+    """팔로워를 흉내 내며 끝까지. 낸 목표를 전부 돌려준다."""
+    m.begin(m.plan(specs))
+    now, actual, out = 0.0, m.goal(), []
+    while m.moving and now < limit_s:
+        now += 1 / G.HZ
+        out.append(m.step(now, actual))
+        actual = follow(out[-1])
+    return out
+
+
+def _reject(m, *specs) -> G.Rejected:
+    q, grip = m.q.copy(), m.gripper
+    with pytest.raises(G.Rejected) as e:
+        m.plan(list(specs))
+    assert np.array_equal(m.q, q) and m.gripper == grip and not m.moving, "거절했는데 무언가 바뀌었다"
+    return e.value
+
+
+# ── 거절 — 자르지 않는다 ──
+
+def test_targets_out_of_range_are_refused_with_a_code_and_nothing_moves(motion):
+    assert _reject(motion, {"x": 480}).code == "too_far"
+    assert _reject(motion, {"x": 520}).code == "out_of_box"
+    assert _reject(motion, {"z": 90}, {"z": -5}).code == "out_of_box"
+    assert _reject(motion, {"dyaw": 40}).code == "too_far"
+    assert _reject(motion, {"x": 310, "dy": 5}).code == "bad_request"
+    assert _reject(motion, {}).code == "bad_request"
+    assert _reject(motion, {"gripper": 120}).code == "bad_request"
+    assert _reject(motion, {"x": float("nan")}).code == "bad_request"
+    assert _reject(motion, *[{"dz": 1}] * 5).code == "bad_request"
+
+
+def test_one_bad_pose_in_the_path_stops_the_whole_path(motion):
+    r = _reject(motion, {"y": 60}, {"z": 60}, {"x": 90}, {"z": 110})
+    assert (r.at, r.code) == (3, "out_of_box")
+
+
+def test_the_step_cap_is_measured_from_the_previous_pose(motion):
+    assert _reject(motion, {"y": -150}).code == "too_far"
+    assert len(motion.plan([{"y": -80}, {"y": -150}])) == 2
+
+
+def test_looking_down_too_high_says_how_low_it_must_go():
+    m = G.GoalMotion(ArmModel.load("piper"), _rad(PARKED), 0.0)
+    r = _reject(m, {"x": 225, "y": 0, "z": 200, "orient": "down"})
+    assert r.code == "unreachable"
+    z = int(r.reason.split("z ")[1].split("mm")[0])
+    assert m.plan([{"x": 225, "y": 0, "z": z, "orient": "down"}]), "말해 준 높이로도 못 간다"
+
+
+def test_the_floor_is_checked_along_the_way(over_q):
+    m = G.GoalMotion(ArmModel.load("piper"), over_q, 100.0, floor_cm=5.0)
+    r = _reject(m, {"z": 105}, {"z": 80})
+    assert r.code == "floor"
+
+
+def test_the_floor_refusal_says_how_much_higher(motion):
+    r = _reject(motion, {"z": 60}, {"z": 15})
+    up = int(r.reason.split("집게를 ")[1].split("mm")[0])
+    assert (r.code, r.at) == ("floor", 2) and len(motion.plan([{"z": 60}, {"z": 15 + up}])) == 2
+    assert 5 <= up <= 20, "시뮬에서 40mm 큐브를 쥘 수 있는 높이여야 한다"
+
+
+def test_outside_the_box_only_the_way_back_is_open(over_q, monkeypatch):
+    m = G.GoalMotion(ArmModel.load("piper"), over_q, 100.0)
+    monkeypatch.setattr(m, "box", type(m.box)(x=(350.0, 500.0)))
+    assert _reject(m, {"x": 280}).code == "out_of_box"
+    assert m.plan([{"x": 330}]), "돌아오는 쪽까지 막으면 못 빠져나온다"
+
+
+# ── 가는 길 ──
+
+def test_from_the_folded_pose_it_can_get_to_looking_down():
+    """파킹 자세는 손목이 1축 위라 직선으로는 첫 걸음부터 안 풀린다 — 관절 길로 넘어가야 한다."""
+    m = G.GoalMotion(ArmModel.load("piper"), _rad(PARKED), 0.0, floor_cm=-1.5)
+    base, T = m.fk(m.q), m.target({"x": 220, "y": 0, "z": 160, "orient": "down"}, m.fk(m.q), 1)
+    assert m._straight(m.q, base, T, *G.step_size(base, T)) is None
+    _go(m, [{"x": 220, "y": 0, "z": 160, "orient": "down"}])
+    p = m.report()["pose"]
+    assert m.outcome[0] == "ok" and (p["x"], p["y"], p["z"]) == pytest.approx((220, 0, 160), abs=1.0)
+
+
+def test_the_gripper_centre_keeps_to_the_speed_limit_and_the_line(motion):
+    goals = _go(motion, [{"x": 340, "y": 80}])
+    pts = np.array([motion.fk(_rad(g))[:3, 3] * 1000 for g in goals])
+    assert np.linalg.norm(np.diff(pts, axis=0), axis=1).max() * G.HZ <= motion.limits.speed_mm * 1.05
+    d = np.array([40, 80, 0]) / np.hypot(40, 80)
+    off = (pts - [300, 0, 110]) - np.outer((pts - [300, 0, 110]) @ d, d)
+    assert np.linalg.norm(off, axis=1).max() < 1.0, "직선에서 벗어난다"
+    assert all(abs(g[j]) <= 100.0 + 1e-6 for g in goals for j in K.ARM_JOINTS), "명령할 수 없는 관절값을 냈다"
+
+
+def test_the_gripper_moves_only_after_arriving_and_closes_over_two_seconds(motion):
+    goals = _go(motion, [{"z": 30, "gripper": 0}, {"z": 110}])
+    shut = next(i for i, g in enumerate(goals) if g["gripper"] < 100)
+    assert motion.fk(_rad(goals[shut]))[2, 3] * 1000 == pytest.approx(30, abs=1.0)
+    closed = next(i for i, g in enumerate(goals) if g["gripper"] == 0)
+    assert (closed - shut) / G.HZ == pytest.approx(2.0, abs=0.1)
+    assert motion.fk(_rad(goals[closed]))[2, 3] * 1000 == pytest.approx(30, abs=1.0), "다 닫기 전에 올라갔다"
+
+
+def test_holding_is_the_gap_left_when_told_to_close(motion):
+    grab = lambda g: {**g, "gripper": max(g["gripper"], 55.0)}      # 물건이 끼어 55 에서 멈춘다
+    _go(motion, [{"gripper": 0}], grab)
+    assert motion.report()["gripper"] == {"commanded": 0.0, "opening_mm": 37.4, "holding": True}
+    _go(motion, [{"gripper": 100}]); _go(motion, [{"gripper": 0}])
+    assert motion.report()["gripper"]["holding"] is False
+
+
+def test_an_arm_that_does_not_follow_stops_where_it_is_and_drops_the_rest(motion):
+    stuck = motion.goal()
+    _go(motion, [{"y": 80}, {"y": 150}], lambda g: dict(stuck))
+    code, _why, at = motion.outcome
+    assert (code, at, motion.done) == ("tracking", 1, 0)
+    assert np.allclose(motion.q, _rad(stuck), atol=1e-3), "목표를 실제 자리로 당기지 않으면 막힌 것을 계속 민다"
+
+
+def test_silence_from_the_arm_is_not_arrival(motion):
+    _go(motion, [{"y": 80}], lambda g: None)
+    assert motion.outcome[0] == "tracking"
+
+
+# ── 세션 ──
+
+class _Relays:
+    def __init__(self):
+        self.live = {}
+
+    def start(self, leader, follower, *a):
+        self.live[leader] = type("R", (), {"follower": follower})
+
+    def by_leader(self, leader):
+        return self.live.get(leader)
+
+    def stop(self, follower=None):
+        self.live = {k: v for k, v in self.live.items() if follower and v.follower != follower}
+
+
+FOLLOWER = "sim_goaltest"
+
+
+@pytest.fixture
+def arm(over_q, monkeypatch, tmp_path):
+    """상태를 발행하는 가짜 시뮬 팔 — 가상 리더가 내는 목표를 그대로 따라간다."""
+    from piper_shm import arm as shm_arm
+
+    relays = _Relays()
+    monkeypatch.setattr("app.services.relay.relays", relays)
+    monkeypatch.setattr("app.services.robot_manager._call", lambda *a, **k: None)
+    monkeypatch.setattr("app.services.end_effector.get", lambda iface: None)
+    monkeypatch.setattr(settings, "log_dir", tmp_path)
+    monkeypatch.setattr(G._Cameras, "names", lambda self: [])
+    synced = []
+    monkeypatch.setattr(estop_bridge, "sync_activities", lambda: synced.append(G.goal_leaders.is_running))
+    monkeypatch.setattr(estop_bridge, "_bus", None)
+    from app.services.relay import _norm_from_rad
+
+    now = {**_norm_from_rad(over_q), "gripper": 100.0}
+    w = shm_arm.StateWriter(FOLLOWER)
+    w.publish(now)
+    stop = threading.Event()
+
+    def run():
+        r = None
+        while not stop.wait(1 / 60):
+            if relays.by_leader(G.leader_name(FOLLOWER)):
+                try:
+                    r = r or shm_arm.StateReader(G.leader_name(FOLLOWER))
+                    now.update(r.read()["values"])
+                except Exception:
+                    r = None
+            w.publish(now)
+        if r:
+            r.close()
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    yield type("Arm", (), {"relays": relays, "synced": synced, "values": now})
+    G.goal_leaders.close()
+    G.goal_leaders._sessions.clear()
+    stop.set(); t.join(1); w.close()
+
+
+@pytest.fixture
+def beating():
+    """외부 박동을 대신 보낸다. `stop()` 이 에이전트의 죽음이다."""
+    ev = threading.Event()
+
+    def run():
+        while not ev.wait(0.1):
+            estop_bridge.heartbeat(external=True)
+
+    threading.Thread(target=run, daemon=True).start()
+    yield ev
+    ev.set()
+
+
+def _wait(cond, timeout=6.0):
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_a_session_moves_reports_and_leaves_a_journal_without_pictures(arm, beating, tmp_path):
+    st = G.goal_leaders.start(FOLLOWER, "external")
+    assert st["pose"]["x"] == pytest.approx(300, abs=1) and arm.synced[-1] is True, "감시를 켜지 않았다"
+    s = G.goal_leaders.get(None, "external")
+    no = s.move([{"z": 90}, {"x": 700}])
+    assert (no["ok"], no["code"], no["at"], no["done"]) == (False, "out_of_box", 2, 0)
+    ok = s.move([{"y": 20, "gripper": 0}])
+    assert ok["ok"] and ok["pose"]["y"] == pytest.approx(20, abs=1) and ok["moves_left"] == G.MAX_MOVES - 1
+    assert "images" in ok and "jpeg" not in (tmp_path / "motion_sessions" / f"{s.id}.jsonl").read_text()
+    done = G.goal_leaders.close(owner="external")
+    assert done[0]["summary"] | {"seconds": 0} == {"moves": 1, "seconds": 0, "rejected": {"out_of_box": 1},
+                                                   "empty_grasps": 1, "stops": 0}
+    assert arm.synced[-1] is False and not arm.relays.live
+    [row] = G.sessions_log()
+    assert row["summary"]["moves"] == 1 and [c["code"] for c in G.session_calls(row["id"])] == ["out_of_box", "ok"]
+    assert G.session_calls("../secrets") is None
+
+
+def test_the_arm_stops_when_the_agent_dies_even_if_a_browser_is_open(arm, beating, monkeypatch):
+    monkeypatch.setattr(settings, "estop_timeout_ms", 500)
+    G.goal_leaders.start(FOLLOWER, "external")
+    s = G.goal_leaders.get(None, "external")
+    got = {}
+    t = threading.Thread(target=lambda: got.update(s.move([{"y": 80}, {"y": 0}, {"y": 80}, {"y": 0}], look=False)))
+    t.start()
+    assert _wait(lambda: s.motion.moving)
+    beating.set()                                        # 에이전트가 죽는다
+    t0 = time.monotonic()
+    browser = threading.Event()
+    threading.Thread(target=lambda: [estop_bridge.heartbeat({"via": "ws"}) for _ in iter(lambda: browser.wait(0.1), True)],
+                     daemon=True).start()
+    t.join(5)
+    browser.set()
+    assert got["code"] == "heartbeat" and time.monotonic() - t0 < 1.0
+    assert _wait(lambda: not s.running, 2.0) and "heartbeat" in s.ended
+
+
+def test_a_session_closed_by_a_person_says_so_to_the_next_call(arm, beating):
+    G.goal_leaders.start(FOLLOWER, "external")
+    s = G.goal_leaders.get(None, "external")
+    got = {}
+    t = threading.Thread(target=lambda: got.update(s.move([{"y": 90}], look=False)))
+    t.start()
+    assert _wait(lambda: s.motion.moving)
+    G.goal_leaders.close(why="사람이 화면에서 닫았다")
+    t.join(3)
+    assert got["code"] == "closed" and "사람이" in got["reason"]
+    with pytest.raises(G.GoalError, match="사람이 화면에서 닫았다"):
+        G.goal_leaders.get(None, "external")
+
+
+def test_a_closed_session_lets_go_of_the_cameras(arm, beating, monkeypatch):
+    """세션은 카메라의 **소비자**다. 안 놓으면 그 카메라는 영원히 안 닫힌다."""
+    import piper_shm
+
+    class Sub:
+        orphaned, closed = False, 0
+
+        def __init__(self, name):
+            pass
+
+        def wall_ns(self):
+            return time.time_ns()
+
+        def close(self):
+            Sub.closed += 1
+
+    monkeypatch.setattr(piper_shm, "Subscriber", Sub)
+    monkeypatch.setattr(G._Cameras, "names", lambda self: ["sim_top", "sim_front"])
+    G.goal_leaders.start(FOLLOWER, "internal")
+    s = G.goal_leaders.get(None, "internal")
+    assert _wait(lambda: len(s.cameras._subs) == 2)
+    G.goal_leaders.stop()
+    assert Sub.closed == 2 and not s.cameras._subs
+
+
+def test_the_budget_closes_the_session(arm, beating, monkeypatch):
+    monkeypatch.setattr(G, "MAX_MOVES", 2)
+    G.goal_leaders.start(FOLLOWER, "external")
+    s = G.goal_leaders.get(None, "external")
+    assert s.move([{"z": 105}, {"z": 100}, {"z": 105}], look=False)["code"] == "budget"
+    assert s.move([{"z": 108}, {"z": 110}], look=False)["ok"]
+    assert not s.running and "예산" in s.ended
+
+
+def test_one_side_cannot_drive_what_the_other_opened(arm, beating):
+    G.goal_leaders.start(FOLLOWER, "external")
+    with pytest.raises(G.GoalError):
+        G.goal_leaders.get(FOLLOWER, "web")
+    with pytest.raises(G.GoalError, match="이미"):
+        G.goal_leaders.start(FOLLOWER, "web")
+
+
+def test_estop_closes_goal_sessions(arm, beating):
+    import asyncio
+
+    from app.services import exclusivity as ex
+
+    G.goal_leaders.start(FOLLOWER, "external")
+    asyncio.run(ex._stop_teleop())
+    assert not G.goal_leaders.is_running
+
+
+def test_real_arms_are_not_open_yet():
+    with pytest.raises(G.GoalError, match="실물"):
+        G.goal_leaders.start("can0", "web")
+
+
+def test_a_running_session_arms_the_watchdog(monkeypatch):
+    """PID 가 없어도 감시를 켠다 — 안 그러면 에이전트가 죽어도 estopd 는 아무것도 안 본다."""
+    class Bus:
+        armed = None
+        def set_activity_pid(self, *a): pass
+        def set_armed(self, v): self.armed = v
+        def beat(self): pass
+
+    bus = Bus()
+    monkeypatch.setattr(estop_bridge, "_bus", bus)
+    monkeypatch.setattr(type(G.goal_leaders), "is_running", property(lambda self: True))
+    estop_bridge.sync_activities()
+    assert bus.armed is True
+
+
+# ── 문 ──
+
+TOKEN = "goal-token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+EXT = "/api/ext/v1/motion"
+
+
+@pytest.fixture
+def ext(monkeypatch):
+    monkeypatch.setattr(settings, "api_token", TOKEN)
+    monkeypatch.setattr(settings, "ext_motion", "off")
+    return TestClient(app)
+
+
+def test_the_gate_is_closed_by_default_and_says_who_opens_it(ext):
+    r = ext.post(f"{EXT}/start", headers=AUTH, json={"follower": FOLLOWER})
+    assert r.status_code == 403 and "PIPER_EXT_MOTION" in r.json()["detail"]
+    assert ext.post(f"{EXT}/move", headers=AUTH, json={"z": 100}).status_code == 403
+    assert ext.get(f"{EXT}/look", headers=AUTH).status_code == 403
+    # 보는 것과 세우는 것은 문과 무관하다
+    assert ext.get(f"{EXT}/status", headers=AUTH).json()["gate"]["open"] is False
+    assert ext.post(f"{EXT}/stop", headers=AUTH).status_code == 200
+    assert ext.post(f"{EXT}/start").status_code == 401
+
+
+@pytest.mark.parametrize("value,opened", [("sim", True), ("on", True), ("SIM ", True), ("off", False), ("", False), ("yes", False)])
+def test_only_known_values_open_the_gate_and_never_for_real_arms(ext, monkeypatch, value, opened):
+    monkeypatch.setattr(settings, "ext_motion", value)
+    assert G.gate()["open"] is opened and G.gate()["real"] is False
+    r = ext.post(f"{EXT}/start", headers=AUTH, json={"follower": "can0"})
+    assert r.status_code == (409 if opened else 403)
+
+
+def test_the_external_door_drives_and_the_page_can_close_it(arm, ext, beating, monkeypatch):
+    monkeypatch.setattr(settings, "ext_motion", "sim")
+    st = ext.post(f"{EXT}/start", headers=AUTH, json={"follower": FOLLOWER})
+    assert st.status_code == 200, st.text
+    r = ext.post(f"{EXT}/move", headers=AUTH, json={"path": [{"z": 100}, {"z": 100, "x": 20}], "look": False}).json()
+    assert (r["code"], r["at"]) == ("out_of_box", 2)
+    assert ext.post(f"{EXT}/move", headers=AUTH, json={"z": 105, "look": False}).json()["ok"]
+    assert ext.post(f"{EXT}/move", headers=AUTH, json={"z": 105, "path": []}).status_code == 400
+    assert ext.post(f"{EXT}/move", headers=AUTH, json={"q": 1}).status_code == 422
+    page = ext.get("/api/leader/goal/status").json()["sessions"][0]
+    assert page["owner"] == "external" and [c["code"] for c in page["calls"]] == [r["code"], "ok"]
+    assert ext.post("/api/leader/goal/stop", json={"follower": FOLLOWER}).json()["stopped"]
+    gone = ext.post(f"{EXT}/move", headers=AUTH, json={"z": 110})
+    assert gone.status_code == 409 and "사람이 화면에서 닫았다" in gone.json()["detail"]
+
+
+# ── 조작판 — 안 기다리는 걸음과 멈춤 (§4-1·§4-4) ──
+
+def _web(arm):
+    G.goal_leaders.start(FOLLOWER, "web")
+    return G.goal_leaders.get(None, "web")
+
+
+def _last(s):
+    return s.status()["calls"][-1]
+
+
+def test_a_click_does_not_wait_and_its_record_fills_in_later(arm, beating, tmp_path):
+    s = _web(arm)
+    t0 = time.monotonic()
+    out = s.push({"dy": 50})
+    assert out["ok"] and out["code"] == "going" and time.monotonic() - t0 < 0.5
+    assert _last(s)["code"] == "going" and s.status()["ahead"]["mm"] > 20
+    assert _wait(lambda: _last(s)["code"] == "ok") and _last(s)["pose"]["y"] == pytest.approx(50, abs=2)
+    assert s.moves == 1 and s.status()["ahead"]["mm"] == 0
+    G.goal_leaders.close()
+    assert [c["code"] for c in G.session_calls(s.id)] == ["ok"], "저널에는 끝난 줄 하나만 남는다"
+
+
+def test_fast_clicks_stack_up_to_one_step_and_no_further(arm, beating):
+    s = _web(arm)
+    codes = [s.push({"dy": 20})["code"] for _ in range(12)]
+    going = codes.count("going")
+    assert going >= 2 and "busy" in codes, codes
+    # 받은 것은 전부 간다 — 더도 덜도 아니다
+    assert _wait(lambda: s.status()["state"] == "still" and s.moves == going, 12)
+    assert s.motion.report()["pose"]["y"] == pytest.approx(20 * going, abs=2)
+
+
+def test_the_stack_is_measured_along_the_way_not_as_the_crow_flies(motion):
+    """갔다 오는 걸음도 쌓인 것이다 — 직선거리로 재면 앞뒤로 번갈아 끝없이 쌓인다."""
+    for d in (40, -40):
+        motion.check_room({"dy": d})
+        motion.append(motion.plan([{"dy": d}], motion.end_q()))
+    with pytest.raises(G.Rejected) as e:
+        motion.check_room({"dy": 40})
+    assert e.value.code == "busy" and motion.ahead()[0] == pytest.approx(80, abs=2)
+
+
+def test_opening_in_place_is_taken_while_turning_far(motion):
+    """[작업 자세]로 도는 동안의 [집게 열기] — 거리를 안 늘리므로 받는다(실측: 거절돼 닫힌 채 내려갔다)."""
+    motion.append(motion.plan([{"dy": 95}]))
+    motion.check_room({"gripper": 0})
+    with pytest.raises(G.Rejected):
+        motion.check_room({"dy": 20})
+
+
+def test_halt_stops_there_drops_the_stack_and_keeps_the_session(arm, beating):
+    s = _web(arm)
+    s.push({"dy": 50}); s.push({"dy": 40})
+    assert _wait(lambda: s.motion.report()["pose"]["y"] > 8)
+    G.goal_leaders.halt(FOLLOWER)
+    y = s.motion.report()["pose"]["y"]
+    st = s.status()
+    assert st["state"] == "still" and y < 40 and [c["code"] for c in st["calls"]] == ["halted", "halted", "ok"]
+    assert st["summary"]["stops"] == 1 and s.moves == 0
+    time.sleep(0.4)
+    assert s.motion.report()["pose"]["y"] == pytest.approx(y, abs=4), "멈춘 뒤에 더 갔다"
+    assert s.push({"dy": -5})["ok"], "세션이 끝났다"
+
+
+def test_a_step_still_being_solved_when_halted_is_dropped(arm, beating, monkeypatch):
+    s = _web(arm)
+    real = s.motion.plan
+
+    def slow(*a, **k):
+        out = real(*a, **k)
+        G.goal_leaders.halt(FOLLOWER)
+        return out
+
+    monkeypatch.setattr(s.motion, "plan", slow)
+    assert s.push({"dy": 50})["code"] == "halted" and not s.motion.moving
+
+
+def test_a_person_can_halt_what_an_agent_is_moving(arm, beating):
+    G.goal_leaders.start(FOLLOWER, "external")
+    s, got = G.goal_leaders.get(None, "external"), {}
+    th = threading.Thread(target=lambda: got.update(s.move([{"dy": 80}], look=False)))
+    th.start()
+    assert _wait(lambda: s.motion.moving)
+    r = TestClient(app).post("/api/leader/goal/halt", json={"follower": FOLLOWER})
+    th.join(3)
+    assert r.json() == {"halted": [FOLLOWER]} and (got["ok"], got["code"]) == (False, "halted") and s.running
+
+
+def test_clicks_spend_the_budget_and_close_the_session(arm, beating, monkeypatch):
+    monkeypatch.setattr(G, "MAX_MOVES", 2)
+    s = _web(arm)
+    s.push({"dy": 10}); s.push({"dy": 10})
+    assert s.push({"dy": 10})["code"] == "budget"
+    assert _wait(lambda: not s.running) and "예산" in s.ended
+
+
+def test_a_click_that_closes_on_nothing_is_an_empty_grasp(arm, beating):
+    s = _web(arm)
+    s.push({"gripper": 0})
+    assert _wait(lambda: _last(s)["code"] == "ok") and s.summary()["empty_grasps"] == 1
+
+
+def test_the_step_route_drives_only_the_web_session(arm, beating):
+    c = TestClient(app)
+    G.goal_leaders.start(FOLLOWER, "external")
+    assert c.post("/api/leader/goal/step", json={"dy": 10}).status_code == 409
+    assert c.post("/api/leader/goal/step", json={"dy": 10, "wait": False}).status_code == 422
+
+
+def test_camera_axes_come_from_where_three_pixels_land(monkeypatch):
+    """위 카메라는 앞이 화면 위쪽, 정면 카메라는 앞이 아래쪽이다. 손목은 늘 바뀌어 안 준다."""
+    from app.services import sim_robot_client as sim
+
+    def ray(_m, cam, u, v, *_):
+        x, y = (0.25 - 0.6 * (v - .5), -0.8 * (u - .5)) if cam == "sim:top" else (2.0 * (v - .5), 1.5 * (u - .5))
+        return {"ok": True, "point": [x, y, 0.0]}
+
+    monkeypatch.setattr(sim, "call_strict", ray)
+    got = G.camera_axes(["sim_top", "sim_front", "sim_wrist"])
+    assert set(got) == {"sim_top", "sim_front"}
+    assert got["sim_top"]["x"] == pytest.approx([0, -1]) and got["sim_top"]["y"] == pytest.approx([-1, 0])
+    assert got["sim_front"]["x"] == pytest.approx([0, 1]) and got["sim_front"]["y"] == pytest.approx([1, 0])

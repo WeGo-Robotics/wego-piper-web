@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from '../services/api'
 import { copyText } from '../services/clipboard'
 import { useSystemMessage } from './SystemMessages'
+import { MotionGateLine, type MotionGate } from '../pages/DirectControlPage'
 import { useT, fmt } from '../i18n'
 
 /**
@@ -45,6 +46,7 @@ type Link = {
   preferred_saved: boolean
   recipes: Record<string, Recipe>
   gateway_in_container: boolean
+  motion_gate: MotionGate
   host_supported: boolean
 }
 
@@ -136,6 +138,18 @@ export default function AgentLinkPanel() {
           </div>
         )}
       </div>
+
+      {link && (
+        <div className="rounded-lg border border-neutral-700 bg-neutral-800 p-5 space-y-3">
+          <div>
+            <h2 className="text-lg font-semibold">{t('외부 조종 문')}</h2>
+            <p className="text-xs text-neutral-400 mt-1">
+              {t('에이전트가 미션을 거치지 않고 팔을 직접 움직이는 길입니다. 지켜보는 곳은 통합 → 직접 조종입니다.')}
+            </p>
+          </div>
+          <MotionGateLine gate={link.motion_gate} />
+        </div>
+      )}
 
       {link && (
         <div className="rounded-lg border border-neutral-700 bg-neutral-800 p-5 space-y-3">

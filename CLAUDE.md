@@ -115,6 +115,7 @@ C4 3계층 다이어그램: [docs/architecture-c4.drawio](docs/architecture-c4.d
 | `POST /api/auth/login` · `/logout` | 세션 쿠키 발급·삭제 ([feature/gateway-auth.md](feature/gateway-auth.md)) |
 | `PUT`·`DELETE /api/auth/password` | 로그인 켜기·바꾸기·끄기 (끄는 것도 지금 비밀번호가 필요) |
 | `/api/ext/v1/*` | 외부 제어 API — 미션·상태·heartbeat·E-stop ([feature/external-api.md](feature/external-api.md)). `PIPER_API_TOKEN` Bearer 필수, 미설정이면 503 |
+| `/api/leader/goal/*` · `/api/ext/v1/motion/*` | 범용 LLM 직접 조종 — 집게 중심의 목표를 받아 검사하고 걸어가는 **목표 리더**(`goal_<팔로워>`). 범위 밖은 자르지 않고 거절한다. 시뮬 팔만, 외부는 `PIPER_EXT_MOTION` 뒤. 지켜보는 화면은 `/direct`, 누르는 창은 조작판 `/pilot` ([feature/llm-direct-control.md](feature/llm-direct-control.md)) |
 | `/api/goal-models/*` | 길 모델 — 팔이 먼 목표까지 가는 길을 데이터셋에서 굽고(유닛 `piper-goal-bake`, GPU 20~30분), 검증·확인하고, 쓰는 것을 바꾼다 ([feature/ai-ik-solver.md](feature/ai-ik-solver.md) §5-6). 화면은 `/goal-models`. 팔을 움직이지 않는다 |
 | `/api/phase/*` | 작업 단계(phase) 분석·라벨·신호 (분류기 자체는 `python -m piper_phase` 로 단독 실행 가능) |
 | `GET /api/datasets/{id}/episodes/{ep}/frames/{cam}/{i}` | 디코딩 캐시 프레임 (에피소드 뷰어) |
@@ -168,5 +169,6 @@ C4 3계층 다이어그램: [docs/architecture-c4.drawio](docs/architecture-c4.d
 - `PIPER_REDIS_URL`: 버스 주소 (기본 redis://127.0.0.1:6379/0). `ProcessManager` 가 모든 자식에게 넘긴다
 - `PIPER_DISK_WARNING_THRESHOLD_GB`: 디스크 경고 임계치 (기본 10GB)
 - `PIPER_API_TOKEN`: 외부 제어 API(`/api/ext/v1`) Bearer 토큰. 빈 값이면 외부 API 전체 비활성(503)
+- `PIPER_EXT_MOTION`: 외부에서 팔을 직접 움직이는 문 — `off`(기본)·`sim`(시뮬 팔만). 화면에서는 못 바꾼다(화면을 누르는 모델도 바꿀 수 있게 되므로)
 - `PIPER_LLM_PROVIDER` / `PIPER_LLM_MODEL` / `PIPER_LLM_BASE_URL`: 판단 LLM
   (feature/llm-integration.md). 이 머신 기본은 로컬 Ollama(`piper-ollama` 유닛) + qwen2.5:7b

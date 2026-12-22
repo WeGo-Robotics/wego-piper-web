@@ -1,0 +1,1092 @@
+"""목표 리더 — "집게를 이 자리로" 를 받아 가는 가상 리더 (feature/llm-direct-control.md §4-1).
+
+```
+외부 에이전트 ─ piper-mcp --motion ─ /api/ext/v1/motion/* ─┐
+                                                           ├→ [GoalMotion] ─ goal_<팔로워>.state ─→ 릴레이 30Hz ─→ simd
+화면(로그인)  ───────────────────── /api/leader/goal/* ────┘   검사 → 길 → 재생
+```
+
+릴레이·데드맨·바닥 필터·E-stop 은 자세 리더와 같은 길을 그대로 탄다. 여기가 더하는 것은 **받기 전 검사**다.
+
+## 목표는 집게 중심이다
+
+link6 이 아니라 **손가락 끝 사이의 점**이다(`TOOL`, link6 에서 90mm 앞). 그 차이를 부르는 쪽이 계산하지 않는다.
+좌표는 팔 기준이고 x 앞·y 왼쪽·z 위, 단위는 mm·도다.
+
+## 가기 전에 길을 다 푼다
+
+자세 열의 모든 경유점을 먼저 풀어 보고, 하나라도 걸리면 **아무것도 움직이지 않는다**. 범위 밖 목표를 잘라서 가지
+않는 이유: 자르면 부른 쪽이 믿는 자리와 실제가 벌어지고, 그 다음 목표가 전부 틀린다.
+
+길은 직선이 먼저다. 접힌 팔(파킹 자세)은 손목이 1축 위에 있어 직선으로는 첫 걸음부터 안 풀린다 — 그때만 관절을
+곧게 잇는 길(`ArmModel.plan_to`)로 간다.
+
+## 박동은 **연 쪽의 것**만 센다
+
+브라우저가 하나 떠 있으면 게이트웨이에는 늘 박동이 온다. 그것으로 외부 에이전트의 생존을 판정하면 에이전트가
+죽어도 팔이 안 선다. 그래서 외부가 연 세션은 외부 박동만 본다. 끊기면 여기서 바로 세우고, 박동이 전부 끊긴
+경우는 estopd 가 따로 잡는다(세션이 도는 동안 감시를 켠다 — `estop_bridge.sync_activities`).
+
+1단계는 **시뮬 팔만** 받는다. 실물은 접촉 정지·사람의 허락(§5-9·10)이 생긴 뒤다.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import math
+import threading
+import time
+from collections import Counter, deque
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+
+from app.services.pose_leader import ACCEPT_DEG, ACCEPT_MM, MAX_JOINT_STEP_DEG, step_size, toward
+
+logger = logging.getLogger(__name__)
+
+HZ = 30.0
+LEADER_PREFIX = "goal_"
+SIM_PREFIX = "sim_"
+
+#: 자세 열의 길이
+MAX_PATH = 4
+#: 가까운 길을 잘게 나누는 간격 — 이 사이에서 IK 가 이어지는지 본다
+FINE_MM, FINE_DEG = 3.0, 1.5
+#: 관절이 이보다 많이 도는 길은 가까운 목표에 어울리지 않는다 — 같은 자세의 다른 해로 뒤집히는 것이다
+MAX_JOINT_TRAVEL_DEG = 120.0
+#: 관절로 잇는 길은 곧지 않다 — 그 배부름만큼은 상자 밖을 봐준다
+BULGE_MM = 20.0
+#: 못 따라옴 — 지난 1초 동안 시킨 자리 중 가장 가까운 것과도 이만큼 떨어진 채 이 시간이 지나면 선다
+LAG_WINDOW_S, LAG_MM, LAG_HOLD_S = 1.0, 25.0, 0.5
+#: 도착 판정과, 도착을 기다리는 시간. 기다려도 이만큼 넘게 남으면 `tracking`
+ARRIVE_MM, ARRIVE_DEG, SETTLE_S, MISS_MM, MISS_DEG = 3.0, 2.0, 1.5, 15.0, 8.0
+#: 팔로워 상태가 이보다 낡으면 어디 있는지 모르는 것이다
+STATE_STALE_S = 0.5
+#: 그리퍼 0→100 에 2초 (웹 리더의 토글과 같다)
+GRIP_SPEED = 50.0
+#: 시킨 것보다 이만큼(mm) 덜 닫혔으면 무언가를 물고 있다
+HOLD_MM = 3.0
+
+#: 세션 예산 — 자세 하나가 동작 하나다
+MAX_MOVES, MAX_SECONDS, IDLE_S = 60, 600.0, 300.0
+#: 박동이 끊긴 뒤 세션을 닫기까지 — 그 사이 estopd 가 먼저 알아채고 저널에 남긴다. 팔은 이미 서 있다
+BEAT_GRACE_S = 0.8
+
+#: 가다가 선 것 — 거절이 아니다
+STOPPED = ("tracking", "heartbeat", "halted")
+HALTED = "화면에서 멈춤을 눌렀습니다"
+
+#: 집게 중심이 있어도 되는 상자(mm). 테이블 위 물건을 쥐려면 손가락 끝이 z≈0 근처까지 내려가야 한다
+BOX = {"x": (100.0, 500.0), "y": (-300.0, 300.0), "z": (0.0, 450.0)}
+
+#: link6 → 손가락 끝 사이. `sim_demo.FINGER_REACH` 의 실측값
+TOOL = np.eye(4)
+TOOL[2, 3] = 0.090
+TOOL.setflags(write=False)
+
+_XYZ, _RPY = ("x", "y", "z"), ("roll", "pitch", "yaw")
+_DXYZ, _DRPY = ("dx", "dy", "dz"), ("droll", "dpitch", "dyaw")
+POSE_KEYS = frozenset((*_XYZ, *_RPY, *_DXYZ, *_DRPY, "orient", "gripper"))
+
+
+@dataclass(frozen=True)
+class Limits:
+    """한 걸음과 빠르기의 상한. 실물 것은 4단계에서 정한다."""
+
+    step_mm: float = 100.0
+    step_deg: float = 30.0
+    speed_mm: float = 80.0
+    speed_deg: float = 30.0
+
+
+class GoalError(RuntimeError):
+    """세션이 없거나 못 여는 이유 — 문구가 그대로 나간다."""
+
+
+class Rejected(Exception):
+    """안 가는 이유. `at` 은 몇 번째 자세인가(1부터)."""
+
+    def __init__(self, code: str, reason: str, at: int = 1) -> None:
+        super().__init__(reason)
+        self.code, self.reason, self.at = code, reason, at
+
+
+@dataclass
+class Leg:
+    """자세 하나로 가는 길."""
+
+    T: np.ndarray            # 목표 (집게 중심)
+    q: np.ndarray            # 경유점 (N,6), 0 번이 출발점. 안 움직이면 (1,6)
+    gripper: float | None    # 도착한 **뒤에** 움직인다
+    index: int               # 자세 열에서 몇 번째 (1부터)
+
+
+def leader_name(follower: str) -> str:
+    return f"{LEADER_PREFIX}{follower}"
+
+
+def rot(roll: float, pitch: float, yaw: float) -> np.ndarray:
+    """`kinematics.rpy_from_matrix` 의 역 — 팔 기준 고정 축 `Rz·Ry·Rx`, 도."""
+    (cr, sr), (cp, sp), (cy, sy) = ((math.cos(a), math.sin(a)) for a in np.radians([roll, pitch, yaw]))
+    return np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+                     [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+                     [-sp, cp * sr, cp * cr]])
+
+
+def pose_dict(T: np.ndarray) -> dict[str, float]:
+    from piper_robot import kinematics as K
+
+    r, p, y = K.rpy_from_matrix(T[:3, :3])
+    return {**{k: round(float(v) * 1000.0, 1) for k, v in zip(_XYZ, T[:3, 3])},
+            "roll": round(float(r), 1), "pitch": round(float(p), 1), "yaw": round(float(y), 1)}
+
+
+def _box():
+    from piper_robot.endpose import WorkspaceBox
+
+    return WorkspaceBox(**BOX)
+
+
+# ── 순수 계산 — 스레드도 shm 도 모른다 (테스트) ──────────────────────────────
+
+class GoalMotion:
+    """검사하고, 길을 풀고, 틱마다 하나씩 낸다. 시각과 팔로워의 실측은 밖에서 준다."""
+
+    def __init__(self, model, q0_rad, gripper0: float, *, tool: np.ndarray = TOOL,
+                 floor_cm: float | None = None, stroke_mm: float = 68.0, limits: Limits = Limits()) -> None:
+        self.full = model
+        self.model = model.commandable()     # 푼 해가 팔에 그대로 명령되는 범위 (`ArmModel.commandable`)
+        self.tool, self.tool_inv = tool, np.linalg.inv(tool)
+        self.floor_cm, self.stroke_mm, self.limits = floor_cm, float(stroke_mm), limits
+        self.box = _box()
+        self.q = np.asarray(q0_rad, float).copy()      # 지금 내는 관절 목표
+        self.gripper = float(gripper0)                 # 지금 내는 그리퍼 목표
+        self.legs: list[Leg] = []
+        self.done = 0
+        self.total = 0                                 # 이 세션에서 간 자세 전부 (예산)
+        self.halts = 0                                 # 멈춤을 누른 횟수 — 그 전에 풀던 길을 버리는 데 쓴다
+        self.outcome: tuple[str, str, int] | None = None     # (code, 이유, 몇 번째). 갔으면 ("ok", "", n)
+        self.actual_q: np.ndarray | None = None
+        self.actual_grip: float | None = None
+        self._phase, self._i, self._t = "", 0, 0.0
+        self._trail: deque = deque()
+        self._lag_since: float | None = None
+        self._grip_seen: deque = deque()
+
+    # ── 기구학 ──
+    def fk(self, q) -> np.ndarray:
+        return self.full.fk(np.asarray(q, float)) @ self.tool
+
+    def down(self) -> np.ndarray:
+        """위에서 잡는 방향. 손으로 적은 회전은 IK 가 못 푼다 — 찾아 둔 해의 것을 쓴다(`sim_demo`)."""
+        from app.services.sim_demo import grasp_rotation
+
+        return grasp_rotation(self.model)
+
+    # ── 목표 읽기 ──
+    def target(self, spec: dict, base: np.ndarray, at: int) -> np.ndarray:
+        """자세 하나 → 4x4. 안 준 축은 앞 자세(`base`)의 값이다."""
+        extra = set(spec) - POSE_KEYS
+        if extra:
+            raise Rejected("bad_request", f"모르는 값입니다: {', '.join(sorted(extra))}", at)
+        given = {k: v for k, v in spec.items() if v is not None}
+        for k, v in given.items():
+            if k != "orient" and (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)):
+                raise Rejected("bad_request", f"{k} 는 숫자입니다", at)
+        for a, b in ((_XYZ, _DXYZ), (_RPY, _DRPY)):
+            if any(k in given for k in a) and any(k in given for k in b):
+                raise Rejected("bad_request", "절대값과 상대값을 한 자세에 섞을 수 없습니다", at)
+        turns = [k for k in (*_RPY, *_DRPY) if k in given]
+        if "orient" in given and turns:
+            raise Rejected("bad_request", "orient 와 각도를 한 자세에 섞을 수 없습니다", at)
+        if "gripper" in given and not 0.0 <= given["gripper"] <= 100.0:
+            raise Rejected("bad_request", "gripper 는 0(닫힘)~100(열림)입니다", at)
+        T = base.copy()
+        for i, (a, d) in enumerate(zip(_XYZ, _DXYZ)):
+            if a in given:
+                T[i, 3] = given[a] / 1000.0
+            elif d in given:
+                T[i, 3] += given[d] / 1000.0
+        if "orient" in given:
+            if given["orient"] != "down":
+                raise Rejected("bad_request", 'orient 는 "down" 뿐입니다', at)
+            T[:3, :3] = self.down()
+        elif any(k in given for k in _RPY):
+            now = pose_dict(base)
+            T[:3, :3] = rot(*(given.get(k, now[k]) for k in _RPY))
+        elif turns:
+            T[:3, :3] = rot(*(given.get(k, 0.0) for k in _DRPY)) @ base[:3, :3]
+        return T
+
+    # ── 검사 + 길 ──
+    def plan(self, specs: list[dict], q0: np.ndarray | None = None) -> list[Leg]:
+        """전부 풀어 본다. 하나라도 걸리면 `Rejected` — 그때 움직인 것은 없다. `q0` 은 출발 자세(기본 지금 목표)."""
+        if not specs:
+            raise Rejected("bad_request", "갈 자세가 없습니다")
+        if len(specs) > MAX_PATH:
+            raise Rejected("bad_request", f"한 번에 자세 {MAX_PATH}개까지입니다 ({len(specs)}개를 받았습니다)", MAX_PATH + 1)
+        q, legs = self.q if q0 is None else q0, []
+        for at, spec in enumerate(specs, 1):
+            base = self.fk(q)
+            T = self.target(spec, base, at)
+            grip = spec.get("gripper")
+            moves = any(spec.get(k) is not None for k in POSE_KEYS - {"gripper"})
+            if not moves and grip is None:
+                raise Rejected("bad_request", "자세가 비어 있습니다 — 갈 곳이나 gripper 를 주세요", at)
+            path = self._route(q, base, T, spec.get("orient") is not None, at) if moves else q[None].copy()
+            legs.append(Leg(T, path, None if grip is None else float(grip), at))
+            q = path[-1]
+        return legs
+
+    def _route(self, q, base: np.ndarray, T: np.ndarray, named: bool, at: int) -> np.ndarray:
+        p0, p1 = base[:3, 3] * 1000.0, T[:3, 3] * 1000.0
+        ok, why = self.box.contains(*p1)
+        out0, out1 = self.box.excursion(*p0), self.box.excursion(*p1)
+        # 밖에서 시작했으면 돌아오는 쪽은 받는다 — 막으면 영영 못 빠져나온다 (`endpose.step_target` 과 같은 규칙)
+        if not ok and not (out0 > 0 and out1 < out0):
+            raise Rejected("out_of_box", why, at)
+        mm, deg = step_size(base, T)
+        if mm > self.limits.step_mm + 0.5:
+            raise Rejected("too_far", f"한 걸음은 {self.limits.step_mm:.0f}mm 까지입니다 — {mm:.0f}mm 떨어져 있습니다. "
+                                      "사이에 자세를 더 넣어 나누세요", at)
+        # 이름 붙은 방향은 각도 상한을 안 받는다 — 찾아 둔 해라 잘못 계산한 숫자일 수 없고, 접힌 팔에서는 100° 넘게 돈다
+        if deg > self.limits.step_deg + 0.5 and not named:
+            raise Rejected("too_far", f"한 걸음에 도는 각도는 {self.limits.step_deg:.0f}° 까지입니다 — {deg:.0f}° 입니다. "
+                                      "나누어 돌리세요", at)
+        if mm < 0.05 and deg < 0.05:
+            return np.asarray(q, float)[None].copy()
+        path = self._straight(q, base, T, mm, deg)
+        if path is None:
+            path = self._joint(q, T)
+        if path is None:
+            raise Rejected("unreachable", self._why_unreachable(q, T, named), at)
+        travel = float(np.degrees(np.abs(path[-1] - path[0])).max())
+        if travel > MAX_JOINT_TRAVEL_DEG:
+            raise Rejected("unreachable", f"그 자세로 가려면 관절 하나가 {travel:.0f}° 돌아야 합니다 — 다른 방향으로 다가가세요", at)
+        edge = max(out0, out1) + BULGE_MM
+        if any(self.box.excursion(*(self.fk(x)[:3, 3] * 1000.0)) > edge for x in path):
+            raise Rejected("out_of_box", "가는 길이 작업 공간을 벗어납니다 — 더 짧게 나누세요", at)
+        self._check_floor(path, at)
+        return self._timed(path)
+
+    def _check_floor(self, path: np.ndarray, at: int) -> None:
+        from app.services.relay import below_floor
+
+        low = min((v for a, b in zip(path[:-1], path[1:])
+                   if (v := below_floor(self.full, b, a, self.floor_cm)) is not None), default=None)
+        if low is not None:
+            up = (self.floor_cm - low) * 10.0 + 1.0
+            raise Rejected("floor", f"바닥 한계에 걸립니다 — 이 방향으로는 집게를 {up:.0f}mm 더 올려야 합니다", at)
+
+    def _straight(self, q, base, T, mm: float, deg: float) -> np.ndarray | None:
+        """집게 중심이 직선으로 가는 길. 도중에 안 풀리면 None."""
+        n = max(1, math.ceil(max(mm / FINE_MM, deg / FINE_DEG)))
+        out = [np.asarray(q, float)]
+        for i in range(1, n + 1):
+            # 거의 안 도는 걸음은 나누지 않는다 — 0 에 가까운 각을 나누면 slerp 가 0/0 이 된다
+            want, _ = toward(base, T, mm * i / n, deg * i / n if deg > 0.01 else 1.0)
+            sol = self.model.ik(want @ self.tool_inv, out[-1])
+            if not sol.ok:
+                d_mm, d_deg = step_size(self.fk(sol.q), want)
+                if d_mm > ACCEPT_MM or d_deg > ACCEPT_DEG:
+                    return None
+            if float(np.degrees(np.abs(sol.q - out[-1])).max()) > MAX_JOINT_STEP_DEG:
+                return None
+            out.append(sol.q)
+        return np.asarray(out)
+
+    def _joint(self, q, T) -> np.ndarray | None:
+        """관절을 곧게 잇는 길 — 직선이 안 풀릴 때만. 바닥은 뒤에서 같이 본다."""
+        got = self.full.plan_to(T @ self.tool_inv, q, floor_m=None)
+        return got.q if got.ok else None
+
+    def _why_unreachable(self, q, T, named: bool) -> str:
+        p = T[:3, 3] * 1000.0
+        if named:
+            # 아래를 보는 자세는 낮은 데서만 풀린다. 얼마나 내려야 하는지를 같이 말해야 다음 부름이 맞는다
+            lower = T.copy()
+            for z in range(int(p[2] // 10) * 10 - 10, 0, -10):
+                lower[2, 3] = z / 1000.0
+                if self.model.ik_far(lower @ self.tool_inv, q).ok:
+                    return (f"아래를 보는 자세로는 거기 못 닿습니다. 같은 x·y 에서 z {z}mm 이하면 닿습니다")
+        return f"그 자세로는 거기 못 닿습니다 (x {p[0]:.0f}, y {p[1]:.0f}, z {p[2]:.0f}mm) — 가까이 하거나 방향을 바꾸세요"
+
+    def _timed(self, path: np.ndarray) -> np.ndarray:
+        """서서 출발, 서서 도착. 관절 속도와 **집게 속도** 둘 다 상한 안으로."""
+        from piper_robot import trajectory as TR
+
+        v, a = math.radians(TR.VMAX_DEG), math.radians(TR.AMAX_DEG)
+        for _ in range(6):
+            out = TR.retime(path, v, a, HZ)
+            Ts = [self.fk(x) for x in out]
+            steps = [step_size(p, n) for p, n in zip(Ts[:-1], Ts[1:])]
+            over = max(max(s[0] for s in steps) * HZ / self.limits.speed_mm,
+                       max(s[1] for s in steps) * HZ / self.limits.speed_deg)
+            if over <= 1.02:
+                break
+            v, a = v / over, a / over ** 2
+        return out
+
+    # ── 가기 ──
+    @property
+    def moving(self) -> bool:
+        return bool(self.legs)
+
+    def begin(self, legs: list[Leg]) -> None:
+        self.legs, self.done, self.outcome = list(legs), 0, None
+        self._trail.clear()
+        self._lag_since = None
+        self._start_leg()
+
+    # ── 가는 중에 온 걸음 (조작판, §4-1) ──
+    def end_q(self) -> np.ndarray:
+        """지금 가는 길이 끝나는 자리."""
+        return self.legs[-1].q[-1] if self.legs else self.q
+
+    def ahead(self) -> tuple[float, float]:
+        """아직 갈 길 (mm, 도). 직선거리가 아니라 **남은 길**이다 — 갔다 오는 걸음도 쌓인 것이다."""
+        at, mm, deg = self.fk(self.q if self.actual_q is None else self.actual_q), 0.0, 0.0
+        for leg in self.legs:
+            a, b = step_size(at, leg.T)
+            at, mm, deg = leg.T, mm + a, deg + b
+        return mm, deg
+
+    def check_room(self, spec: dict) -> None:
+        """이 걸음을 뒤에 이으면 한 걸음 상한보다 앞서나. 앞서면 `busy` — 클릭이 팔보다 빨라도 한 걸음 치까지다."""
+        if not self.legs:
+            return
+        base = self.fk(self.end_q())
+        d_mm, d_deg = step_size(base, self.target(spec, base, 1))
+        mm, deg = self.ahead()
+        # 제자리에서 여닫는 것은 앞서는 거리를 안 늘린다 — 개수만 본다
+        still = d_mm < 0.05 and d_deg < 0.05
+        if len(self.legs) >= MAX_PATH or not still and (
+                mm + d_mm > self.limits.step_mm + ARRIVE_MM or deg + d_deg > self.limits.step_deg + ARRIVE_DEG):
+            raise Rejected("busy", "가는 중이라 더 쌓을 수 없습니다 — 팔이 따라오면 다시 누르세요")
+
+    def append(self, legs: list[Leg]) -> None:
+        if not self.legs:
+            self.begin(legs)
+            return
+        for leg in legs:
+            leg.index = self.legs[-1].index + 1
+            self.legs.append(leg)
+
+    def halt(self, reason: str) -> None:
+        self.halts += 1
+        if self.legs:
+            self.stop_here("halted", reason)
+
+    def _start_leg(self) -> None:
+        self._phase, self._i = "go", 0
+
+    def stop_here(self, code: str, reason: str) -> None:
+        """그 자리에 선다 — 목표를 **실제** 자세로 당긴다. 남은 자세는 버린다."""
+        if self.actual_q is not None:
+            self.q = self.actual_q.copy()
+        if self.actual_grip is not None and self._phase in ("grip", "gripped"):
+            self.gripper = self.actual_grip
+        at = self.legs[0].index if self.legs else self.done
+        self.legs, self._phase = [], ""
+        self.outcome = (code, reason, at)
+
+    def step(self, now: float, actual: dict | None) -> dict[str, float]:
+        """한 틱. `actual` 은 팔로워의 정규화 관절값(없거나 낡았으면 None). 늘 목표를 돌려준다."""
+        from piper_robot import kinematics as K
+
+        if actual is not None:
+            self.actual_q = K.norm_to_rad(np.array([[actual[j] for j in K.ARM_JOINTS]], float))[0]
+            self.actual_grip = float(actual.get("gripper", 0.0))
+        if self.legs:
+            if actual is None:
+                self._lag(now, True, "팔의 상태가 오지 않습니다")
+            else:
+                self._advance(now)
+        return self.goal()
+
+    def _lag(self, now: float, behind: bool, why: str) -> bool:
+        if not behind:
+            self._lag_since = None
+            return False
+        if self._lag_since is None:
+            self._lag_since = now
+        if now - self._lag_since < LAG_HOLD_S:
+            return False
+        self.stop_here("tracking", why)
+        return True
+
+    def _advance(self, now: float) -> None:
+        leg = self.legs[0]
+        here = self.fk(self.actual_q)
+        if self._phase == "go":
+            if self._i < len(leg.q) - 1:
+                self._i += 1
+                self.q = leg.q[self._i]
+            self._trail.append((now, self.fk(self.q)[:3, 3]))
+            while self._trail and now - self._trail[0][0] > LAG_WINDOW_S:
+                self._trail.popleft()
+            gap = min(float(np.linalg.norm(here[:3, 3] - p)) for _, p in self._trail) * 1000.0
+            if self._lag(now, gap > LAG_MM, f"팔이 못 따라옵니다 — 시킨 길에서 {gap:.0f}mm 떨어져 있습니다"):
+                return
+            if self._i >= len(leg.q) - 1:
+                self._phase, self._t = "settle", now
+        if self._phase == "settle":
+            mm, deg = step_size(self.fk(self.q), here)
+            if (mm > ARRIVE_MM or deg > ARRIVE_DEG) and now - self._t < SETTLE_S:
+                return
+            if mm > MISS_MM or deg > MISS_DEG:
+                self.stop_here("tracking", f"도착하지 못했습니다 — {mm:.0f}mm · {deg:.0f}° 남았습니다")
+                return
+            self._phase = "grip"
+        if self._phase == "grip":
+            if leg.gripper is not None and self.gripper != leg.gripper:
+                d = GRIP_SPEED / HZ
+                self.gripper += max(-d, min(d, leg.gripper - self.gripper))
+                self._t = now
+                self._grip_seen.clear()
+                return
+            self._phase = "gripped"
+        if self._phase == "gripped":
+            if leg.gripper is not None:
+                self._grip_seen.append((now, self.actual_grip))
+                while now - self._grip_seen[0][0] > 0.4:
+                    self._grip_seen.popleft()
+                vals = [g for _, g in self._grip_seen]
+                still = now - self._t > 0.4 and max(vals) - min(vals) < 1.0
+                if not still and now - self._t < SETTLE_S:
+                    return
+            self.done += 1
+            self.total += 1
+            self.legs.pop(0)
+            if self.legs:
+                self._start_leg()
+            else:
+                self._phase, self.outcome = "", ("ok", "", self.done)
+
+    # ── 읽기 ──
+    def goal(self) -> dict[str, float]:
+        from app.services.relay import _norm_from_rad
+
+        g = _norm_from_rad(self.q)
+        g["gripper"] = self.gripper
+        return g
+
+    def report(self) -> dict:
+        """다음 판단의 재료 — **실제** 관절로 푼 것이다."""
+        q = self.q if self.actual_q is None else self.actual_q
+        grip = self.gripper if self.actual_grip is None else self.actual_grip
+        here, want = self.fk(q), self.fk(self.q)
+        opening, asked = grip * self.stroke_mm / 100.0, self.gripper * self.stroke_mm / 100.0
+        return {"pose": pose_dict(here), "error_mm": round(step_size(want, here)[0], 1),
+                "gripper": {"commanded": round(self.gripper, 1), "opening_mm": round(opening, 1),
+                            "holding": bool(opening - asked > HOLD_MM)}}
+
+
+# ── 저널 — 사진은 안 싣는다 ───────────────────────────────────────────────────
+
+def journal_dir() -> Path:
+    from app.core.config import settings
+
+    return Path(settings.log_dir) / "motion_sessions"
+
+
+def sessions_log(limit: int = 50) -> list[dict]:
+    """지난 세션 목록 — 최신 먼저. 끝맺음이 없는 것은 게이트웨이가 도중에 죽은 것이다."""
+    out = []
+    for p in sorted(journal_dir().glob("*.jsonl"), reverse=True)[:limit]:
+        head = tail = None
+        for row in _rows(p):
+            if row.get("kind") == "start":
+                head = row
+            elif row.get("kind") == "stop":
+                tail = row
+        if head is not None:
+            out.append({"id": p.stem, "follower": head.get("follower"), "owner": head.get("owner"),
+                        "started": head.get("t"), "ended": (tail or {}).get("reason"),
+                        "summary": (tail or {}).get("summary")})
+    return out
+
+
+def session_calls(sid: str) -> list[dict] | None:
+    p = journal_dir() / f"{sid}.jsonl"
+    if p.parent != journal_dir() or not p.is_file():
+        return None
+    return [r for r in _rows(p) if r.get("kind") == "call"]
+
+
+def _rows(p: Path):
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        try:
+            yield json.loads(line)
+        except ValueError:
+            continue         # 쓰다 죽은 마지막 줄
+
+
+# ── 카메라 ───────────────────────────────────────────────────────────────────
+
+class _Cameras:
+    """세션이 도는 동안 **읽는 곳**이 된다 — 안 그러면 데몬이 아무도 안 보는 카메라를 닫는다."""
+
+    def __init__(self, prefix: str) -> None:
+        self.prefix = prefix
+        self._subs: dict = {}
+        self._lock = threading.Lock()
+
+    def names(self) -> list[str]:
+        from piper_shm.segment import list_segments
+
+        return [n for n in list_segments() if n.startswith(self.prefix)]
+
+    def refresh(self) -> None:
+        """새로 생긴 것은 잡고 사라진 것은 놓는다. 1초마다 부른다."""
+        from piper_shm import Subscriber
+
+        with self._lock:
+            live = self.names()
+            for n, s in list(self._subs.items()):
+                if n not in live or s.orphaned:
+                    self._subs.pop(n).close()
+            for n in live:
+                if n not in self._subs:
+                    try:
+                        self._subs[n] = Subscriber(n)
+                    except Exception as exc:
+                        logger.debug("카메라 %s 를 못 열었다: %s", n, exc)
+
+    def shots(self, want: list[str] | None, long_side: int, after_ns: int) -> list[dict]:
+        """`after_ns` 뒤에 찍힌 프레임. 1초 안에 안 오면 있는 것을 나이와 함께 준다."""
+        import cv2
+
+        from app.services.shm_snapshot import encode_bgr
+
+        self.refresh()
+        out = []
+        with self._lock:
+            for n, s in self._subs.items():
+                if want and n not in want:
+                    continue
+                deadline = time.monotonic() + 1.0
+                got = s.read()
+                while (got is None or got[2] < after_ns) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                    got = s.read()
+                if got is None:
+                    continue
+                img = got[0]
+                k = long_side / max(img.shape[:2])
+                if k < 1.0:
+                    img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+                jpg = encode_bgr(img, 85)
+                if jpg:
+                    out.append({"camera": n, "width": img.shape[1], "height": img.shape[0],
+                                "age_s": round(max(0.0, (time.time_ns() - got[2]) / 1e9), 2),
+                                "jpeg_b64": base64.b64encode(jpg).decode()})
+        return out
+
+    def ages(self) -> dict[str, float]:
+        """카메라마다 마지막 프레임의 나이(초). 화면을 뜨는 중이면 비운다 — 상태 조회가 그것을 기다리면 안 된다."""
+        if not self._lock.acquire(blocking=False):
+            return {}
+        try:
+            now = time.time_ns()
+            return {n: round(max(0.0, (now - s.wall_ns()) / 1e9), 2) for n, s in self._subs.items()}
+        finally:
+            self._lock.release()
+
+    def close(self) -> None:
+        with self._lock:
+            for s in self._subs.values():
+                try:
+                    s.close()
+                except Exception:
+                    pass
+            self._subs.clear()
+
+
+def camera_axes(names: list[str]) -> dict[str, dict[str, list[float]]]:
+    """화면에서 팔의 앞(+x)과 왼쪽(+y)이 어느 쪽인가 — 화면 오른쪽·아래가 +인 단위 벡터.
+
+    같은 "앞" 이 카메라마다 다른 쪽이다(정면 카메라에서는 아래다). 카메라 자세는 시뮬만 안다 — 화면의 세 점이 테이블
+    어디인지 물어 거꾸로 푼다. 손목 카메라는 팔과 같이 돌아 늘 바뀌므로 안 준다.
+    """
+    from app.services import sim_robot_client as sim
+
+    aspect, d, out = 4.0 / 3.0, 0.05, {}
+    for n in names:
+        if "wrist" in n:
+            continue
+        cam = n.replace("_", ":", 1)
+        try:
+            pts = [sim.call_strict("point_from_view", cam, u, v, aspect, 0.0) for u, v in ((.5, .5), (.5 + d, .5), (.5, .5 + d))]
+            o, a, b = (np.asarray(p["point"][:2], float) for p in pts)
+            inv = np.linalg.inv(np.column_stack([(a - o) / (d * aspect), (b - o) / d]))
+        except Exception as exc:         # 테이블이 안 보이는 카메라 — 화살표를 안 그릴 뿐이다
+            logger.debug("카메라 %s 의 방향을 모른다: %s", n, exc)
+            continue
+        out[n] = {k: [round(float(c), 3) for c in inv[:, i] / np.linalg.norm(inv[:, i])] for i, k in enumerate("xy")}
+    return out
+
+
+# ── 세션 — 팔로워 하나 ───────────────────────────────────────────────────────
+
+class GoalSession:
+    def __init__(self, follower: str, owner: str) -> None:
+        self.follower, self.owner, self.name = follower, owner, leader_name(follower)
+        self.id = f"{datetime.now():%Y%m%d-%H%M%S}-{follower}"
+        self.motion: GoalMotion | None = None
+        self.cameras = _Cameras(SIM_PREFIX)
+        self.started = 0.0                 # 벽시계
+        self.ended = ""
+        self.calls: deque = deque(maxlen=30)
+        self._t0 = self._t_end = self._last_call = 0.0   # monotonic
+        self._queued: deque = deque()      # 안 기다리는 걸음 — (기록 줄, 이만큼 가면 끝, 시작 시각, 앞의 그리퍼)
+        self._pushed = False
+        self._planning = False             # 길을 푸는 중 — 락 밖에서 푼다(못 닿는 목표는 1초쯤 걸린다)
+        self._rejects: Counter = Counter()
+        self._stops = self._empty = 0
+        self._writer = self._reader = None
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._arrived = threading.Condition(self._lock)
+
+    @property
+    def running(self) -> bool:
+        return self._writer is not None
+
+    @property
+    def moves(self) -> int:
+        return self.motion.total if self.motion is not None else 0
+
+    # ── 열고 닫기 ──
+    def start(self) -> None:
+        from piper_robot import kinematics as K
+        from piper_robot.safety import SafetyConfig
+        from piper_shm import arm as shm_arm
+
+        from app.services import end_effector
+        from app.services.relay import RelayError, relays
+
+        try:
+            self._reader = shm_arm.StateReader(self.follower)
+            rec = self._reader.read()
+        except Exception as exc:
+            self._close_io()
+            raise GoalError(f"{self.follower} 의 상태를 읽을 수 없습니다 — 연결돼 있나요? ({exc})") from exc
+        if rec is None or self._age(rec) > STATE_STALE_S:
+            self._close_io()
+            raise GoalError(f"{self.follower} 가 관절값을 발행하지 않습니다 — 연결돼 있나요?")
+        v = rec["values"]
+        q0 = K.norm_to_rad(np.array([[v[j] for j in K.ARM_JOINTS]], float))[0]
+        # 시뮬 팔의 바닥은 simd 의 것이다(코드 기본값, 설정이 없다). robotd 의 값은 실물의 설치 높이다 — 그걸 쓰면
+        # simd 가 받아 줄 자리를 여기서 거절하거나, 더 나쁘게는 받아 놓고 simd 가 잘라 도착하지 못한다
+        floor = SafetyConfig().floor
+        floor_cm = floor.min_z * 100.0 if floor.enabled else None
+        model = end_effector.model_for(self.follower)
+        # 외부 그리퍼가 달렸으면 모델의 말단이 벌써 집게 중심이다
+        self.motion = GoalMotion(model, q0, float(v.get("gripper", 0.0)),
+                                 tool=TOOL if model.tool is None else np.eye(4), floor_cm=floor_cm,
+                                 stroke_mm=end_effector.grip_max_um(self.follower) / 1000.0)
+        self._writer = shm_arm.StateWriter(self.name)
+        self._writer.publish(self.motion.goal())       # 릴레이가 시작 전에 한 번 읽어 본다
+        try:
+            relays.start(self.name, self.follower, "joint", "piper", "piper")
+        except RelayError as exc:
+            self._close_io()
+            raise GoalError(str(exc)) from exc
+        self.started, self._t0 = time.time(), time.monotonic()
+        self._last_call = self._t0
+        self.cameras.refresh()
+        self._write({"kind": "start", "follower": self.follower, "owner": self.owner,
+                     "pose": self.motion.report()["pose"]})
+        threading.Thread(target=self._loop, daemon=True, name=f"goal-leader-{self.follower}").start()
+        logger.info("목표 리더 시작: %s (%s 가 열었다, 가상 리더 %s)", self.follower, self.owner, self.name)
+
+    def stop(self, why: str) -> dict:
+        """닫는다. 이미 닫혔으면 요약만."""
+        from app.services.relay import relays
+
+        with self._lock:
+            if self._writer is None or self._stop.is_set():
+                return self.summary()
+            self._stop.set()
+            self.ended, self._t_end = why, time.monotonic()
+            if self.motion is not None and self.motion.moving:
+                self.motion.stop_here("closed", why)
+                self._finish_pushed()
+            self._arrived.notify_all()
+        mine = relays.by_leader(self.name)
+        if mine is not None:
+            relays.stop(mine.follower)
+        out = self.summary()
+        self._write({"kind": "stop", "reason": why, "summary": out})
+        self._close_io()
+        logger.info("목표 리더 끝: %s (%s)", self.follower, why)
+        return out
+
+    def _close_io(self) -> None:
+        with self._lock:
+            for obj in (self._reader, self._writer):     # 남기면 낡은 리더가 된다
+                if obj is not None:
+                    try:
+                        obj.close()
+                    except Exception:
+                        pass
+            self._reader = self._writer = None
+        self.cameras.close()
+
+    @staticmethod
+    def _age(rec: dict) -> float:
+        return (time.time_ns() - rec.get("can_wall_ns", 0)) / 1e9
+
+    # ── 30Hz ──
+    def _loop(self) -> None:
+        period, last_check, last_cams = 1.0 / HZ, 0.0, time.monotonic()
+        while not self._stop.is_set():
+            t0 = time.monotonic()
+            try:
+                late = self._beat_late()
+                with self._lock:
+                    if self._stop.is_set() or self._writer is None:
+                        return
+                    rec = self._reader.read()
+                    fresh = rec is not None and self._age(rec) <= STATE_STALE_S
+                    if late > 0 and self.motion.moving:
+                        self.motion.stop_here("heartbeat", "부르는 쪽의 heartbeat 가 끊겨 섰습니다")
+                    self._writer.publish(self.motion.step(t0, rec["values"] if fresh else None))
+                    self._finish_pushed()
+                    if not self.motion.moving:
+                        self._arrived.notify_all()
+                if t0 - last_check > 0.2:
+                    last_check = t0
+                    why = self._why_end(t0, late)
+                    if why:
+                        self._end(why)
+                        return
+                if t0 - last_cams > 1.0:
+                    last_cams = t0
+                    self.cameras.refresh()
+            except Exception as exc:
+                logger.warning("목표 리더 틱 실패 (%s): %s", self.follower, exc)
+            time.sleep(max(0.0, period - (time.monotonic() - t0)))
+
+    def _end(self, why: str) -> None:
+        """루프 자신이 닫는다. 풀을 거치지 않으므로 감시도 여기서 내린다."""
+        self.stop(why)
+        _sync_watch()
+
+    def _beat_late(self) -> float:
+        """연 쪽의 박동이 한도를 몇 초 넘겼나. 안 넘겼으면 음수."""
+        from app.core.config import settings
+        from app.services.estop_bridge import estop_bridge
+
+        age = estop_bridge.beat_age(external=self.owner == "external", since=self._t0)
+        return age - settings.estop_timeout_ms / 1000.0
+
+    def _why_end(self, now: float, late: float) -> str:
+        from app.services.estop_bridge import estop_bridge
+        from app.services.relay import relays
+
+        if relays.by_leader(self.name) is None:
+            return "릴레이가 끝났다 (E-stop · 다른 조작)"
+        tripped = estop_bridge.tripped_since(self.started)
+        if tripped:
+            return f"E-stop ({tripped})"
+        if late > BEAT_GRACE_S:
+            return "부르는 쪽의 heartbeat 가 끊겼다"
+        if self.motion.moving:
+            return ""
+        if self._pushed and self.moves >= MAX_MOVES:     # 기다리는 호출은 화면을 준 뒤 스스로 닫는다
+            return f"동작 예산 {MAX_MOVES}개를 다 썼다"
+        if now - self._t0 > MAX_SECONDS:
+            return f"시간 예산 {MAX_SECONDS / 60:.0f}분을 다 썼다"
+        if now - self._last_call > IDLE_S:
+            return f"{IDLE_S / 60:.0f}분 동안 부르지 않았다"
+        return ""
+
+    # ── 부르기 ──
+    def move(self, specs: list[dict], look: bool = True, cameras: list[str] | None = None) -> dict:
+        """검사 → 가기 → 선 뒤의 상태. **기다리는 호출**이다."""
+        t0 = time.monotonic()
+        with self._lock:
+            self._require_open()
+            self._last_call = t0
+            m = self.motion
+            if m.moving or self._planning:
+                return self._answer(specs, "busy", "앞의 동작이 아직 안 끝났습니다", 0, 1, t0)
+            if len(specs) > MAX_MOVES - self.moves:
+                return self._answer(specs, "budget", f"남은 동작이 {MAX_MOVES - self.moves}개입니다", 0, 1, t0)
+            self._planning, halts = True, m.halts
+        # ⚠ 락 밖이다 — 락을 쥐고 풀면 30Hz 발행이 멎어 릴레이가 이 리더를 낡았다고 본다
+        legs, no = [], None
+        try:
+            legs = m.plan(specs)
+        except Rejected as r:
+            no = r
+        finally:
+            with self._lock:
+                self._planning = False
+        with self._lock:
+            self._require_open()
+            if no is not None:
+                return self._answer(specs, no.code, no.reason, 0, no.at, t0)
+            if m.halts != halts:
+                return self._answer(specs, "halted", HALTED, 0, 1, t0)
+            was = m.gripper
+            m.begin(legs)
+            while m.moving and not self._stop.is_set():
+                self._arrived.wait(0.5)
+            code, reason, at = m.outcome or ("closed", self.ended, 0)
+            self._last_call = time.monotonic()
+            closed = code == "ok" and m.gripper < was and m.gripper < 50.0
+            out = self._answer(specs, code, reason, m.done, at, t0)
+            if closed and not out["gripper"]["holding"]:
+                self._empty += 1
+            spent = self.moves >= MAX_MOVES
+        if look and self.running:
+            out["images"] = self.cameras.shots(cameras, 768, time.time_ns())
+        if spent:
+            self._end(f"동작 예산 {MAX_MOVES}개를 다 썼다")
+        return out
+
+    def push(self, spec: dict) -> dict:
+        """클릭 하나 = 한 걸음. **안 기다린다** — 가는 중이면 지금 목표 뒤에 잇고, 결과는 `status` 의 기록에 채워진다."""
+        t0 = time.monotonic()
+        with self._lock:
+            self._require_open()
+            self._last_call = t0
+            m = self.motion
+            try:
+                if self._planning:
+                    raise Rejected("busy", "앞의 걸음을 아직 풀고 있습니다")
+                if len(m.legs) >= MAX_MOVES - self.moves:
+                    raise Rejected("budget", f"남은 동작이 {MAX_MOVES - self.moves}개입니다")
+                m.check_room(spec)
+            except Rejected as r:
+                return self._answer([spec], r.code, r.reason, 0, 1, t0)
+            self._planning, halts, q0 = True, m.halts, m.end_q()
+        legs, no = [], None
+        try:
+            legs = m.plan([spec], q0)        # 락 밖 — `move` 와 같은 이유
+        except Rejected as r:
+            no = r
+        finally:
+            with self._lock:
+                self._planning = False
+        with self._lock:
+            self._require_open()
+            if no is not None:
+                return self._answer([spec], no.code, no.reason, 0, 1, t0)
+            # 푸는 사이에 섰다(멈춤·못 따라옴) — 서기 전의 목표에 이은 길이라 버린다
+            if m.halts != halts or not np.array_equal(m.end_q(), q0):
+                return self._answer([spec], "halted", HALTED, 0, 1, t0)
+            grips = [m.gripper, *(leg.gripper for leg in m.legs if leg.gripper is not None)]
+            m.append(legs)
+            self._pushed = True
+            row = {"kind": "call", "t": time.time(), "call": "move", "args": {"path": [spec]}, "code": "going", "reason": ""}
+            self.calls.append(row)
+            self._queued.append((row, m.total + len(m.legs), t0, grips[-1]))
+            return {"ok": True, "code": "going", "reason": "", **m.report(), **self._budget(),
+                    "elapsed_s": round(time.monotonic() - t0, 1)}
+
+    def _finish_pushed(self) -> None:
+        """다 간 걸음의 기록을 채운다. 도중에 섰으면 뒤에 쌓인 것도 같이 끝난다. 락을 쥐고 부른다."""
+        m, stopped = self.motion, False
+        while self._queued:
+            row, need, t0, grip_was = self._queued[0]
+            if m.total >= need:
+                code, reason = "ok", ""
+            elif not m.moving and m.outcome is not None:
+                code, reason = m.outcome[0], m.outcome[1]
+            else:
+                return
+            self._queued.popleft()
+            rep = m.report()
+            grip = row["args"]["path"][0].get("gripper")
+            if code == "ok" and grip is not None and grip < min(grip_was, 50.0) and not rep["gripper"]["holding"]:
+                self._empty += 1
+            if code in STOPPED and not stopped:      # 쌓인 것이 여럿이어도 멈춘 것은 한 번이다
+                self._stops, stopped = self._stops + 1, True
+            row.update(code=code, reason=reason, pose=rep["pose"], error_mm=rep["error_mm"], gripper=rep["gripper"],
+                       elapsed_s=round(time.monotonic() - t0, 1))
+            self._write(row)
+
+    def halt(self) -> dict:
+        """그 자리에 선다. 세션은 살아 있다 — E-stop 이 아니다. 누가 연 세션이든 듣는다."""
+        with self._lock:
+            self._require_open()
+            self._last_call = time.monotonic()
+            self.motion.halt(HALTED)
+            self._finish_pushed()
+            self._arrived.notify_all()
+            self._log("halt", {}, "ok", "")
+            return {"ok": True, **self.motion.report(), **self._budget()}
+
+    def look(self, cameras: list[str] | None = None, long_side: int = 768) -> dict:
+        with self._lock:
+            self._require_open()
+            self._last_call = time.monotonic()
+            while self.motion.moving and not self._stop.is_set():
+                self._arrived.wait(0.5)
+            self._require_open()
+            q = self.motion.actual_q if self.motion.actual_q is not None else self.motion.q
+            out = {"ok": True, **self.motion.report(), "joints_deg": [round(float(d), 1) for d in np.degrees(q)],
+                   "box_mm": {k: list(v) for k, v in BOX.items()}, **self._budget()}
+            self._log("look", {"cameras": cameras} if cameras else {}, "ok", "")
+        out["images"] = self.cameras.shots(cameras, long_side, time.time_ns())
+        if not out["images"]:
+            out["note"] = "보이는 카메라가 없습니다 — 사람이 카메라 화면에서 연결해야 합니다"
+        return out
+
+    def _require_open(self) -> None:
+        if self._writer is None or self._stop.is_set():
+            raise GoalError(f"세션이 닫혔습니다 — {self.ended or '이유를 모릅니다'}")
+
+    def _answer(self, specs, code: str, reason: str, done: int, at: int, t0: float) -> dict:
+        out = {"ok": code == "ok", "code": code, "reason": reason, **self.motion.report(),
+               "done": done, "at": at, **self._budget(), "elapsed_s": round(time.monotonic() - t0, 1)}
+        if code in STOPPED:
+            self._stops += 1
+        elif code not in ("ok", "closed"):
+            self._rejects[code] += 1
+        self._log("move", {"path": specs}, code, reason, done=done, at=at, pose=out["pose"],
+                  error_mm=out["error_mm"], gripper=out["gripper"], elapsed_s=out["elapsed_s"])
+        return out
+
+    def _budget(self) -> dict:
+        return {"moves_left": max(0, MAX_MOVES - self.moves),
+                "seconds_left": max(0, round(MAX_SECONDS - (time.monotonic() - self._t0)))}
+
+    # ── 기록·상태 ──
+    def _log(self, name: str, args: dict, code: str, reason: str, **more) -> None:
+        row = {"kind": "call", "t": time.time(), "call": name, "args": args, "code": code, "reason": reason, **more}
+        self.calls.append(row)
+        self._write(row)
+
+    def _write(self, row: dict) -> None:
+        try:
+            d = journal_dir()
+            d.mkdir(parents=True, exist_ok=True)
+            with open(d / f"{self.id}.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps({"t": time.time(), **row}, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            logger.warning("동작 저널을 못 썼다 (%s): %s", self.id, exc)
+
+    def summary(self) -> dict:
+        secs = (self._t_end or time.monotonic()) - self._t0 if self._t0 else 0.0
+        return {"moves": self.moves, "seconds": round(secs, 1),
+                "rejected": dict(self._rejects), "empty_grasps": self._empty, "stops": self._stops}
+
+    def status(self) -> dict:
+        m = self.motion
+        state = "still"
+        with self._lock:
+            leg = m.legs[0].index if m is not None and m.legs else 0
+            total = leg + len(m.legs) - 1 if leg else 0
+            if leg:
+                state = "moving"
+            rep = m.report() if m is not None else {}
+            mm, deg = m.ahead() if leg else (0.0, 0.0)
+            calls = [dict(c) for c in self.calls]      # 가는 중인 줄은 나중에 채워진다 — 사본을 준다
+        return {"id": self.id, "follower": self.follower, "owner": self.owner, "started": self.started,
+                "running": self.running, "ended": self.ended, "state": state, "leg": leg, "legs": total, **rep,
+                "budget": {"moves": self.moves, "max_moves": MAX_MOVES,
+                           "seconds": round(time.monotonic() - self._t0), "max_seconds": round(MAX_SECONDS)},
+                "ahead": {"mm": round(mm, 1), "deg": round(deg, 1)},
+                "limits": {"step_mm": self.motion.limits.step_mm, "step_deg": self.motion.limits.step_deg} if m is not None else {},
+                "box_mm": {k: list(v) for k, v in BOX.items()},
+                "cameras": self.cameras.names(), "frame_age_s": self.cameras.ages(),
+                "calls": calls, "summary": self.summary()}
+
+
+def _sync_watch() -> None:
+    from app.services.estop_bridge import estop_bridge
+
+    estop_bridge.sync_activities()
+
+
+class GoalLeaderPool:
+    """팔로워마다 하나."""
+
+    def __init__(self) -> None:
+        self._sessions: dict[str, GoalSession] = {}
+        self._lock = threading.Lock()
+
+    def sessions(self) -> list[GoalSession]:
+        return [s for s in list(self._sessions.values()) if s.running]
+
+    @property
+    def is_running(self) -> bool:
+        return bool(self.sessions())
+
+    def start(self, follower: str, owner: str) -> dict:
+        if not follower.startswith(SIM_PREFIX):
+            raise GoalError("실물 팔은 아직 열지 않았습니다 — 시뮬 팔(sim_*)만 됩니다")
+        with self._lock:
+            live = next((s for s in self.sessions() if s.follower == follower), None)
+            if live is not None:
+                raise GoalError(f"이미 {follower} 를 조종하는 세션이 있습니다")
+            s = GoalSession(follower, owner)
+            s.start()
+            self._sessions[follower] = s
+        _sync_watch()
+        return s.status()
+
+    def get(self, follower: str | None, owner: str) -> GoalSession:
+        """자기가 연 세션만. 닫힌 세션이면 **왜 닫혔는지**를 말한다 — 사람이 닫은 것을 다시 열지 않게."""
+        mine = [s for s in list(self._sessions.values()) if s.owner == owner and follower in (None, "", s.follower)]
+        live = [s for s in mine if s.running]
+        if len(live) == 1:
+            return live[0]
+        if len(live) > 1:
+            raise GoalError("팔이 여럿입니다 — 어느 팔인지(follower) 정하세요")
+        if mine:
+            last = max(mine, key=lambda s: s.started)
+            raise GoalError(f"세션이 닫혔습니다 — {last.ended}")
+        raise GoalError("열린 세션이 없습니다 — 먼저 시작하세요")
+
+    def halt(self, follower: str | None = None) -> list[str]:
+        """도는 세션을 그 자리에 세운다. 팔로워를 비우면 전부."""
+        done = [s for s in self.sessions() if follower in (None, "", s.follower)]
+        for s in done:
+            s.halt()
+        return [s.follower for s in done]
+
+    def close(self, follower: str | None = None, *, owner: str | None = None, why: str = "닫았다") -> list[dict]:
+        done = []
+        for s in self.sessions():
+            if follower and s.follower != follower or owner and s.owner != owner:
+                continue
+            done.append({"follower": s.follower, "id": s.id, "summary": s.stop(why)})
+        if done:
+            _sync_watch()
+        return done
+
+    def stop(self) -> None:
+        """전부 — E-stop 경로(`exclusivity._stop_teleop`)."""
+        self.close(why="E-stop")
+
+    def status(self) -> dict:
+        ended = [{"follower": s.follower, "id": s.id, "owner": s.owner, "ended": s.ended, "summary": s.summary()}
+                 for s in list(self._sessions.values()) if not s.running]
+        return {"sessions": [s.status() for s in self.sessions()], "ended": ended, "gate": gate()}
+
+
+def gate() -> dict:
+    """외부 조종의 문 — 읽기만 한다. 바꾸는 길은 게이트웨이의 환경변수뿐이다(§6)."""
+    from app.core.config import settings
+
+    raw = settings.ext_motion.strip().lower() or "off"
+    # `on`(실물)은 4단계다. 미리 적어 둔 값이 뜻하지 않게 문을 열지 않게, 지금은 시뮬까지만 연다
+    return {"value": raw, "open": raw in ("sim", "on"), "real": False, "token": bool(settings.api_token)}
+
+
+goal_leaders = GoalLeaderPool()

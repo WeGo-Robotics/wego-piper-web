@@ -264,6 +264,9 @@ class Settings(BaseSettings):
     # ── 외부 제어 API (feature/external-api.md) ──
     # 기기별 설정. 빈 문자열이면 `/api/ext/*` 전체가 503 — 켜는 것이 명시적 행위다.
     api_token: str = ""
+    # 외부 에이전트가 팔을 직접 움직이는 문 (feature/llm-direct-control.md §6). `off` | `sim`(시뮬 팔만).
+    # 실물(`on`)은 아직 없다. ⚠ **화면에서 못 바꾼다** — 바꿀 수 있으면 화면을 누르는 모델도 바꾼다.
+    ext_motion: str = "off"
 
     @property
     def resolved_robot_id(self) -> str:

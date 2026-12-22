@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>범용 LLM 직접 조종 — 화면 초안</title>
+<style>
+:root {
+  --background: #f9f9f9; --foreground: #191919; --muted-foreground: #666666; --card: #ffffff; --secondary: #f0f0f0;
+  --border: #e2e2e2; --ring: #257de0; --primary: #1f6fd0; --primary-foreground: #ffffff; --code-background: #efefef;
+  --popover: #ffffff; --popover-foreground: #191919; --destructive: #dc3c3d; --success: #0aac23; --warning: #b97a00;
+  --chart-1: #257de0; --chart-2: #f47230; --radius: 10px;
+  --font-sans: system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans CJK KR", "Malgun Gothic", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Noto Sans Mono CJK KR", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0b0b0b; --foreground: #efefef; --muted-foreground: #9c9c9c; --card: #191919; --secondary: #262626;
+    --border: #303030; --ring: #338ced; --primary: #5aa5f2; --primary-foreground: #0b0b0b; --code-background: #262626;
+    --popover: #262626; --popover-foreground: #efefef; --destructive: #eb6263; --success: #0aac23; --warning: #fbb315;
+    --chart-1: #338ced; --chart-2: #e76624;
+  }
+}
+html { background: var(--background); }
+body { max-width: 860px; margin: 0 auto; padding: 32px 20px 72px; }
+.snap { font-size: 12px; color: var(--muted-foreground); margin: -6px 0 12px; }
+body { max-width: 760px; }
+h1 { font-size: 22px; margin: 0 0 10px; }
+a { color: var(--primary); }
+
+  body { font-family: var(--font-sans, system-ui, sans-serif); color: var(--foreground); font-size: 14px; line-height: 1.55; margin: 0; }
+  .fig { margin: 0 0 34px; }
+  .cap { font-size: 13px; color: var(--muted-foreground); margin: 8px 2px 0; }
+  .cap b { color: var(--foreground); font-weight: 600; }
+  .ttl { font-size: 15px; font-weight: 600; margin: 0 2px 8px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .ttl small { font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
+  .scroll { overflow-x: auto; }
+  code, .mono { font-family: var(--font-mono, ui-monospace, monospace); }
+  .tag { display: inline-block; border: 1px solid var(--border); border-radius: 999px; padding: 0 7px; font-size: 11px; color: var(--muted-foreground); white-space: nowrap; }
+  .co { display: inline-flex; width: 15px; height: 15px; border-radius: 50%; background: #fde047; color: #111; font-size: 9.5px; font-weight: 700; align-items: center; justify-content: center; flex: none; vertical-align: 1px; font-family: var(--font-sans, system-ui, sans-serif); }
+
+  /* 화면 지도 */
+  .map { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .map > div { border: 1px solid var(--border); border-radius: var(--radius, 8px); padding: 10px 12px; }
+  .map h4 { margin: 0 0 2px; font-size: 13.5px; }
+  .map p { margin: 0; font-size: 12.5px; color: var(--muted-foreground); }
+  .map p b { color: var(--foreground); font-weight: 600; }
+  @media (max-width: 560px) { .map { grid-template-columns: 1fr; } .legend { grid-template-columns: 1fr !important; } .states { grid-template-columns: 1fr !important; } }
+
+  .legend { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 18px; margin: 10px 2px 0; padding: 0; list-style: none; font-size: 12.5px; }
+  .legend li { display: flex; gap: 7px; align-items: baseline; }
+  .legend .tag { margin-left: 4px; }
+
+  /* ── 앱 화면(늘 어두운 화면이라 색을 고정한다) ── */
+  .mock { background: #0a0a0a; color: #f5f5f5; border: 1px solid #404040; border-radius: 10px; overflow: hidden; font-size: 11px; line-height: 1.35; min-width: 690px; }
+  .mock * { box-sizing: border-box; }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 9px; background: #171717; border-bottom: 1px solid #262626; }
+  .bar .l, .bar .r { display: flex; align-items: center; gap: 8px; }
+  .chip { border-radius: 4px; padding: 1px 6px; background: #404040; white-space: nowrap; }
+  .chip.sim { background: rgba(37, 99, 235, .4); }
+  .chip.real { background: rgba(185, 28, 28, .6); color: #fee2e2; }
+  .ok { color: #4ade80; } .warn { color: #fcd34d; } .bad { color: #f87171; } .mute { color: #a3a3a3; } .dimtx { color: #737373; }
+  .b { background: #404040; color: #f5f5f5; border-radius: 5px; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 34px; font-weight: 600; text-align: center; line-height: 1.15; }
+  .b i { font-style: normal; font-weight: 400; font-size: 8.5px; color: #a3a3a3; font-family: var(--font-mono, monospace); }
+  .b.sel { background: #2563eb; } .b.sel i { color: #dbeafe; }
+  .b.dim { opacity: .3; }
+  .b.halt { background: #b45309; height: 40px; font-size: 13px; }
+  .b.estop { background: #dc2626; height: 40px; font-size: 13px; letter-spacing: .04em; }
+  .b.go { background: #2563eb; }
+  .b.sm { height: 24px; padding: 0 9px; font-weight: 500; display: inline-flex; }
+  .sec { font-size: 10px; color: #a3a3a3; margin: 0 0 4px; display: flex; align-items: center; gap: 5px; }
+  .card { background: #171717; border: 1px solid #262626; border-radius: 6px; }
+
+  /* 조작판 */
+  .pbody { display: grid; grid-template-columns: 1fr 296px; gap: 8px; padding: 8px; }
+  .cams { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .cam { position: relative; background: #171717; border: 1px solid #262626; border-radius: 6px; overflow: hidden; aspect-ratio: 196 / 132; }
+  .cam svg { display: block; width: 100%; height: 100%; }
+  .cam .nm, .cam .age { position: absolute; top: 4px; background: rgba(0, 0, 0, .62); padding: 1px 5px; border-radius: 3px; font-family: var(--font-mono, monospace); font-size: 10px; }
+  .cam .nm { left: 5px; display: flex; gap: 4px; align-items: center; } .cam .age { right: 5px; }
+  .cam .ft { position: absolute; left: 5px; right: 5px; bottom: 4px; font-size: 10px; color: #d4d4d4; }
+  .stat { margin-top: 6px; padding: 7px 9px; display: grid; grid-template-columns: 62px 1fr; gap: 3px 6px; }
+  .stat dt { color: #a3a3a3; margin: 0; } .stat dd { margin: 0; }
+  .ctl { display: flex; flex-direction: column; gap: 9px; }
+  .g3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  .g2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+  .pads { display: grid; grid-template-columns: 172px 1fr; gap: 8px; }
+  .pad { display: grid; grid-template-columns: repeat(3, 1fr) 6px 1fr; grid-template-rows: repeat(3, 34px); gap: 4px 3px; }
+  .pad .mid { display: flex; align-items: center; justify-content: center; color: #737373; font-size: 9.5px; border: 1px dashed #404040; border-radius: 5px; }
+  .rot { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(3, 34px); gap: 4px 3px; }
+
+  /* 상태 여섯 */
+  .states { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .state h5 { margin: 0 0 4px; font-size: 13px; font-weight: 600; display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+  .state .mock { min-width: 0; padding: 8px; display: flex; flex-direction: column; gap: 6px; border-radius: 8px; }
+  .state .row { display: flex; gap: 4px; align-items: center; }
+  .state .row .b { flex: 1; height: 28px; }
+  .state .line { padding: 5px 7px; }
+  .state p { margin: 5px 2px 0; font-size: 12px; color: var(--muted-foreground); }
+
+  /* 앱 셸 */
+  .shell { display: grid; grid-template-columns: 104px 1fr; }
+  .side { background: #171717; border-right: 1px solid #262626; padding: 8px 5px; display: flex; flex-direction: column; gap: 1px; color: #a3a3a3; }
+  .side div { padding: 4px 6px; border-radius: 5px; display: flex; gap: 6px; white-space: nowrap; }
+  .side .on { background: #262626; color: #fff; }
+  .main { padding: 12px; background: #171717; min-width: 0; }
+  .h1 { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .h1 b { font-size: 17px; }
+  .tabs { display: flex; border: 1px solid #404040; border-radius: 7px; overflow: hidden; }
+  .tabs span { padding: 3px 10px; color: #a3a3a3; } .tabs .on { background: #2563eb; color: #fff; }
+  .doors { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+  .door { background: #0a0a0a; border: 1px solid #262626; border-radius: 6px; padding: 4px 8px; }
+  .sess { background: #0a0a0a; border: 1px solid #262626; border-radius: 8px; padding: 9px; }
+  .sess .head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .meter { display: grid; grid-template-columns: 34px 1fr 96px; white-space: nowrap; gap: 6px; align-items: center; margin-top: 3px; }
+  .track { height: 5px; background: #262626; border-radius: 3px; overflow: hidden; } .track span { display: block; height: 100%; background: #60a5fa; border-radius: 3px; }
+  .two { display: grid; grid-template-columns: 196px 1fr; gap: 8px; margin-top: 8px; }
+  .log { font-family: var(--font-mono, monospace); font-size: 10px; display: grid; grid-template-columns: 52px 118px 1fr; gap: 3px 6px; padding: 7px 8px; align-content: start; }
+  .wait { margin-top: 8px; border: 1px solid rgba(245, 158, 11, .5); background: rgba(245, 158, 11, .08); border-radius: 8px; padding: 9px; }
+
+  /* 답안지 */
+  .phase { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+  .ph { border: 1px solid #404040; border-radius: 6px; padding: 3px 8px; } .ph.on { border-color: #2563eb; background: rgba(37, 99, 235, .15); }
+  .q { font-family: var(--font-mono, monospace); font-size: 10px; color: #d4d4d4; background: #171717; border-radius: 5px; padding: 6px 8px; margin: 6px 0; }
+  .opts { width: 100%; border-collapse: collapse; }
+  .opts th { text-align: left; font-weight: 400; color: #a3a3a3; padding: 3px 6px; border-bottom: 1px solid #262626; }
+  .opts td { padding: 4px 6px; border-bottom: 1px solid #1f1f1f; vertical-align: middle; }
+  .opts tr.pick td { background: rgba(37, 99, 235, .14); }
+  .opts .p { display: grid; grid-template-columns: 1fr 30px; gap: 6px; align-items: center; }
+  .opts .p .track { height: 7px; } .opts .p .o span { background: #525252; }
+  .steps { display: flex; gap: 4px; flex-wrap: wrap; align-items: stretch; margin-top: 4px; }
+  .st { border: 1px solid #404040; border-radius: 5px; padding: 3px 7px; min-width: 56px; }
+  .st b { display: block; font-family: var(--font-mono, monospace); font-weight: 600; }
+  .st.un { border-color: rgba(245, 158, 11, .6); background: rgba(245, 158, 11, .1); }
+  .st.now { border-color: #2563eb; background: rgba(37, 99, 235, .18); }
+  .note { margin-top: 8px; border: 1px solid rgba(245, 158, 11, .4); background: rgba(245, 158, 11, .08); color: #fcd34d; border-radius: 6px; padding: 5px 8px; }
+
+  /* 설정 */
+  .set { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px; background: #171717; }
+  .set .card { background: #0a0a0a; padding: 10px; }
+  .set h6 { margin: 0 0 6px; font-size: 12.5px; }
+  .tri { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid #404040; border-radius: 6px; overflow: hidden; margin: 6px 0; }
+  .tri div { padding: 5px 6px; text-align: center; color: #a3a3a3; border-right: 1px solid #404040; } .tri div:last-child { border-right: 0; }
+  .tri .on { background: #2563eb; color: #fff; } .tri .lock { color: #525252; }
+  .field { background: #171717; border: 1px solid #404040; border-radius: 5px; padding: 4px 8px; font-family: var(--font-mono, monospace); flex: 1; }
+</style>
+</head>
+<body>
+<h1>범용 LLM 직접 조종 — 화면 초안</h1>
+<p class="snap">2026-12-21 기준. 정본은 <a href="llm-direct-control.md">llm-direct-control.md</a> 의 §4-4(조작판)·§4-6(지켜보는 화면)이고, 그쪽이 바뀌면 이 그림은 낡는다. 화면 안의 숫자·기록·확률은 전부 예시다. 그림을 넣은 기획 사본은 <a href="llm-direct-control.html">llm-direct-control.html</a>.</p>
+
+<!-- ───────── 그림 1 ───────── -->
+<div class="fig">
+  <div class="ttl">그림 1. 화면은 셋이다 <small>누르는 화면과 지켜보는 화면을 나눴다</small></div>
+  <div class="map">
+    <div><h4>조작판 창 <code>/pilot</code></h4><p><b>누르는 쪽</b> — 화면 조작 모델, 사람 손. 앱 틀 없이 창 하나(조종 창과 같은 방식). 3단계 <span class="tag">§4-4</span></p></div>
+    <div><h4>직접 조종 페이지</h4><p><b>지켜보는 쪽</b> — 어느 갈래가 팔을 잡았든 세션·기록·답안지를 본다. 허락도 여기. 1단계 · J1 <span class="tag">§4-6</span></p></div>
+    <div><h4>설정 → 에이전트</h4><p><b>문과 키</b> — 외부 조종 문의 상태, 결정 모델 키. 1단계 · J1 <span class="tag">§4-6</span></p></div>
+  </div>
+</div>
+
+<!-- ───────── 그림 2 ───────── -->
+<div class="fig">
+  <div class="ttl">그림 2. 조작판 <small>1280×800 한 화면에 다 들어오는 비율로 줄여 그렸다 · 스크롤 없음 · §4-4</small></div>
+  <div class="scroll"><div class="mock">
+    <div class="bar">
+      <div class="l"><b>조작판 — sim_follower1</b><span class="chip sim">시뮬</span><span class="ok">● 세션 열림 · 서 있음</span></div>
+      <div class="r"><span class="mute">박동 정상</span><span class="b sm">세션 끝내기</span></div>
+    </div>
+    <div class="pbody">
+      <div>
+        <div class="cams">
+          <div class="cam">
+            <svg viewBox="0 0 196 132" preserveAspectRatio="xMidYMid slice"><rect width="196" height="132" fill="#3d4248"/><rect x="30" y="40" width="36" height="27" fill="rgba(96,165,250,.16)" stroke="#60a5fa" stroke-width="2"/><circle cx="98" cy="126" r="13" fill="#1f2328"/><line x1="98" y1="118" x2="89" y2="72" stroke="#c8ccd1" stroke-width="7" stroke-linecap="round"/><rect x="82" y="57" width="4" height="13" fill="#e5e7eb"/><rect x="92" y="57" width="4" height="13" fill="#e5e7eb"/><rect x="113" y="35" width="11" height="11" fill="#dc2626"/>
+              <g fill="#fde047" stroke="#fde047" font-size="8.5" font-family="sans-serif"><line x1="176" y1="120" x2="176" y2="103" stroke-width="1.4"/><path d="M172.5 105 L176 99 L179.5 105 Z" stroke="none"/><line x1="176" y1="120" x2="159" y2="120" stroke-width="1.4"/><path d="M161 116.5 L155 120 L161 123.5 Z" stroke="none"/><text x="181" y="104" stroke="none">앞</text><text x="141" y="117" stroke="none">왼쪽</text></g></svg>
+            <span class="nm">top <span class="co">1</span></span><span class="age">0.03초 전</span>
+            <span class="ft" style="text-align:right;right:36px;bottom:26px"><span class="co">2</span></span>
+          </div>
+          <div class="cam">
+            <svg viewBox="0 0 196 132" preserveAspectRatio="xMidYMid slice"><rect width="196" height="132" fill="#3d4248"/><rect x="121" y="34" width="18" height="18" fill="#dc2626"/><path d="M58 132 L68 72 L79 72 L84 132 Z" fill="#d1d5db"/><path d="M112 132 L117 72 L128 72 L138 132 Z" fill="#d1d5db"/></svg>
+            <span class="nm">wrist</span><span class="age">0.03초 전</span>
+          </div>
+          <div class="cam">
+            <svg viewBox="0 0 196 132" preserveAspectRatio="xMidYMid slice"><rect width="196" height="132" fill="#2a2d31"/><path d="M0 132 L34 52 L162 52 L196 132 Z" fill="#3d4248"/><rect x="90" y="50" width="16" height="9" fill="#1f2328"/><polyline points="98,52 95,24 101,60" fill="none" stroke="#c8ccd1" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><rect x="97" y="60" width="3" height="9" fill="#e5e7eb"/><rect x="103" y="60" width="3" height="9" fill="#e5e7eb"/><rect x="78" y="80" width="13" height="13" fill="#dc2626"/><path d="M132 78 L166 78 L172 62 L138 62 Z" fill="rgba(96,165,250,.16)" stroke="#60a5fa" stroke-width="2"/></svg>
+            <span class="nm">front</span><span class="age">0.03초 전</span>
+          </div>
+          <div class="cam">
+            <svg viewBox="0 0 196 132" preserveAspectRatio="xMidYMid meet"><rect width="196" height="132" fill="#171717"/><rect x="38" y="26" width="120" height="56" fill="none" stroke="#737373" stroke-width="1.2" stroke-dasharray="4 3"/><circle cx="98" cy="100" r="5" fill="#525252"/><circle cx="89" cy="58" r="9" fill="none" stroke="#60a5fa" stroke-width="1" opacity=".5"/><circle cx="89" cy="58" r="4" fill="#60a5fa"/><text x="143" y="78" fill="#737373" font-size="8" font-family="sans-serif" text-anchor="end">상자</text><text x="107" y="103" fill="#737373" font-size="8" font-family="sans-serif">팔</text><text x="97" y="55" fill="#93c5fd" font-size="8" font-family="sans-serif">집게</text></svg>
+            <span class="nm">작업 공간 <span class="co">3</span></span>
+            <span class="ft">상자 안 · 앞 벽까지 138mm</span>
+          </div>
+        </div>
+        <dl class="stat card">
+          <dt>마지막 결과 <span class="co">4</span></dt><dd class="ok">✓ 앞 20mm — 도착 · 오차 1.2mm</dd>
+          <dt>집게 자세</dt><dd class="mono">x 312 · y −40 · z 180 mm · 아래 보기</dd>
+          <dt>그리퍼</dt><dd>벌림 62mm · 쥔 것 없음</dd>
+          <dt>남은 예산</dt><dd>동작 47 / 60 · 시간 6:12 / 10:00</dd>
+          <dt>지난 걸음</dt><dd class="mute">✓ 앞 20 · ✓ 앞 20 · <span class="bad">✗ 오른쪽 50 (상자 밖)</span> · ✓ 오른쪽 20</dd>
+        </dl>
+      </div>
+
+      <div class="ctl">
+        <div>
+          <div class="sec">걸음 크기 <span class="co">5</span></div>
+          <div class="g3"><div class="b sel">작게<i>20mm · 5°</i></div><div class="b">보통<i>50mm · 15°</i></div><div class="b">크게<i>100mm · 30°</i></div></div>
+        </div>
+        <div class="pads">
+          <div>
+            <div class="sec">이동 <span class="co">6</span></div>
+            <div class="pad">
+              <span></span><div class="b">앞<i>↑ +x</i></div><span></span><span></span><div class="b">위<i>+z</i></div>
+              <div class="b">왼쪽<i>← +y</i></div><div class="mid">20mm</div><div class="b">오른쪽<i>→ −y</i></div><span></span><span></span>
+              <span></span><div class="b">뒤<i>↓ −x</i></div><span></span><span></span><div class="b">아래<i>−z</i></div>
+            </div>
+          </div>
+          <div>
+            <div class="sec">회전</div>
+            <div class="rot">
+              <div class="b">손목 ↺<i>roll +</i></div><div class="b">손목 ↻<i>roll −</i></div>
+              <div class="b">숙이기<i>pitch +</i></div><div class="b">들기<i>pitch −</i></div>
+              <div class="b">왼쪽 보기<i>yaw +</i></div><div class="b">오른쪽 보기<i>yaw −</i></div>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="sec">방향 · 그리퍼 <span class="co">7</span></div>
+          <div class="g3"><div class="b">아래 보기<i>orient: down</i></div><div class="b">열기</div><div class="b">닫기</div></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:auto">
+          <div class="sec" style="margin:0">멈춤 <span class="co">8</span></div>
+          <div class="b halt">멈춤 — 그 자리에 선다</div>
+          <div class="b estop">E-STOP</div>
+        </div>
+      </div>
+    </div>
+  </div></div>
+  <ul class="legend">
+    <li><span class="co">1</span><span>카메라는 이어지는 영상이고 칸마다 프레임 나이를 글로 적는다. 손목은 늘 같은 칸</span></li>
+    <li><span class="co">5</span><span>걸음 크기 셋(실물은 10·20·40mm). 회전은 5·15·30°(실물 3·8·15°)</span></li>
+    <li><span class="co">2</span><span>버튼의 "앞·왼쪽"이 이 화면에서 어느 쪽인지 화살표로</span></li>
+    <li><span class="co">6</span><span>클릭 한 번이 한 걸음. 자리는 고정이고 누르고 있기·끌기·글자 입력이 없다</span></li>
+    <li><span class="co">3</span><span>상자와 집게 위치. 거절(상자 밖)을 누르기 전에 본다</span></li>
+    <li><span class="co">7</span><span>위에서 잡는 방향은 이름 하나로. 회전 버튼으로는 거의 못 맞춘다</span></li>
+    <li><span class="co">4</span><span>결과는 화면에 남는 글이다. 사라지는 알림은 모델이 못 본다</span></li>
+    <li><span class="co">8</span><span>멈춤은 언제나 눌린다. 세션은 살아 있다(E-stop 과 다르다)</span></li>
+  </ul>
+</div>
+
+<!-- ───────── 그림 3 ───────── -->
+<div class="fig">
+  <div class="ttl">그림 3. 조작판의 상태 여섯 <small>바뀌는 자리만 잘라 그렸다</small></div>
+  <div class="states">
+    <div class="state"><h5>세션 전</h5>
+      <div class="mock"><div class="row"><span class="field">sim_follower1 ▾</span><div class="b go" style="flex:none;padding:0 14px">시작</div></div>
+        <div class="row"><div class="b dim">앞</div><div class="b dim">뒤</div><div class="b dim">왼쪽</div><div class="b dim">오른쪽</div><div class="b halt dim" style="height:28px;font-size:11px">멈춤</div></div>
+        <div class="card line mute">세션이 없습니다. 시작하면 팔의 지금 자세에서 출발합니다.</div></div>
+      <p>목록에는 시뮬 팔만 있다. 실물 팔은 4단계에서 생긴다.</p></div>
+
+    <div class="state"><h5>가는 중 — 더 못 쌓음</h5>
+      <div class="mock"><div class="row"><span class="warn">● 가는 중 — 목표가 100mm 앞</span></div>
+        <div class="row"><div class="b dim">앞</div><div class="b dim">뒤</div><div class="b dim">왼쪽</div><div class="b dim">오른쪽</div><div class="b halt" style="height:28px;font-size:11px">멈춤</div></div>
+        <div class="card line warn">더 쌓을 수 없습니다. 팔이 따라오면 다시 눌립니다.</div></div>
+      <p>가는 중에도 누를 수 있지만 쌓이는 것은 한 걸음 치까지다. 멈춤은 안 흐려진다.</p></div>
+
+    <div class="state"><h5>거절</h5>
+      <div class="mock"><div class="row"><span class="ok">● 서 있음</span></div>
+        <div class="row"><div class="b">앞</div><div class="b">뒤</div><div class="b">왼쪽</div><div class="b">오른쪽</div><div class="b halt" style="height:28px;font-size:11px">멈춤</div></div>
+        <div class="card line bad">✗ 오른쪽 50mm — 거절. 작업 공간 상자 밖입니다. 팔은 움직이지 않았습니다. <span class="mono dimtx">out_of_box</span></div></div>
+      <p>자르지 않고 거절한다. 이유는 문장으로, 종류는 코드로 같이 남는다.</p></div>
+
+    <div class="state"><h5>영상 멎음</h5>
+      <div class="mock"><div class="row" style="justify-content:space-between"><span class="mono">wrist</span><span class="mono warn">2.4초 전 — 멎음</span></div>
+        <div class="row"><div class="b dim">앞</div><div class="b dim">뒤</div><div class="b dim">왼쪽</div><div class="b dim">오른쪽</div><div class="b halt" style="height:28px;font-size:11px">멈춤</div></div>
+        <div class="card line warn">카메라가 멎었습니다. 지금 화면이 아닙니다.</div></div>
+      <p>멎은 화면을 보고 누르지 않게 이동·회전이 흐려진다(프레임 나이 1초 넘음).</p></div>
+
+    <div class="state"><h5>세션 끝남</h5>
+      <div class="mock"><div class="row"><span class="mute">○ 세션 닫힘 — 동작 60번을 다 썼습니다</span></div>
+        <div class="row"><div class="b dim">앞</div><div class="b dim">뒤</div><div class="b dim">왼쪽</div><div class="b dim">오른쪽</div><div class="b go" style="height:28px">다시 시작</div></div>
+        <div class="card line mute">동작 60 · 8분 41초 · 거절 5(상자 밖 3 · 너무 멂 2) · 허공 쥐기 1 · 멈춤 2</div></div>
+      <p>닫힌 까닭과 세션 요약이 남는다. 5분 무호출·E-stop 도 같은 자리.</p></div>
+
+    <div class="state"><h5>실물 — 허락 전 <span class="tag">4단계</span></h5>
+      <div class="mock"><div class="row"><b>can0</b><span class="chip real">실기</span><span class="warn">○ 대기 — 사람의 허락이 필요합니다</span></div>
+        <div class="row"><div class="b dim">앞</div><div class="b dim">뒤</div><div class="b dim">왼쪽</div><div class="b dim">오른쪽</div><div class="b halt" style="height:28px;font-size:11px">멈춤</div></div>
+        <div class="card line mute">허락은 직접 조종 페이지에서 사람이 누릅니다. 이 창에는 버튼이 없습니다.</div></div>
+      <p><b style="color:var(--foreground)">허락 버튼을 조작판에 두지 않았다.</b> 두면 화면 조작 모델이 스스로 누른다.</p></div>
+  </div>
+</div>
+
+<!-- ───────── 그림 4 ───────── -->
+<div class="fig">
+  <div class="ttl">그림 4. 직접 조종 페이지 · 세션 <small>사람이 지켜보는 화면 — 도구 호출형이 팔을 잡은 예 · §4-6</small></div>
+  <div class="scroll"><div class="mock">
+    <div class="bar"><div class="l"><b>PIPER</b><span class="chip">직접 조종 중</span><span class="mute">sim_follower1</span></div><div class="r"><span class="mute">박동 정상</span><span class="b estop sm" style="height:22px;font-size:10.5px">E-STOP</span></div></div>
+    <div class="shell">
+      <div class="side"><div>🏠 대시보드</div><div>🤖 로봇</div><div>📷 카메라</div><div>🧊 가상환경</div><div class="on">🕹 직접 조종</div><div>⏺ 수집</div><div>📈 학습</div><div>▶ 추론</div><div>⚙ 설정</div></div>
+      <div class="main">
+        <div class="h1"><b>직접 조종</b><div class="tabs"><span class="on">세션</span><span>답안지</span><span>기록</span></div><span style="margin-left:auto" class="b sm">조작판 창 열기 ↗</span></div>
+        <div class="doors">
+          <span class="door"><span class="mute">외부 조종 문</span> <b>sim</b> — 시뮬 팔만</span>
+          <span class="door"><span class="mute">결정 모델</span> <b>키 있음</b> · 오늘 212 / 1,000</span>
+          <span class="door dimtx">설정에서 바꾼다 →</span>
+        </div>
+        <div class="sess">
+          <div class="head"><b>sim_follower1</b><span class="chip sim">시뮬</span><span class="mute">잡은 쪽</span><span>외부 에이전트 (piper-mcp)</span><span class="warn">● 가는 중 — 자세 열 2 / 3</span>
+            <span style="margin-left:auto;display:flex;gap:5px"><span class="b sm" style="background:#b45309">멈춤</span><span class="b sm">세션 닫기</span></span></div>
+          <div class="meter"><span class="mute">동작</span><div class="track"><span style="width:22%"></span></div><span class="mono">13 / 60</span></div>
+          <div class="meter"><span class="mute">시간</span><div class="track"><span style="width:37%"></span></div><span class="mono">3:41 / 10:00</span></div>
+          <div class="two">
+            <div style="display:flex;flex-direction:column;gap:5px">
+              <div class="cam"><svg viewBox="0 0 196 132" preserveAspectRatio="xMidYMid slice"><rect width="196" height="132" fill="#3d4248"/><rect x="30" y="40" width="36" height="27" fill="rgba(96,165,250,.16)" stroke="#60a5fa" stroke-width="2"/><circle cx="98" cy="126" r="13" fill="#1f2328"/><line x1="98" y1="118" x2="112" y2="60" stroke="#c8ccd1" stroke-width="7" stroke-linecap="round"/><rect x="108" y="44" width="4" height="13" fill="#e5e7eb"/><rect x="120" y="44" width="4" height="13" fill="#e5e7eb"/><rect x="113" y="35" width="7" height="11" fill="#dc2626"/></svg><span class="nm">top</span><span class="age">0.03초 전</span></div>
+              <div class="mute" style="font-size:10px">wrist · front 는 눌러서 바꾼다</div>
+            </div>
+            <div class="card log">
+              <span class="dimtx">14:02:19</span><span>move path×3</span><span class="warn">가는 중 2 / 3</span>
+              <span class="dimtx">14:02:11</span><span>look top,wrist</span><span class="ok">✓</span>
+              <span class="dimtx">14:02:05</span><span>move x 468 y −40</span><span class="bad">✗ out_of_box — x 468 &gt; 450</span>
+              <span class="dimtx">14:01:58</span><span>move path×2</span><span class="ok">✓ 2 / 2 · 오차 1.4mm</span>
+              <span class="dimtx">14:01:49</span><span>move gripper 0</span><span class="ok">✓ 벌림 31mm · 쥠</span>
+              <span class="dimtx">14:01:40</span><span>move dz −60</span><span class="bad">✗ floor — 바닥 아래</span>
+              <span class="dimtx">14:01:33</span><span>start</span><span class="ok">✓ 지금 자세에서 출발</span>
+            </div>
+          </div>
+          <div class="mute" style="margin-top:7px">이 세션 — 거절 2 (상자 밖 1 · 바닥 1) · 허공 쥐기 0 · 멈춤 0</div>
+        </div>
+        <div class="wait">
+          <div class="head" style="display:flex;gap:7px;align-items:center;flex-wrap:wrap"><b>can0</b><span class="chip real">실기</span><span class="mute">잡은 쪽</span><span>외부 에이전트 (piper-mcp)</span><span class="warn">○ 대기 — 허락 전에는 안 움직입니다</span>
+            <span style="margin-left:auto;display:flex;gap:5px"><span class="b sm go">허락</span><span class="b sm">거절</span></span></div>
+          <div class="mute" style="margin-top:4px">허락은 이 세션이 끝나면 같이 끝납니다. 조작판을 연 브라우저와 외부 토큰으로는 못 누릅니다. <span class="chip">4단계</span></div>
+        </div>
+      </div>
+    </div>
+  </div></div>
+  <p class="cap">1단계의 에이전트는 화면 없이 팔을 움직인다. 이 페이지가 없으면 사람이 볼 수 있는 것은 팔과 E-stop 뿐이다. [멈춤]은 3단계부터 생기고 그 전에는 [세션 닫기]와 E-stop 으로 세운다. 아래 노란 칸은 실물이 열린 뒤(4단계)의 모습이다.</p>
+</div>
+
+<!-- ───────── 그림 5 ───────── -->
+<div class="fig">
+  <div class="ttl">그림 5. 직접 조종 페이지 · 답안지 <small>LLM 이 쓴 것과 결정 모델이 고른 것을 나란히 — 값은 예시</small></div>
+  <div class="scroll"><div class="mock">
+    <div class="main" style="background:#171717">
+      <div class="h1"><b>직접 조종</b><div class="tabs"><span>세션</span><span class="on">답안지</span><span>기록</span></div>
+        <span style="margin-left:auto;display:flex;gap:5px"><span class="b sm" style="background:#b45309">멈춤</span></span></div>
+      <div class="phase">
+        <span class="ph"><span class="mute">답안지 1</span> 큐브 위로 · <span class="warn">확신 부족으로 끝남</span> · 3걸음</span><span class="dimtx">→ LLM 이 고쳐 씀 →</span>
+        <span class="ph on"><span class="mute">답안지 2</span> 큐브 위로 · <b>진행 2 / 15</b></span><span class="dimtx">→ 다음은 LLM 이 쓴다</span>
+      </div>
+      <div class="sess">
+        <div class="head"><b>답안지 2</b><span class="mute">쓴 쪽</span><span>외부 에이전트 (piper-mcp)</span><span class="chip">top</span><span class="chip">wrist</span><span class="chip">확신 0.67 이상</span><span class="chip">15걸음까지</span></div>
+        <div class="q">`top` is the view from above, `wrist` is the gripper camera. The gripper must end directly above the red cube. Which one move brings it closer?</div>
+        <table class="opts">
+          <tr><th style="width:62px">선택지</th><th>결정 모델이 읽는 설명</th><th style="width:88px">묶인 걸음</th><th style="width:150px">이번 고르기</th></tr>
+          <tr class="pick"><td class="mono"><b>forward</b></td><td>the cube is farther from the robot base than the gripper</td><td class="mono">앞 20mm</td><td><div class="p"><div class="track"><span style="width:81%"></span></div><span class="mono">0.81</span></div></td></tr>
+          <tr><td class="mono">left</td><td class="mute">the cube is to the left of the gripper</td><td class="mono mute">왼쪽 20mm</td><td><div class="p"><div class="track o"><span style="width:9%"></span></div><span class="mono mute">0.09</span></div></td></tr>
+          <tr><td class="mono">above</td><td class="mute">the gripper is directly above the cube</td><td class="mono mute">끝</td><td><div class="p"><div class="track o"><span style="width:5%"></span></div><span class="mono mute">0.05</span></div></td></tr>
+          <tr><td class="mono">right</td><td class="mute">the cube is to the right of the gripper</td><td class="mono mute">오른쪽 20mm</td><td><div class="p"><div class="track o"><span style="width:3%"></span></div><span class="mono mute">0.03</span></div></td></tr>
+          <tr><td class="mono">back</td><td class="mute">the cube is nearer to the robot base than the gripper</td><td class="mono mute">뒤 20mm</td><td><div class="p"><div class="track o"><span style="width:2%"></span></div><span class="mono mute">0.02</span></div></td></tr>
+        </table>
+        <div style="margin-top:6px"><span class="ok">확신 0.76 — 0.67 을 넘어 갔다</span> <span class="mute">· 0.19초 · 물은 순서(섞음): right, above, forward, left, back</span></div>
+        <div class="mute" style="margin-top:3px">끝낼 때 한 번 더 묻는다: <span class="mono">In `wrist`, is the red cube centered between the two fingers?</span></div>
+      </div>
+      <div class="sec" style="margin:9px 0 0">걸음 — 고른 이름과 확신</div>
+      <div class="steps">
+        <div class="st"><span class="dimtx">1 · 1</span><b>forward</b>0.80</div>
+        <div class="st"><span class="dimtx">1 · 2</span><b>forward</b>0.74</div>
+        <div class="st"><span class="dimtx">1 · 3</span><b>left</b>0.69</div>
+        <div class="st un"><span class="warn">1 · 4 안 움직임</span><b>—</b>0.41</div>
+        <div style="align-self:center" class="dimtx">│</div>
+        <div class="st"><span class="dimtx">2 · 1</span><b>right</b>0.79</div>
+        <div class="st now"><span style="color:#93c5fd">2 · 2 지금</span><b>forward</b>0.76</div>
+      </div>
+      <div class="note">걸음마다 사진 2장(top · wrist)이 TypeSafe 로 나갑니다 — 이 세션 12장 · 범위: 시뮬 화면만</div>
+    </div>
+  </div></div>
+  <p class="cap"><b>멈춤 — 12-22 에 관문 J0 를 못 넘었다(기획 §7-1). 이 탭은 만들지 않는다.</b> 확률은 선택지마다, 확신은 그중 가장 큰 것으로 셈한 값 하나다. 확신이 모자란 걸음은 팔이 안 움직이고 답안지가 LLM 에게 돌아간다.</p>
+</div>
+
+<!-- ───────── 그림 6 ───────── -->
+<div class="fig" style="margin-bottom:6px">
+  <div class="ttl">그림 6. 설정 → 에이전트 <small>문과 키 · §4-6 · §6</small></div>
+  <div class="scroll"><div class="mock">
+    <div class="set">
+      <div class="card">
+        <h6>외부 조종 문</h6>
+        <div class="tri"><div>꺼짐<br><span class="dimtx">기본</span></div><div class="on">시뮬<br>sim 팔만</div><div class="lock">실물<br>4단계</div></div>
+        <div class="mute">환경변수 <span class="mono">PIPER_EXT_MOTION</span> 으로 바꾼다. 이 화면은 보여 주기만 한다.</div>
+        <div style="margin-top:7px;display:grid;grid-template-columns:auto 1fr;gap:3px 8px">
+          <span class="ok">✓</span><span>게이트웨이 쪽 열쇠 — sim</span>
+          <span class="mute">○</span><span class="mute">에이전트 쪽 열쇠 — <span class="mono">piper-mcp --motion</span> 으로 붙으면 켜진다</span>
+        </div>
+      </div>
+      <div class="card">
+        <h6>결정 모델 <span class="mute" style="font-weight:400">— 답안지</span></h6>
+        <div style="display:flex;gap:5px;align-items:center"><span class="field">●●●●●●●●●●●● 4f2a</span><span class="b sm">지우기</span></div>
+        <div style="margin-top:6px">오늘 호출 <b>212</b> / 1,000</div>
+        <div class="tri" style="grid-template-columns:1fr 1fr"><div class="on">시뮬 화면만</div><div class="lock">실물 카메라 · 4단계</div></div>
+        <div class="note" style="margin-top:6px">켜면 걸음마다 카메라 사진이 TypeSafe 로 나갑니다.</div>
+      </div>
+    </div>
+  </div></div>
+  <p class="cap">문을 화면에서 못 바꾸게 그렸다. 바꿀 수 있으면 화면을 누르는 모델도 바꿀 수 있다.</p>
+</div>
+
+</body>
+</html>

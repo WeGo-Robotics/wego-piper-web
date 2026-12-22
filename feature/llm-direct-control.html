@@ -1,0 +1,1986 @@
+<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>범용 LLM 직접 조종 — 기획</title><style>
+:root {
+  --background: #f9f9f9; --foreground: #191919; --muted-foreground: #666666; --card: #ffffff; --secondary: #f0f0f0;
+  --border: #e2e2e2; --ring: #257de0; --primary: #1f6fd0; --primary-foreground: #ffffff; --code-background: #efefef;
+  --popover: #ffffff; --popover-foreground: #191919; --destructive: #dc3c3d; --success: #0aac23; --warning: #b97a00;
+  --chart-1: #257de0; --chart-2: #f47230; --radius: 10px;
+  --font-sans: system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans CJK KR", "Malgun Gothic", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Noto Sans Mono CJK KR", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0b0b0b; --foreground: #efefef; --muted-foreground: #9c9c9c; --card: #191919; --secondary: #262626;
+    --border: #303030; --ring: #338ced; --primary: #5aa5f2; --primary-foreground: #0b0b0b; --code-background: #262626;
+    --popover: #262626; --popover-foreground: #efefef; --destructive: #eb6263; --success: #0aac23; --warning: #fbb315;
+    --chart-1: #338ced; --chart-2: #e76624;
+  }
+}
+html { background: var(--background); }
+body { max-width: 860px; margin: 0 auto; padding: 32px 20px 72px; }
+.snap { font-size: 12px; color: var(--muted-foreground); margin: -6px 0 12px; }
+
+:root { --line: var(--border); }
+body { font-family: var(--font-sans); font-size: 14px; line-height: 1.65; color: var(--foreground); }
+h1 { font-size: 22px; line-height: 1.35; margin: 0 0 12px; text-wrap: balance; }
+h3 { font-size: 15px; margin: 22px 0 8px; }
+p { margin: 8px 0; }
+a { color: var(--primary); text-underline-offset: 2px; }
+code { font-family: var(--font-mono); font-size: 12px; background: var(--code-background); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+strong { font-weight: 650; }
+ul, ol { padding-left: 20px; margin: 8px 0; }
+li { margin: 4px 0; }
+figure { margin: 0; }
+pre { background: var(--code-background); border-radius: var(--radius); padding: 12px 14px; overflow-x: auto; margin: 10px 0 14px; line-height: 1.5; }
+pre code { background: none; padding: 0; font-size: 11.5px; overflow-wrap: normal; white-space: pre; }
+
+.lead > p:not(.snap):first-of-type, .lead > .snap + p { display: inline-block; font-size: 12.5px; color: var(--muted-foreground); background: var(--secondary); border-radius: var(--radius); padding: 8px 12px; margin: 0 0 6px; }
+.lead ol { list-style: none; padding: 0; margin: 14px 0 6px; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; counter-reset: c; }
+.lead ol li { counter-increment: c; margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px 14px 44px; position: relative; font-size: 13px; }
+.lead ol li::before { content: counter(c); position: absolute; left: 14px; top: 14px; width: 20px; height: 20px; border-radius: 50%; background: var(--primary); color: var(--primary-foreground); font-size: 12px; font-weight: 700; display: grid; place-items: center; }
+.lead ol li strong:first-child { display: block; margin-bottom: 2px; font-size: 13.5px; }
+
+details { border-top: 1px solid var(--line); }
+details:last-of-type { border-bottom: 1px solid var(--line); }
+summary { cursor: pointer; list-style: none; padding: 13px 0; font-size: 16px; font-weight: 650; display: flex; align-items: center; gap: 10px; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: "›"; display: inline-block; width: 14px; color: var(--muted-foreground); transition: transform .15s; font-weight: 400; }
+details[open] > summary::before { transform: rotate(90deg); }
+summary .n { font-family: var(--font-mono); font-size: 12px; color: var(--muted-foreground); min-width: 22px; }
+summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
+.body { padding: 0 0 18px 24px; }
+@media (max-width: 520px) { .body { padding-left: 0; } }
+
+.tw { overflow-x: auto; margin: 10px 0 14px; border: 1px solid var(--line); border-radius: var(--radius); }
+table { border-collapse: collapse; width: 100%; font-size: 12.5px; line-height: 1.55; }
+table.wide { min-width: 640px; }
+th { text-align: left; font-weight: 650; font-size: 12px; color: var(--muted-foreground); background: var(--secondary); padding: 8px 10px; white-space: nowrap; }
+td { padding: 8px 10px; vertical-align: top; border-top: 1px solid var(--line); }
+td:first-child { font-weight: 600; min-width: 72px; }
+table.num td:first-child, table.num th:first-child { width: 28px; min-width: 0; text-align: center; font-family: var(--font-mono); font-weight: 500; color: var(--muted-foreground); }
+table.num td:nth-child(2) { font-weight: 600; }
+.todo { list-style: none; padding-left: 0; }
+.todo li { padding-left: 24px; position: relative; }
+.todo li::before { content: ""; position: absolute; left: 2px; top: 5px; width: 12px; height: 12px; border: 1.5px solid var(--muted-foreground); border-radius: 3px; }
+
+.fig { margin: 14px 0 18px; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+.fig figcaption b { display: block; font-size: 13.5px; }
+.fig figcaption span { color: var(--muted-foreground); font-size: 12px; }
+.fig .note { font-size: 11.5px; color: var(--muted-foreground); margin: 12px 0 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 11.5px; color: var(--muted-foreground); margin-top: 10px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: none; }
+.sw.round { border-radius: 50%; }
+.s1 { background: var(--chart-1); } .s2 { background: var(--chart-2); }
+
+.ch { margin-top: 12px; --lw: 196px; padding-right: 26px; }
+.ch.narrow { --lw: 112px; }
+.r, .ax { display: grid; grid-template-columns: var(--lw) 1fr; gap: 10px; align-items: center; }
+.r { min-height: 26px; border-radius: 4px; outline: none; }
+.r[data-tip]:hover .pl, .r[data-tip]:focus-visible .pl { background-color: var(--secondary); }
+.r .rl { font-size: 12px; text-align: right; line-height: 1.3; }
+.r .pl { position: relative; height: 26px; border-right: 1px solid var(--line);
+  background-image: linear-gradient(to right, var(--line) 1px, transparent 1px); background-size: var(--step, 25%) 100%; }
+.r.tall .pl { height: 30px; }
+.gh { font-size: 11px; color: var(--muted-foreground); margin: 10px 0 2px; padding-left: calc(var(--lw) + 10px); }
+.gh:first-child { margin-top: 0; }
+.dot { position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%; transform: translate(-50%, -50%); box-shadow: 0 0 0 2px var(--card); }
+.rng { position: absolute; top: 50%; height: 10px; border-radius: 5px; transform: translateY(-50%); min-width: 10px; }
+.bar { position: absolute; left: 0; top: 50%; height: 14px; transform: translateY(-50%); border-radius: 0 4px 4px 0; }
+.v { position: absolute; top: 50%; transform: translateY(-50%); font-size: 11.5px; white-space: nowrap; padding-left: 10px; font-variant-numeric: tabular-nums; }
+.v.l { transform: translate(-100%, -50%); padding: 0 10px 0 0; }
+.ax .pl { position: relative; height: 20px; }
+.ax .pl span { position: absolute; top: 4px; transform: translateX(-50%); font-size: 11px; color: var(--muted-foreground); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 8px 22px; margin-top: 6px; }
+.ct { font-size: 12px; font-weight: 650; margin: 12px 0 0; }
+.ct span { font-weight: 400; color: var(--muted-foreground); margin-left: 4px; }
+@media (max-width: 520px) {
+  .r, .ax { grid-template-columns: 1fr; gap: 0; } .r .rl { text-align: left; } .r { margin-bottom: 6px; }
+  .ax > span:first-child { display: none; } .gh { padding-left: 0; }
+}
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 12px; }
+.tile { background: var(--background); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; }
+.tile .tl { font-size: 11.5px; color: var(--muted-foreground); line-height: 1.35; min-height: 31px; }
+.tile b { font-size: 21px; font-weight: 650; line-height: 1.3; }
+.tile .ts { font-size: 10.5px; color: var(--muted-foreground); font-family: var(--font-mono); }
+
+.flow { margin-top: 12px; font-size: 12.5px; }
+.lane { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.tag { font-size: 11.5px; font-weight: 650; color: var(--muted-foreground); width: 74px; flex: none; }
+.chain { display: flex; align-items: stretch; gap: 6px; flex-wrap: wrap; }
+.chain i, .road .ar { align-self: center; width: 14px; height: 1px; background: var(--muted-foreground); position: relative; flex: none; }
+.chain i::after, .road .ar::after { content: ""; position: absolute; right: 0; top: -3px; border: solid var(--muted-foreground); border-width: 0 1px 1px 0; padding: 3px; transform: rotate(-45deg); }
+.node { border: 1px solid var(--line); background: var(--background); border-radius: 8px; padding: 6px 10px; display: flex; flex-direction: column; justify-content: center; }
+.node small { color: var(--muted-foreground); font-size: 11px; }
+.node code, .key code, .st code { background: none; padding: 0; }
+.node.new { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+.join { color: var(--muted-foreground); font-size: 11.5px; margin: 10px 0; }
+
+.zone { position: absolute; top: 4px; bottom: 4px; background: var(--chart-1); opacity: .13; border-radius: 4px; }
+.dia { position: absolute; top: 50%; width: 9px; height: 9px; border: 2px solid var(--foreground); background: var(--card); transform: translate(-50%, -50%) rotate(45deg); }
+.xm { position: absolute; top: 50%; transform: translate(-50%, -50%); color: var(--destructive); font-style: normal; font-weight: 700; font-size: 13px; }
+.sw.dia-k { border: 2px solid var(--foreground); background: none; transform: rotate(45deg); width: 7px; height: 7px; }
+.sw.zone-k { background: var(--chart-1); opacity: .25; width: 18px; }
+.r.verdict { min-height: 0; margin: -2px 0 8px; }
+.vd { font-size: 11.5px; color: var(--muted-foreground); }
+.vd b { display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; font-size: 9px; color: #fff; margin-right: 4px; vertical-align: 1px; }
+.vd.ok b { background: var(--success); } .vd.no b { background: var(--destructive); }
+
+.pilot { display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; margin-top: 12px; padding: 12px; background: var(--background); border: 1px solid var(--line); border-radius: 10px; }
+@media (max-width: 560px) { .pilot { grid-template-columns: 1fr; } }
+.cams { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-content: start; }
+.cam { position: relative; aspect-ratio: 16 / 10; border-radius: 6px; overflow: hidden; background: var(--secondary); border: 1px solid var(--line); }
+.cam svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.cam .tb { fill: var(--muted-foreground); opacity: .16; } .cam .bin { fill: none; stroke: var(--muted-foreground); stroke-width: 2; }
+.cam .cube { fill: var(--primary); } .cam .grp { fill: var(--muted-foreground); opacity: .7; }
+.cam .cl, .cam .age { position: absolute; left: 6px; font-size: 10.5px; line-height: 1.3; background: var(--background); border-radius: 4px; padding: 1px 5px; }
+.cam .cl { top: 5px; font-weight: 650; } .cam .age { bottom: 5px; color: var(--muted-foreground); font-family: var(--font-mono); font-size: 10px; }
+.cam.empty { border-style: dashed; background: none; } .cam.empty .cl { background: none; color: var(--muted-foreground); font-weight: 400; }
+.ctl { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-content: start; position: relative; }
+.grp-box { grid-column: span 2; } .grp-box.half { grid-column: span 1; }
+.grp-box h5 { margin: 0 0 4px; font-size: 10.5px; font-weight: 650; color: var(--muted-foreground); }
+.g3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; } .g2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.btn { font-size: 11px; text-align: center; padding: 5px 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); white-space: nowrap; }
+.btn.sel { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); font-weight: 650; }
+.stops { grid-column: span 2; display: grid; grid-template-columns: 1fr auto 1fr; gap: 6px; align-items: center; }
+.btn.halt { font-weight: 650; padding: 7px 2px; border-color: var(--foreground); }
+.btn.estop { font-weight: 700; padding: 7px 2px; background: var(--destructive); border-color: var(--destructive); color: #fff; }
+.status { grid-column: span 2; position: relative; font-size: 10.5px; line-height: 1.5; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; font-family: var(--font-mono); }
+.status b { font-family: var(--font-sans); font-weight: 650; margin-right: 4px; } .status .moving { color: var(--muted-foreground); }
+.pin { font-style: normal; display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--foreground); color: var(--background); font-size: 10px; font-weight: 700; font-family: var(--font-sans); }
+.cam .pin, .status .pin { position: absolute; right: 5px; top: 5px; } .pin.in { vertical-align: 1px; margin-left: 3px; }
+.pins { margin: 12px 0 0; padding: 0; list-style: none; counter-reset: p; font-size: 12px; display: grid; gap: 4px; }
+.pins li { counter-increment: p; margin: 0; padding-left: 24px; position: relative; }
+.pins li::before { content: counter(p); position: absolute; left: 0; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--foreground); color: var(--background); font-size: 10px; font-weight: 700; display: grid; place-items: center; }
+
+.layers { display: grid; grid-template-columns: 1fr 190px; gap: 14px; margin-top: 12px; }
+@media (max-width: 600px) { .layers { grid-template-columns: 1fr; } }
+.ly { border: 1px solid var(--line); background: var(--background); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; }
+.ly.src { display: flex; gap: 8px; align-items: baseline; border-style: dashed; background: none; } .ly small, .rail small { color: var(--muted-foreground); font-size: 11.5px; }
+.ly.new { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+.lh { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: baseline; } .back { font-size: 11.5px; color: var(--muted-foreground); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--secondary); border: 1px solid transparent; display: inline-block; }
+.chip.later { background: none; border: 1px dashed var(--muted-foreground); color: var(--muted-foreground); }
+.chip.k { width: 22px; height: 12px; padding: 0; border-color: var(--line); }
+.dn { width: 1px; height: 12px; background: var(--muted-foreground); margin: 0 auto; position: relative; }
+.dn::after { content: ""; position: absolute; left: -3px; bottom: 0; border: solid var(--muted-foreground); border-width: 0 1px 1px 0; padding: 3px; transform: rotate(45deg); }
+.rail { border-left: 2px solid var(--destructive); padding: 4px 0 4px 12px; font-size: 12.5px; display: flex; flex-direction: column; align-self: stretch; justify-content: center; }
+@media (max-width: 600px) { .rail { border-left: 0; border-top: 2px solid var(--destructive); padding: 10px 0 0; } }
+
+.ws svg { width: 100%; height: auto; display: block; margin-top: 4px; }
+.ws .fl { stroke: var(--muted-foreground); stroke-width: 3; } .ws .arr { stroke: var(--muted-foreground); stroke-width: 3; }
+.ws .box { fill: var(--chart-1); fill-opacity: .08; stroke: var(--chart-1); stroke-width: 4; }
+.ws .base { fill: var(--muted-foreground); } .ws .pt { fill: var(--foreground); }
+.ws .capS { fill: none; stroke: var(--foreground); stroke-width: 3; stroke-dasharray: 12 8; }
+.ws .capR { fill: var(--foreground); fill-opacity: .12; stroke: var(--foreground); stroke-width: 3; }
+.ws .t { font-size: 27px; fill: var(--foreground); font-family: var(--font-sans); } .ws .t.m { fill: var(--muted-foreground); font-size: 25px; }
+.sw.boxk { background: none; border: 2px solid var(--chart-1); } .sw.capSk { background: none; border: 1.5px dashed var(--foreground); border-radius: 50%; }
+.sw.capRk { background: none; border: 1.5px solid var(--foreground); border-radius: 50%; }
+
+.keys { display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px; margin-top: 12px; }
+.key { box-sizing: border-box; flex: 1 1 170px; border: 1px solid var(--line); background: var(--background); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.key small { color: var(--muted-foreground); font-size: 11px; } .key > code { font-size: 13px; font-weight: 650; } .key > span { color: var(--muted-foreground); font-size: 11.5px; }
+.key.wide { flex: 1.6 1 250px; }
+.key.out { flex: 0 1 150px; border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); justify-content: center; } .key .big { color: var(--foreground); font-weight: 650; font-size: 13.5px; }
+.op { align-self: center; color: var(--muted-foreground); font-weight: 400; font-size: 16px; }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin-top: 4px; }
+.seg span { font-size: 10.5px; padding: 4px 6px; color: var(--muted-foreground); border-left: 1px solid var(--line); display: flex; flex-direction: column; line-height: 1.35; }
+.seg span:first-child { border-left: 0; } .seg b { font-family: var(--font-mono); font-size: 11.5px; color: var(--foreground); } .seg .on { background: var(--secondary); }
+
+.road { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.road.b { margin-top: 10px; } .turn { font-size: 11.5px; color: var(--muted-foreground); } .turn.wide { flex-basis: 100%; }
+.par { display: grid; gap: 6px; }
+.st { border: 1px solid var(--line); background: var(--background); border-radius: 8px; padding: 8px 10px 8px 34px; position: relative; font-size: 12.5px; display: flex; flex-direction: column; max-width: 172px; }
+.st em { position: absolute; left: 9px; top: 9px; width: 18px; height: 18px; border-radius: 50%; background: var(--primary); color: var(--primary-foreground); font-style: normal; font-size: 11px; font-weight: 700; display: grid; place-items: center; }
+.st small, .gate small { color: var(--muted-foreground); font-size: 11px; line-height: 1.4; }
+.st.dim em { background: var(--muted-foreground); }
+.st.j { padding-left: 40px; } .st.j em { width: 24px; border-radius: 9px; background: var(--chart-2); color: #fff; font-size: 10px; }
+.gate { border: 1.5px dashed var(--warning); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; display: flex; flex-direction: column; text-align: center; }
+
+.sheet { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 18px; margin-top: 12px; }
+.sheet .paper { grid-column: 1 / -1; grid-row: 2; }
+@media (max-width: 520px) { .sheet { grid-template-columns: 1fr; } .sheet .paper { grid-row: auto; } }
+.who { display: flex; flex-direction: column; gap: 2px; font-size: 12px; } .who small { font-size: 11px; color: var(--muted-foreground); }
+.who b { font-size: 14px; } .who span { color: var(--muted-foreground); font-size: 11.5px; line-height: 1.45; }
+.paper { background: var(--background); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font-size: 11.5px; }
+.paper .q { font-size: 12px; line-height: 1.45; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.paper .q small { display: block; font-family: var(--font-mono); font-size: 10.5px; color: var(--muted-foreground); }
+.oh, .opt { display: grid; grid-template-columns: 62px 1fr 54px 90px 30px; gap: 10px; align-items: center; }
+@media (max-width: 520px) { .oh, .opt { grid-template-columns: 54px 1fr 46px 40px 28px; gap: 6px; } }
+.oh { font-size: 10.5px; color: var(--muted-foreground); padding: 6px 4px 2px; } .oh span:last-child { grid-column: span 2; }
+.opt { padding: 4px; border-radius: 6px; outline: none; } .opt:hover, .opt:focus-visible { background: var(--secondary); }
+.opt code { background: none; padding: 0; font-weight: 600; } .opt .says { color: var(--muted-foreground); line-height: 1.35; }
+.opt .mv { font-family: var(--font-mono); font-size: 10.5px; white-space: nowrap; }
+.opt .pb { height: 8px; background: var(--secondary); border-radius: 0 4px 4px 0; overflow: hidden; } .opt .pb i { display: block; height: 100%; background: var(--chart-1); border-radius: 0 4px 4px 0; }
+.opt .pv { font-variant-numeric: tabular-nums; text-align: right; }
+.opt.pick { box-shadow: inset 0 0 0 1px var(--primary); } .opt.pick .pv { font-weight: 700; }
+.paper .pf { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--muted-foreground); }
+.paper .pf b { color: var(--foreground); }
+.loop { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; margin-top: 12px; font-size: 12px; }
+.loop i { align-self: center; width: 14px; height: 1px; background: var(--muted-foreground); position: relative; flex: none; }
+.loop i::after { content: ""; position: absolute; right: 0; top: -3px; border: solid var(--muted-foreground); border-width: 0 1px 1px 0; padding: 3px; transform: rotate(-45deg); }
+.tip { position: fixed; z-index: 10; pointer-events: none; background: var(--popover); color: var(--popover-foreground); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; font-size: 11.5px; max-width: 260px; box-shadow: 0 4px 14px rgb(0 0 0 / .14); display: none; }
+</style></head><body><div class="lead"><h1>범용 LLM 직접 조종 — 목표 자세를 받아 한 걸음씩 가는 가상 리더</h1><p class="snap">그림을 넣은 사본 — 2026-12-22 기준. 정본은 <a href="llm-direct-control.md">llm-direct-control.md</a> 이고, 그쪽이 바뀌면 이 사본은 낡는다.</p>
+<p>상태: ◐ <strong>1단계 ☑ · 3단계 ◐ (2026-12-22)</strong> — 시뮬 팔을 Claude Code 가 도구로(§8-1), 화면만 보는 모델이 조작판의 클릭으로(§8-2)
+움직인다. 남은 것은 Skydive 로 5회와 2단계(측정)다. 기획은 2026-12-21, 결정 열둘 확정(§10), 남은 것은 §11. 같은 날 Skydive 를 원문으로 다시 읽어
+보강했다(§1-1, 그에 따른 설계는 §4-1 &quot;가는 중에 온 걸음&quot;·§4-4). 영상 네 편이 인용한 논문도 읽어 한 번 더 보강했다(§1-3,
+그에 따른 설계는 §4-1 &quot;여러 걸음을 한 번에&quot;·§4-3·§7). 셋째 갈래 <strong>답안지</strong>를 더했다 — LLM 이 고를 걸음을 적고 결정
+모델(Jev)이 고른다(§1-4·§4-5, 단계는 §8 의 J0~J2, 정한 것은 §10-10~12). <strong>12-22 에 관문 J0 를 쟀고 못 넘었다 —
+답안지 갈래는 여기서 멈춘다(§7-1).</strong> 나머지 두 갈래와 1단계는 그대로다. 화면 초안을 그리다가 <strong>지켜보는 화면</strong>이
+빠진 것을 찾아 더했다(§4-6, 조작판에 더한 것은 §4-4, 정한 것은 §10-4~6). 모델이 무엇을 부를지 아는 길도 적었다(§6-1,
+정한 것은 §10-7~9).</p>
+<p>화면 초안: <a href="llm-direct-control-ui.html">llm-direct-control-ui.html</a> — 조작판·상태 여섯·지켜보는 화면·답안지·설정 카드. 그림 속
+숫자는 예시다. 화면의 정본도 이 문서다(§4-4·§4-6).</p>
+<p>Claude·GPT 같은 범용 모델이 로봇 전용 학습 없이 팔을 움직이는 사례가 2026년 하반기에 잇따랐다. 우리도 그런 모델을
+붙일 수 있게 한다. 먼저 결론 넷.</p>
+<ol>
+<li><strong>게이트웨이는 LLM 을 모른다.</strong> 생기는 것은 범용 하나 — 목표 자세를 받아 속도 제한을 걸고 걸어가는 가상 리더
+(<strong>목표 리더</strong>)다. 웹 리더·자세 리더의 셋째 동생이고, 팔은 지금처럼 릴레이와 <code>filter_goal</code> 이 움직인다.</li>
+<li><strong>모델은 30Hz 루프에 들어오지 않는다.</strong> 모델이 시키는 것은 걸음이고, 걸음을 가는 것은 목표 리더다. 도구 호출형은
+팔이 선 뒤에 다시 보고, 화면 조작형은 가는 중에도 본다 — 그래도 시키는 것은 걸음이다(§1-1). 모델이 느리거나
+죽어도 팔은 서 있을 뿐이다. <a href="llm-integration.md">llm-integration</a> 원칙 2(&quot;제어 루프에는 절대 안 들어간다&quot;)는 그대로다.</li>
+<li><strong>두 방식이 같은 경로를 쓴다.</strong> 도구 호출형(MCP)과 화면 조작형(조작판 페이지)은 입구만 다르다. 셋째 갈래인
+<strong>답안지</strong>(§4-5)도 같은 경로다 — LLM 이 걸음을 하나씩 시키는 대신 고를 걸음들을 적어 주고, 고르는 일은 빠른 결정
+모델이 한다.</li>
+<li><strong>시뮬에서 재고 나서 실물을 연다.</strong> 같은 팔(Piper)로 한 외부 실험이 하드웨어 손상으로 중단됐다. 실물은 4단계이고
+그 문은 숫자를 본 뒤 다시 정한다.</li>
+</ol>
+</div>
+<details open><summary><span class="n">1</span><span>확인한 사실</span></summary><div class="body"><p>2026-12-20 열람(Skydive 는 12-21 에 다시). &quot;2차&quot; 는 원문을 확인하지 못한 것이다.</p>
+<div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>방식</th>
+<th>모델이 하는 일</th>
+<th>결과</th>
+<th>출처</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>화면 조작형</strong> — OpenAI Skydive(12-14 출시, 데스크톱 화면을 영상으로 계속 보면서 클릭하는 기능)를 Tutor Intelligence 등이 로봇에 붙임</td>
+<td>카메라 4개와 이동·회전·그리퍼 버튼이 있는 웹 조작판을 보고 버튼을 누른다. 한 번에 40mm. 모델용 제어 코드는 없다</td>
+<td>블록을 상자에 넣기, 첫 시도 66초. 시연자: &quot;영상을 받아 화면 조작을 5Hz 로 낼 수 있으면 아마 로봇을 조종할 수 있다&quot;. 힘 제어·정밀 작업에는 안 맞는다</td>
+<td>기능은 원문, 시연은 2차 — §1-1</td>
+</tr>
+<tr>
+<td><strong>도구 호출형</strong> — 논문 넷</td>
+<td><code>move_to(x, y, z, yaw, pitch, roll, 그리퍼)</code> 를 팔마다. IK·한계 검사는 하네스. 입력은 카메라 3대(손목 둘 + 위)와 관절 상태</td>
+<td>아래</td>
+<td>원문</td>
+</tr>
+</tbody>
+</table></div>
+<h3>1-1. Skydive — 무엇이 &quot;실시간&quot; 인가</h3>
+<p>OpenAI 의 글과 도움말이 말하는 것(원문).</p>
+<div class="tw"><table class="">
+<thead>
+<tr>
+<th>항목</th>
+<th>내용</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>보는 법</td>
+<td>스크린샷을 청하는 루프가 아니다. 데스크톱 전체의 <strong>영상을 계속</strong> 보내고, 동작이 실행되는 동안에도 모델이 화면을 본다. 음성은 오디오 토큰으로 바로 들어간다</td>
+</tr>
+<tr>
+<td>하는 일</td>
+<td>자기 커서로 클릭·타자·앱 이동. 끌기·스크롤·누르고 있기는 적혀 있지 않다</td>
+</tr>
+<tr>
+<td>빠르기</td>
+<td>&quot;새 정보를 보고 클릭하기까지&quot; 가 종전 컴퓨터 조작의 17배(기본)·26배(가장 빠른 단계). OSWorld 2.1 은 과제당 11분 → 약 2분이고 정확도는 비슷하다. ms·Hz 숫자는 없다</td>
+</tr>
+<tr>
+<td>어디서</td>
+<td>ChatGPT 데스크톱 앱 안에서만 — macOS 26 이상(12-18 갱신 문단은 Windows 도 된다고 하나 본문과 어긋난다). Pro·Business Premium. <strong>API 가 없다</strong></td>
+</tr>
+<tr>
+<td>한도</td>
+<td>Pro 100 은 주 5시간(전부 여기 쓸 때). 가장 빠른 단계는 Pro 500 뿐. 한도의 절반을 쓰면 멈추고 계속할지 묻는다</td>
+</tr>
+<tr>
+<td>사람 개입</td>
+<td>사용자 입력이 우선이라 마우스를 움직이면 멈춘다. 단 &quot;일부 동작은 계속될 수 있다&quot;. 정지 버튼, Esc 두 번. 메시지 전송·영구 삭제 같은 동작 앞에서는 몇 초 멈추고 검토를 청한다</td>
+</tr>
+<tr>
+<td>자료</td>
+<td>영상·음성은 보관하지도 학습에 쓰지도 않는다고 적었다. 안전 검사에 걸리면 지시문, 화면의 글 요약, 동작 기록은 남길 수 있다</td>
+</tr>
+<tr>
+<td>로봇</td>
+<td>언급 없음. 모델 이름도 글에는 &quot;GPT-6 계열&quot; 뿐이다(2차 자료는 GPT-6.1 Terra 와 Astra 6.3 으로 갈린다)</td>
+</tr>
+</tbody>
+</table></div>
+<p>밖에서 잰 것(2차 — 한 사람의 시험과 역공학 글).</p>
+<div class="tw"><table class="">
+<thead>
+<tr>
+<th>잰 것</th>
+<th>값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>화면이 바뀐 뒤 첫 클릭까지</td>
+<td>약 0.5초(502ms)</td>
+</tr>
+<tr>
+<td>실제로 알아보는 화면</td>
+<td>영상은 30fps 로 가지만 초당 3~5장</td>
+</tr>
+<tr>
+<td>클릭 빈도</td>
+<td>최고 분당 300번(초당 5번, 가장 빠른 단계)</td>
+</tr>
+<tr>
+<td>말을 바꿨을 때</td>
+<td>&quot;A 눌러, 아니 B&quot; 에 15번 중 15번 A 를 먼저 눌렀다 — 이미 나간 동작은 못 거둔다</td>
+</tr>
+<tr>
+<td>같은 방식의 공개 구현</td>
+<td>반응이 1초를 넘는다(Gemini Live 는 영상이 1fps). 로컬 9B 모델로 5Hz 를 낸다는 구현은 GPU 19GB 를 쓴다(자기 측정)</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="fig"><figcaption><b>누가 어느 시간 눈금에 사는가</b><span>한 번 걸리는 시간, 로그 눈금 — 오른쪽으로 한 칸이 열 배</span></figcaption><div class="legend"><span><i class="sw s1"></i>게이트웨이·데몬</span><span><i class="sw s2"></i>모델</span></div><div class="ch" style="--step:25%"><div class="gh">게이트웨이·데몬 — 지금 있는 것과 계획값</div><div class="r" tabindex="0" data-tip="릴레이 한 틱 — 33ms (30Hz)"><span class="rl">릴레이 한 틱</span><div class="pl"><i class="dot s1" style="left:13.0%"></i><span class="v" style="left:13.0%">33ms</span></div></div><div class="r" tabindex="0" data-tip="robotd 관절 부하 읽기 — 50ms (20Hz)"><span class="rl">robotd 부하 읽기</span><div class="pl"><i class="dot s1" style="left:17.5%"></i><span class="v" style="left:17.5%">50ms</span></div></div><div class="r" tabindex="0" data-tip="robotd 명령 데드맨 — 500ms"><span class="rl">명령 데드맨</span><div class="pl"><i class="dot s1" style="left:42.5%"></i><span class="v" style="left:42.5%">0.5초</span></div></div><div class="r" tabindex="0" data-tip="목표 리더가 40mm 를 가는 시간 — 0.04m/s 로 1초 (계획값)"><span class="rl">40mm 한 걸음 (실물 속도, 계획)</span><div class="pl"><i class="dot s1" style="left:50.0%"></i><span class="v" style="left:50.0%">1초</span></div></div><div class="r" tabindex="0" data-tip="estopd — heartbeat 가 끊기면 2.5초 안에 SIGKILL (실측)"><span class="rl">heartbeat 끊김 → 정지</span><div class="pl"><i class="dot s1" style="left:59.9%"></i><span class="v" style="left:59.9%">2.5초</span></div></div><div class="gh">모델 — 결정 모델, Skydive, 도구 호출형</div><div class="r" tabindex="0" data-tip="Jev — 사진 두 장 + 질문 둘에 중앙값 189ms (이 기계 실측, 회차 판정 질문)"><span class="rl">결정 모델(Jev) 고르기 한 번</span><div class="pl"><i class="dot s2" style="left:31.9%"></i><span class="v" style="left:31.9%">0.19초</span></div></div><div class="r" tabindex="0" data-tip="Skydive 클릭 — 최고 분당 300번, 간격 0.2초 (2차)"><span class="rl">Skydive 클릭 간격 (최고)</span><div class="pl"><i class="dot s2" style="left:32.5%"></i><span class="v" style="left:32.5%">0.2초</span></div></div><div class="r" tabindex="0" data-tip="Skydive 실효 인식 — 초당 3~5장 (2차)"><span class="rl">Skydive 가 알아보는 화면 한 장</span><div class="pl"><i class="rng s2" style="left:32.5%;width:5.5%"></i><span class="v" style="left:38.1%">0.2~0.33초</span></div></div><div class="r" tabindex="0" data-tip="Skydive 반응 — 502ms (2차, 한 사람의 시험)"><span class="rl">Skydive 화면 변화 → 첫 클릭</span><div class="pl"><i class="dot s2" style="left:42.5%"></i><span class="v" style="left:42.5%">0.5초</span></div></div><div class="r" tabindex="0" data-tip="Gemini Live 기반 공개 구현 — 1.16~1.31초 (2차)"><span class="rl">같은 방식의 공개 구현</span><div class="pl"><i class="rng s2" style="left:51.6%;width:1.3%"></i><span class="v" style="left:52.9%">1.2~1.3초</span></div></div><div class="r" tabindex="0" data-tip="도구 호출형 — 하위 과제 하나에 약 1.1분 (arXiv 2610.25287)"><span class="rl">도구 호출형 하위 과제 하나</span><div class="pl"><i class="dot s2" style="left:95.5%"></i><span class="v l" style="left:95.5%">66초</span></div></div><div class="ax"><span></span><div class="pl"><span style="left:0.0%">10ms</span><span style="left:25.0%">100ms</span><span style="left:50.0%">1초</span><span style="left:75.0%">10초</span><span style="left:100.0%">100초</span></div></div></div><p class="note">모델 쪽에서 가장 빠른 것도 릴레이 한 틱의 여섯 배다. 모델은 루프 안이 아니라 조그 버튼 자리에 선다. 그리고 클릭 간격(0.2초)이 팔의 한 걸음(1초)보다 짧다 — 가는 중에 온 걸음의 규칙이 필요한 이유다(§4-1).</p></figure>
+<p>로봇에 붙인 시연들(전부 2차. 만든 쪽이 찍었고 한두 번 돌린 것이다 — 성공률을 낸 곳은 없다).</p>
+<div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>누가</th>
+<th>조작판</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tutor Intelligence (12-15, 양팔 로봇)</td>
+<td>카메라 4개(왼쪽 아래가 손목 시점), 이동·회전·그리퍼 버튼, 걸음 크기 40·50·100mm. 코딩 에이전트로 만든 페이지 하나. 지시는 음성 한마디</td>
+<td>블록을 상자에, 첫 시도 66초, 무편집 1배속. 모델이 걸음을 스스로 바꿨다고 한다 — 멀 때 100, 가까워지면 50, 놓기 전 40</td>
+</tr>
+<tr>
+<td>Runtime (팔 + 마커)</td>
+<td>—</td>
+<td>코끼리 윤곽 106초. 같은 회사의 추정으로 사람 원격조종 43~86초, 도구 호출형(GPT-6 Astra) 3.4~4.3분</td>
+</tr>
+<tr>
+<td>Tuesday Labs (다리 달린 가정용 로봇)</td>
+<td>보행·허리·양손 버튼, 걸음 2.5·5cm. 머리·양 손목·방 카메라</td>
+<td>쓰레기 분류. 영상은 20배속이고 물건을 여러 번 떨어뜨렸다</td>
+</tr>
+<tr>
+<td>Sharpa (다섯 손가락 손)</td>
+<td>Skydive 아래에 자체 제어기(&quot;System 0&quot;)</td>
+<td>볼트 세우기. 둘이 일을 어떻게 나눴는지는 안 밝혔다</td>
+</tr>
+<tr>
+<td>CloudChef · Most Robotic</td>
+<td>처음 보는 양팔·단팔 로봇</td>
+<td>선물 상자 포장, 칠판에 쓰기, 캔 옮기기. 틀린 동작을 스스로 고쳤다고 한다</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="fig"><figcaption><b>같은 과제를 세 가지 방법으로</b><span>팔에 마커를 쥐여 코끼리 윤곽 그리기 — 걸린 시간</span></figcaption><div class="ch" style="--step:20%"><div class="r" tabindex="0" data-tip="사람 원격조종 — 43~86초 (Runtime 의 추정)"><span class="rl">사람 원격조종</span><div class="pl"><i class="rng s1" style="left:14.3%;width:14.3%"></i><span class="v" style="left:28.7%">43~86초</span></div></div><div class="r" tabindex="0" data-tip="Skydive — 106초 (둘째 윤곽, Runtime 이 잰 값)"><span class="rl">화면 조작형 (Skydive)</span><div class="pl"><i class="dot s1" style="left:35.3%"></i><span class="v" style="left:35.3%">106초</span></div></div><div class="r" tabindex="0" data-tip="도구 호출형 GPT-6 Astra — 3.4~4.3분 (Runtime 의 추정)"><span class="rl">도구 호출형 (GPT-6 Astra)</span><div class="pl"><i class="rng s1" style="left:68.0%;width:18.0%"></i><span class="v" style="left:86.0%">204~258초</span></div></div><div class="ax"><span></span><div class="pl"><span style="left:0.0%">0</span><span style="left:20.0%">1분</span><span style="left:40.0%">2분</span><span style="left:60.0%">3분</span><span style="left:80.0%">4분</span><span style="left:100.0%">5분</span></div></div></div><p class="note">Runtime 이 스스로 재고 추정한 한 건이다(2차). 근거로는 약하다 — 같은 과제·같은 채점기로 우리가 둘을 재는 것이 §7 이다.</p></figure>
+<p>여기서 읽는 것 넷.</p>
+<ol>
+<li><strong>실시간인 것은 보기다. 조작은 여전히 걸음이다.</strong> 버튼 한 번이 40mm 이고 그 버튼 아래에는 걸음을 가 주는 제어기가
+있다. 초당 5번은 우리 릴레이(30Hz)의 1/6 이다. 모델은 서보가 아니라 조그 버튼을 누르는 운영자 자리에 선다.
+결론 2는 그대로고, 목표 리더가 그 &quot;버튼 아래&quot; 다.</li>
+<li><strong>도구 호출형과 다른 점은 가는 중에도 본다는 것이다.</strong> 팔이 서기를 기다리지 않고 다음 클릭이 온다. 팔보다 클릭이
+빠를 때의 규칙이 있어야 한다(§4-1 &quot;가는 중에 온 걸음&quot;).</li>
+<li><strong>나간 클릭은 못 거둔다.</strong> 클릭 한 번이 되돌릴 수 없는 일을 하면 안 된다. 걸음은 작게, 멈춤은 늘 같은 자리에 둔다
+(§4-4). 모델 쪽 안전장치는 가드로 세지 않는다(§5).</li>
+<li><strong>API 가 없어 반복 측정을 자동으로 못 돌린다.</strong> 20회 측정(§7)은 도구 호출형으로 하고, 화면 조작형은 같은 과제를
+손으로 몇 번 잰다. Runtime 의 한 건에서는 화면 조작형이 도구 호출형보다 두 배쯤 빨랐다 — 같은 과제·같은 채점기로
+둘을 나란히 재면 그 비교가 처음으로 우리 숫자가 된다.</li>
+</ol>
+<h3>1-2. 도구 호출형 — 설계에 닿는 숫자</h3>
+<figure class="fig"><figcaption><b>도구 호출형 — 지금은 절반쯤 되는 기술</b><span>논문 넷에서 설계에 닿는 숫자</span></figcaption><div class="tiles"><div class="tile"><span class="tl">실물 양팔 여섯 과제의 최고 점수</span><b>45~48%</b><span class="ts">arXiv 2610.25287</span></div><div class="tile"><span class="tl">좋은 모델도 허공을 쥔다</span><b>32~39%</b><span class="ts">arXiv 2610.25287</span></div><div class="tile"><span class="tl">RGB 만으로 정밀 과제 성공</span><b>4.00%</b><span class="ts">arXiv 2609.24170</span></div><div class="tile"><span class="tl">실물 시험이 중단되기까지 — Piper 포함</span><b>33회</b><span class="ts">arXiv 2609.24170</span></div><div class="tile"><span class="tl">점수가 두 배 되는 시간</span><b>53.9일</b><span class="ts">arXiv 2610.25287</span></div><div class="tile"><span class="tl">하위 과제 하나의 비용</span><b>$0.38~4.51</b><span class="ts">arXiv 2610.25287</span></div></div><div class="two"><div><p class="ct">실물 양팔 여섯 과제 점수 <span>2610.25287 · %</span></p><div class="ch narrow" style="--step:25%"><div class="r" tabindex="0" data-tip="최고 점수 — 45~48%"><span class="rl">최고 (45~48)</span><div class="pl"><i class="bar s1" style="width:48.0%"></i><span class="v" style="left:48.0%">48</span></div></div><div class="r" tabindex="0" data-tip="Astra (H) — 42.5%"><span class="rl">Astra (H)</span><div class="pl"><i class="bar s1" style="width:42.5%"></i><span class="v" style="left:42.5%">42.5</span></div></div><div class="r" tabindex="0" data-tip="Opus 5.5 (H) — 38.2%"><span class="rl">Opus 5.5 (H)</span><div class="pl"><i class="bar s1" style="width:38.2%"></i><span class="v" style="left:38.2%">38.2</span></div></div><div class="ax"><span></span><div class="pl"><span style="left:0.0%">0</span><span style="left:25.0%">25</span><span style="left:50.0%">50</span><span style="left:75.0%">75</span><span style="left:100.0%">100%</span></div></div></div></div><div><p class="ct">무엇을 빼면 얼마나 떨어지나 <span>2610.27865 · 10과제 중 성공</span></p><div class="ch narrow" style="--step:20%"><div class="r" tabindex="0" data-tip="보조 정보 전부 — 10과제 중 9"><span class="rl">전부 줄 때</span><div class="pl"><i class="bar s1" style="width:90.0%"></i><span class="v" style="left:90.0%">9</span></div></div><div class="r" tabindex="0" data-tip="깊이 없음 — 10과제 중 8"><span class="rl">깊이 없음</span><div class="pl"><i class="bar s1" style="width:80.0%"></i><span class="v" style="left:80.0%">8</span></div></div><div class="r" tabindex="0" data-tip="카메라 투영 없음 — 10과제 중 8"><span class="rl">카메라 투영 없음</span><div class="pl"><i class="bar s1" style="width:80.0%"></i><span class="v" style="left:80.0%">8</span></div></div><div class="r" tabindex="0" data-tip="그리퍼 치수 없음 — 10과제 중 7"><span class="rl">그리퍼 치수 없음</span><div class="pl"><i class="bar s1" style="width:70.0%"></i><span class="v" style="left:70.0%">7</span></div></div><div class="ax"><span></span><div class="pl"><span style="left:0.0%">0</span><span style="left:20.0%">2</span><span style="left:40.0%">4</span><span style="left:60.0%">6</span><span style="left:80.0%">8</span><span style="left:100.0%">10</span></div></div></div></div></div></figure>
+<div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>사실</th>
+<th>값</th>
+<th>우리에게</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>실물 양팔 여섯 과제의 최고 점수 (2610.25287)</td>
+<td>45~48%. Astra(H) 42.5%, Opus 5.5(H) 38.2%. 한 시도의 예산은 동작 40번, 하위 과제 하나에 약 1.1분</td>
+<td>지금은 절반쯤 되는 기술이다. 측정 없이 실물을 열지 않는다</td>
+</tr>
+<tr>
+<td>허공을 쥐는 실패 (같은 논문)</td>
+<td>좋은 모델도 32~39%</td>
+<td><strong>쥐었는지를 결과로 돌려준다</strong>(§4-2)</td>
+</tr>
+<tr>
+<td>거절하고 이유를 돌려주는 하네스 (2609.24170)</td>
+<td>범위 밖 목표는 움직이지 않고 오류를 돌려준다. 모델이 고쳐서 다시 부른다</td>
+<td>자르지 않고 <strong>거절</strong>한다(§5)</td>
+</tr>
+<tr>
+<td>깊이·좌표 없이 RGB 만 (같은 논문)</td>
+<td>정밀 과제 성공 4.00%</td>
+<td>좌표를 재 주는 도구가 지렛대다(§4-3)</td>
+</tr>
+<tr>
+<td>실물 시험 중단 (같은 논문, ARX X5·<strong>Piper</strong>·Piper X)</td>
+<td>33회 만에. 모델이 위험한 동작을 반복해 하드웨어가 손상됐다. 저자들은 독립된 안전 검사와 정지 장치를 권한다</td>
+<td>가드는 전부 게이트웨이와 robotd 쪽에 둔다. 모델의 출력은 믿지 않는다</td>
+</tr>
+<tr>
+<td>보조 정보의 효과 (2610.27865, 10과제)</td>
+<td>전부 9/10 · 깊이 없음 8/10 · 카메라 투영 없음 8/10 · 그리퍼 치수 없음 7/10</td>
+<td>그리퍼 치수와 좌표계 설명은 도구 설명에 싣는다</td>
+</tr>
+<tr>
+<td>비용 (2610.25287)</td>
+<td>하위 과제 하나에 $0.38~$4.51</td>
+<td>세션마다 동작·시간 한도를 둔다</td>
+</tr>
+<tr>
+<td>개선 속도 (같은 논문)</td>
+<td>점수가 두 배 되는 데 53.9일(7~10월)</td>
+<td>지금 숫자로 설계를 닫지 않는다. 모델을 갈아 끼우는 길(MCP)이 먼저다</td>
+</tr>
+</tbody>
+</table></div>
+<h3>1-3. 하네스가 숫자를 가른다 — 설계를 바꾼 사실</h3>
+<p>12-21 에 더 읽은 것(원문). 영상 네 편의 요약과 대조는 <a href="llm-direct-control-videos.md">llm-direct-control-videos.md</a>에 있고, 여기에는
+설계를 바꾼 것만 적는다. 전부 Franka·UR 과 다른 과제의 숫자다 — 방향으로 읽고, 크기는 §7 에서 우리 것으로 잰다.</p>
+<div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>사실</th>
+<th>값</th>
+<th>우리에게</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>같은 모델, 다른 하네스 (Astranomy · AMP 1 2611.09892)</td>
+<td>Claude Opus 5.5 가 이력 없는 직접 호출에서는 25.3%, 코드·장면 모델·궤적을 주는 하네스에서는 82.8%. 같은 하네스에서 모델만 바꾸면 82.8 · 51.6 · 35.2%</td>
+<td>숫자는 모델과 하네스의 짝이 낸다. 측정 조건에 모델을 넣는다(§7)</td>
+</tr>
+<tr>
+<td>한 걸음씩 → 짧은 자세 열 (SOLVE 2611.34750)</td>
+<td>22.9% → 49.5%, 호출 155 → 32번. 길게 내면 떨어진다(Astranomy: 한 번에 16~32개로 늘리면 −6%p)</td>
+<td><code>move</code> 가 자세를 서넛까지 받는다(§4-1)</td>
+</tr>
+<tr>
+<td>절대와 상대 (Astranomy)</td>
+<td>말단 절대 목표 72.7%, 절대가 델타·상대보다 낫다. 좌표가 플랜지 기준이면 손가락 끝 환산 설명 없이는 19.3%</td>
+<td>도구 설명은 절대 목표를 먼저 보인다. 집게 중심(§4-1)은 그대로</td>
+</tr>
+<tr>
+<td>좌표 재기의 정확도 (SOLVE)</td>
+<td>픽셀을 테이블 평면에 쏘면 중앙값 51.6mm, 시점 사이 삼각측량은 4.6mm. 좌표 재기를 더하면 49.5% → 62.2%</td>
+<td><code>locate</code> 를 고친다(§4-3)</td>
+</tr>
+<tr>
+<td>깊이·보정의 값 (AMP 1)</td>
+<td>강한 모델에서 깊이를 빼면 82.8% → 81.1%, 호출은 34.8 → 46.3번. 보정까지 빼면 75.8%</td>
+<td>값은 성공률보다 동작 수에서 보인다. 카메라 자세를 <code>look</code> 에 싣는다(§4-3)</td>
+</tr>
+<tr>
+<td>경험을 요령으로 (SOLVE · AMP 1)</td>
+<td>과제당 규칙 다섯 개로 79.8% → 84.5%. 기억 폴더로 26.4% → 84.1%. 재학습 없음</td>
+<td>세션 요약을 돌려준다(§4-2). 요령을 드는 것은 에이전트다</td>
+</tr>
+<tr>
+<td>완성된 집기·놓기 루틴 (AMP 1)</td>
+<td>강한 모델의 성공률을 낮춘다(최대 −7.5%p). 루틴이 안에서 다시 시도하고 됐는지만 알려 줘 실패를 가린다</td>
+<td>걸음과 그리퍼만 준다(§12)</td>
+</tr>
+<tr>
+<td>실물의 사고는 충돌 (AMP 1, Franka)</td>
+<td>104/108. 충돌 반사로 선 뒤 오류를 풀 길이 없으면 94/108</td>
+<td>Piper 에는 풀 길이가 없다(§5-9)</td>
+</tr>
+<tr>
+<td>지휘의 증거는 갈린다 (GR00T 2 · Astranomy)</td>
+<td>접촉 많은 조립은 정책만 71~84 → 에이전트가 지휘하면 97~98/100. 집어 옮기기는 정책에 맡겨도 66.5% 대 직접 66.3~74.8%</td>
+<td>감독 역할을 다시 물을 때의 재료(§11-1)</td>
+</tr>
+</tbody>
+</table></div>
+<h3>1-4. 결정 모델 — 답안지를 받아 고르는 쪽</h3>
+<p><a href="jev-integration.md">Jev</a>는 글을 쓰지 않고, 정해 준 답 가운데 하나를 확률과 함께 고르는 모델이다. 12-21 에 공식 문서를 다시
+읽었다(원문). &quot;실측&quot; 은 jev-integration 의 것이다 — 회차 전후 사진으로 &quot;옮겨졌나&quot; 를 물은 측정이고, 걸음 고르기는 아직
+한 번도 재지 않았다.</p>
+<div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>사실</th>
+<th>값</th>
+<th>우리에게</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>고르기 질문</td>
+<td><code>choice</code> — 질문 한 문장과 선택지 지도(이름 → 설명), 255개까지. 답은 고른 이름, <strong>선택지마다의 확률</strong>, <code>confidence</code> = (가장 높은 확률 − 1/n) ÷ (1 − 1/n)</td>
+<td>선택지 하나에 걸음 하나를 묶으면 고르기가 곧 조작이다(§4-5)</td>
+</tr>
+<tr>
+<td>빠르기</td>
+<td>공식 숫자 없음. 실측: 사진 두 장 + 질문 둘에 중앙값 189ms · p95 242ms</td>
+<td>Skydive 의 반응(약 0.5초, 2차)보다 빠르고 <strong>API 가 있다</strong> — 반복 측정을 자동으로 돌린다</td>
+</tr>
+<tr>
+<td>값</td>
+<td>입력 100만 토큰당 $0.042, 출력 무료. 실측 한 번에 6,142토큰 → 1,000번에 $0.26</td>
+<td>60걸음 세션이 $0.02 다. 도구 호출형은 하위 과제 하나에 $0.38~4.51(§1-2)</td>
+</tr>
+<tr>
+<td>첫 선택지로 기운다</td>
+<td>&quot;순서가 답에 영향을 준다. 순서를 바꿔 답이 그대로인지 확인하라&quot;</td>
+<td>부를 때마다 순서를 섞는다</td>
+</tr>
+<tr>
+<td>&quot;해당 없음&quot; 선택지</td>
+<td>&quot;많은 경우 잘 안 통한다&quot;. 예/아니오 질문을 따로 곁들이라고 권한다</td>
+<td>멈춤을 선택지에 맡기지 않는다</td>
+</tr>
+<tr>
+<td>못 하는 일</td>
+<td>세기, 숫자 정밀도, 여러 단계 추론, 부정·조건이 얽힌 문장. 무관한 것이 섞이면 정확도가 떨어진다</td>
+<td>답안지 하나에 눈으로 답할 질문 하나. 쪼개는 것은 LLM 이다</td>
+</tr>
+<tr>
+<td>그림</td>
+<td>제작사: 그림 입력은 &quot;아직 운영에 쓸 만하다고 부를 수준이 아니다&quot;. 공간 관계(왼쪽·오른쪽·위)는 문서에 <strong>언급이 없다</strong></td>
+<td>이 갈래 전체가 여기에 걸려 있었고, 재 보니 모자랐다(§7-1)</td>
+</tr>
+<tr>
+<td>가려지면</td>
+<td>실측: 안 보이면 &quot;모르겠다&quot; 가 아니라 <strong>확신하는 오답</strong>(0.02~0.09)</td>
+<td>확률만으로는 못 거른다. 손목 카메라를 같이 주고, 걸음마다 가드가 따로 선다</td>
+</tr>
+<tr>
+<td>확률의 보정</td>
+<td>보정됐다는 자료가 없다. 임계값은 &quot;자기 자료로 시험하라&quot;, 예시는 0.67 과 0.93</td>
+<td>임계값은 재서 정하고 모델 버전(<code>jev-1.16.0</code>)에 묶는다</td>
+</tr>
+<tr>
+<td>약관</td>
+<td>로봇·물리 제어를 막는 조항은 못 찾았다(MCA·AUP·DPA — MCA 는 뒷부분을 요약으로만 읽었다). 출력은 틀릴 수 있고 검증은 고객 몫이며, 배상 상한은 지난 12달 결제액이다</td>
+<td>금지는 아니다. 책임은 우리에게 있다</td>
+</tr>
+<tr>
+<td>자료</td>
+<td>학습에 안 쓴다. 보존 기간은 명시가 없다(무보존은 기업 계약). 주로 미국에서 처리</td>
+<td>걸음마다 카메라 사진이 나간다(§10-11)</td>
+</tr>
+</tbody>
+</table></div>
+</div></details>
+<details><summary><span class="n">2</span><span>지금 있는 것</span></summary><div class="body"><div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>재료</th>
+<th>어디</th>
+<th>비고</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>가상 리더 → 릴레이 → <code>filter_goal</code></td>
+<td><a href="../backend/app/services/web_leader.py">web_leader.py</a> · <a href="../backend/app/services/relay.py">relay.py</a> · <a href="../robot/piper_robot/safety.py">safety.py</a></td>
+<td>릴레이 30Hz, 리더가 0.5초 낡으면 전송 보류, 명령 데드맨 500ms. 관절 범위·걸음 상한·바닥은 robotd 가 건다</td>
+</tr>
+<tr>
+<td>말단 목표 → 관절</td>
+<td><code>ArmModel.ik</code>(시드 = 실제 관절) · <code>relay.below_floor</code> · <code>end_effector.model_for</code>(외부 그리퍼가 달리면 말단이 집게 중심)</td>
+<td>웹 리더 EE 모드가 쓰는 그대로. 못 풀면 목표를 되돌리고 이유를 남긴다</td>
+</tr>
+<tr>
+<td>리더 세그먼트에 궤적을 걸어서 발행</td>
+<td><a href="../backend/app/services/sim_demo.py">sim_demo.py</a> <code>_ramp</code></td>
+<td>&quot;목표까지 걸어간다&quot; 의 선례. 스크립트가 리더 자리에 서도 수집·추론·E-stop 경로가 안 바뀐다는 것도 여기서 확인됐다</td>
+</tr>
+<tr>
+<td>작업 공간 상자·걸음 상한</td>
+<td><a href="../robot/piper_robot/endpose.py">endpose.py</a> <code>WorkspaceBox</code>(x 100~500, y ±300, z 50~500mm)</td>
+<td>말단 조그용. 상자와 &quot;밖에서 시작했으면 돌아올 길은 안 막는다&quot; 규칙을 그대로 쓴다</td>
+</tr>
+<tr>
+<td>배타·E-stop</td>
+<td><code>Activity.TELEOP</code> 는 <code>ESTOP_TARGETS</code> 에 있다. 같은 팔은 <code>teleop_session</code> 이 가린다</td>
+<td>목표 리더는 TELEOP 이다. 새 활동을 만들지 않는다</td>
+</tr>
+<tr>
+<td>에이전트 입구</td>
+<td><a href="../plugin-sdk/piper_plugin/mcp.py">piper-mcp</a>(stdio) · ext v1</td>
+<td>미션 수준뿐. 에이전트가 죽으면 heartbeat 가 끊겨 팔이 선다</td>
+</tr>
+<tr>
+<td>지금 화면 한 장</td>
+<td><code>shm_snapshot.segment_jpeg</code></td>
+<td>내부 라우트만 있다. ext·MCP 에는 없다</td>
+</tr>
+<tr>
+<td>관절 부하·그리퍼 힘</td>
+<td><code>GET /api/robots/load</code>(robotd 20Hz) · <code>/gripper-effort</code></td>
+<td>grasp-guard 가 쓰는 재료. 실물 전용</td>
+</tr>
+<tr>
+<td>시뮬</td>
+<td>simd — <code>sim_follower1</code> 하나, 카메라 top·front·wrist, 물체 위치 RPC <code>objects</code></td>
+<td>물체 위치가 곧 채점기다</td>
+</tr>
+<tr>
+<td>녹화 리더</td>
+<td><code>teleop_port = pose_&lt;팔로워&gt;</code> — 수집이 가상 리더를 넘겨받는다</td>
+<td>목표 리더도 같은 계약이면 LLM 이 끈 동작이 에피소드가 된다(5단계)</td>
+</tr>
+<tr>
+<td>한 걸음 버튼</td>
+<td><a href="../frontend/src/components/EndPosePanel.tsx">EndPosePanel.tsx</a></td>
+<td>온보드 IK 라 관절 필터를 안 타고, 카메라·그리퍼가 같은 화면에 없다. 조작판으로 쓰지 않는다</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>없는 것 넷</strong>: 목표 자세를 받아 가는 명령 · 에이전트가 화면을 보는 도구 · 한 동작 단위의 가드(거리 상한·접촉 정지) ·
+두 팔 사이 간섭 검사(<a href="../robot/piper_robot/safety.py">safety.py</a> 는 바닥 평면 하나뿐이다).</p>
+</div></details>
+<details open><summary><span class="n">3</span><span>뒤집는 결정과 그대로인 결정</span></summary><div class="body"><div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>결정</th>
+<th>어디</th>
+<th>이번에</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>외부 API 는 미션 수준이다 — 장치 수준이 아니다</td>
+<td><a href="external-api.md">external-api</a> §1·§4</td>
+<td><strong>뒤집는다.</strong> 단 기본 꺼짐 스위치 뒤, 표면은 목표 리더 넷뿐(§6). 추론 시작·캘리브레이션·영점·토크·안전 설정은 여전히 안 연다</td>
+</tr>
+<tr>
+<td>MCP 로 장치 수준 안 함</td>
+<td><a href="agent-cli.md">agent-cli</a> §3 원칙 1·§5</td>
+<td><strong>뒤집는다.</strong> <code>piper-mcp --motion</code> 을 준 서버에만 도구가 생긴다</td>
+</tr>
+<tr>
+<td>heartbeat 는 프로세스가 펌프한다, 자기가 시작한 것에만</td>
+<td>agent-cli §3 원칙 2</td>
+<td>그대로. 미션에 더해 <strong>자기가 연 목표 세션</strong>에도 펌프한다</td>
+</tr>
+<tr>
+<td>LLM 은 제어 루프에 안 들어간다</td>
+<td>llm-integration 원칙 2</td>
+<td>그대로. 루프는 릴레이와 robotd 다</td>
+</tr>
+<tr>
+<td>런타임 플래너 폐기</td>
+<td><a href="plugins.md">plugins</a> §15 결정 3</td>
+<td>건드리지 않는다. 그 결정은 스텝 시퀀스 스펙을 짓는 일에 관한 것이다. 감독 역할은 §11</td>
+</tr>
+<tr>
+<td>플러그인은 팔을 직접 움직이지 않는다</td>
+<td><a href="../plugins/README.md">plugins/README</a></td>
+<td>1~4단계에서는 그대로. 범위 <code>robot.move</code> 는 5단계 후보</td>
+</tr>
+<tr>
+<td>결정 모델의 답은 팔을 움직이거나 멈추지 않는다 · 제어 루프에는 금지</td>
+<td><a href="jev-integration.md">jev-integration</a> &quot;어디에 쓰나&quot;·&quot;실패했을 때&quot;</td>
+<td><strong>답안지에서만 뒤집는다</strong>(§4-5). 답이 걸음 하나를 고른다 — 그 걸음은 목표 리더의 가드를 전부 타고 같은 스위치 뒤에 있다. 30Hz 루프에는 여전히 안 들어가고, 네트워크가 끊기면 걸음이 안 나올 뿐 팔은 서 있다. 회차 판정은 그대로 팔을 안 건드린다</td>
+</tr>
+<tr>
+<td>관문(실패 50쌍) 전에는 게이트웨이의 결정 모델 문을 시작하지 않는다</td>
+<td>jev-integration &quot;정한 것&quot; 1</td>
+<td><strong>관문이 둘이 됐다 — §10-10.</strong> 이 갈래의 관문(J0)은 게이트웨이 코드 없이 잰다</td>
+</tr>
+</tbody>
+</table></div>
+</div></details>
+<details open><summary><span class="n">4</span><span>설계</span></summary><div class="body">
+<figure class="fig"><figcaption><b>갈래는 셋, 경로는 하나</b><span>새로 생기는 것은 파란 테두리 하나다</span></figcaption>
+<div class="flow">
+  <div class="lane"><span class="tag">도구 호출형</span>
+    <div class="chain"><span class="node">Claude Code 등</span><i></i><span class="node"><code>piper-mcp --motion</code></span><i></i><span class="node"><code>/api/ext/v1/motion/*</code></span></div></div>
+  <div class="lane"><span class="tag">화면 조작형</span>
+    <div class="chain"><span class="node">화면 조작 모델</span><i></i><span class="node">브라우저 조작판 <code>/pilot</code></span><i></i><span class="node"><code>/api/leader/goal/*</code></span></div></div>
+  <div class="lane"><span class="tag">답안지</span>
+    <div class="chain"><span class="node">범용 LLM<small>고를 걸음을 적는다</small></span><i></i><span class="node"><code>piper-mcp --motion</code><small>되풀이의 주인</small></span><i></i><span class="node"><code>…/motion/choose</code><small>결정 모델이 하나를 고른다</small></span></div></div>
+  <div class="join">세 갈래가 같은 경로로 모인다 ↓</div>
+  <div class="chain">
+    <span class="node new"><b>목표 리더</b><small>검사 → 보간 → IK</small></span><i></i>
+    <span class="node"><code>goal_&lt;팔로워&gt;</code><small>가상 리더 세그먼트</small></span><i></i>
+    <span class="node">릴레이 30Hz<small>낡으면 전송 보류</small></span><i></i>
+    <span class="node">robotd / simd<small><code>filter_goal</code> · 데드맨</small></span>
+  </div>
+</div></figure>
+
+<h3>4-1. 목표 리더 (<code>services/goal_leader.py</code>)</h3>
+<ul>
+<li><strong>세션</strong> — <code>start(follower)</code>. 앵커는 팔로워의 지금 자세(점프 0). 세그먼트 <code>goal_&lt;팔로워&gt;</code> 를 30Hz 로 발행하고 릴레이를
+건다(관절 복제, PIPER → PIPER). 움직이지 않는 동안에도 같은 자세를 계속 발행한다 — 팔은 그 자리에 선다.</li>
+<li><strong>한 걸음</strong> — <code>move(...)</code>. 목표는 <strong>집게 중심</strong>의 자세다(팔 기준 좌표, x 앞·y 왼쪽·z 위, mm·도). link6 이 아니다 —
+손가락 끝은 link6 에서 90mm 앞이고(<a href="../backend/app/services/sim_demo.py">sim_demo</a> 실측), 그 차이를 모델에게 계산시키지 않는다.</li>
+<li><strong>주는 법 셋</strong> — 상대(<code>dx</code>·<code>dy</code>·<code>dz</code>·<code>droll</code>·<code>dpitch</code>·<code>dyaw</code>), 절대(<code>x</code>·<code>y</code>·<code>z</code>…, 안 준 축은 지금 값), 이름 붙은 방향
+(<code>orient: &quot;down&quot;</code>). 방향을 이름으로 두는 이유: 위에서 잡는 회전을 손으로 적으면 IK 가 못 푼다 — 30만 표본에 해가
+9개였다(sim_demo). 논문들도 모델이 방향을 거의 못 바꾼다고 적었다. 찾아 둔 해를 이름으로 준다. <strong>도구 설명과 예시는
+절대 목표를 먼저 보인다</strong>(§1-3). 상대는 조작판 버튼의 것이고, 에이전트가 써도 막지는 않는다.</li>
+<li><strong>가는 법</strong> — 가기 전에 길 <strong>전체</strong>를 푼다. 직선이 먼저고, 직선이 안 풀리면(접힌 자세는 특이점이다) 관절 공간의 길
+(<code>ArmModel.plan_to</code>, <a href="ai-ik-solver.md">ai-ik-solver</a>)로 간다. 풀린 길의 시간을 다시 재서 속도 상한(§5-4)에 맞춘다. 하나라도 안 풀리면 안 간다. 도착하거나 멈출 때까지
+기다렸다가 결과를 돌려준다(executor — 이벤트 루프를 안 문다).</li>
+<li><strong>여러 걸음을 한 번에</strong> — <code>move(path=[…])</code>. 자세를 <strong>넷까지</strong>(시작값) 차례로 간다. 접근 → 내려가 쥐기 → 들어올리기가
+호출 하나다(§1-3). 한 걸음은 길이 1인 열이다. 규칙 넷: ① 가기 전에 <strong>전부</strong> 검사하고 하나라도 걸리면 움직이지 않고
+몇 번째가 걸렸는지 돌려준다. ② 자세마다 한 걸음 상한(§5-3)을 앞 자세 기준으로 건다. ③ 그리퍼는 그 자세에 <strong>도착한
+뒤에만</strong> 움직인다. ④ 가다가 못 따라오거나(§5-7) 닿으면(§5-9) 그 자리에 서고 남은 자세를 버린다. 화면은 다 간 뒤에
+한 번 준다 — 사이를 보고 싶으면 열을 짧게 낸다. 기다리는 호출만 받는다(조작판의 클릭은 늘 한 걸음이다).
+실물은 1에서 시작하고 4단계에서 다시 정한다.</li>
+<li><strong>가는 중에 온 걸음</strong> — 부르는 법이 둘이다. <em>기다리는 호출</em>(MCP 의 기본)은 팔이 설 때까지 답하지 않고, 그 사이에 온
+다른 걸음은 <code>busy</code> 로 거절한다. <em>안 기다리는 호출</em>(조작판)은 바로 답하고, 가는 중에 온 상대 걸음은 <strong>목표에 더한다</strong>.
+단 <strong>아직 갈 길</strong>이 한 걸음 상한(§5-3)을 넘거나 자세가 넷 쌓이면 <code>busy</code> 다 — 클릭이 팔보다 빨라도 쌓이는 것은 한
+걸음 치뿐이다. 직선거리가 아니라 남은 길로 잰다(앞뒤로 번갈아 누르면 직선거리는 안 는다). 제자리에서 여닫는 것은 거리를
+안 늘리므로 받는다. 쌓인 걸음은 하나씩 서면서 간다. 화면 조작 모델은 가는 중에도 보고 누른다(§1-1).</li>
+<li><strong>멈춤</strong> — <code>halt</code>. 목표를 지금 자세로 당겨 그 자리에 선다. 세션은 살아 있다(E-stop 이 아니다).</li>
+<li><strong>그리퍼</strong> — <code>gripper</code> 0~100. 닫기는 2초 램프(웹 리더의 값 그대로).</li>
+<li><strong>수명</strong> — 사람이 닫거나, 동작·시간 한도(§5)에 닿거나, 5분 동안 아무 호출이 없으면 닫는다. E-stop 은
+<code>_stop_teleop()</code> 이 닫는다.</li>
+</ul>
+<figure class="fig"><figcaption><b>가는 중에 온 걸음 — 쌓이는 것은 한 걸음 치뿐</b><span>시뮬 기준: 한 걸음 상한 100mm, 걸음 크기 50mm 를 연달아 세 번</span></figcaption><div class="legend"><span><i class="sw s1 round"></i>실제 자세</span><span><i class="sw dia-k"></i>목표</span><span><i class="sw zone-k"></i>더 쌓을 수 있는 범위 (실제 + 한 걸음 상한)</span></div><div class="ch" style="--step:25%"><div class="r tall" tabindex="0" data-tip="실제 0mm, 목표 50mm — 앞섬 50mm"><span class="rl">클릭 1 · +50mm</span><div class="pl"><i class="zone" style="left:0.0%;width:62.5%"></i><i class="dot s1" style="left:0.0%"></i><i class="dia" style="left:31.2%"></i></div></div><div class="r verdict"><span></span><span class="vd ok"><b>✓</b> 받음 — 목표 50mm</span></div><div class="r tall" tabindex="0" data-tip="실제 15mm, 목표 100mm — 앞섬 85mm"><span class="rl">클릭 2 · 가는 중 +50mm</span><div class="pl"><i class="zone" style="left:9.4%;width:62.5%"></i><i class="dot s1" style="left:9.4%"></i><i class="dia" style="left:62.5%"></i></div></div><div class="r verdict"><span></span><span class="vd ok"><b>✓</b> 목표에 더함 — 100mm</span></div><div class="r tall" tabindex="0" data-tip="실제 30mm, 받았다면 목표 150mm — 앞섬 120mm 로 상한 100mm 초과"><span class="rl">클릭 3 · 가는 중 +50mm</span><div class="pl"><i class="zone" style="left:18.8%;width:62.5%"></i><i class="dot s1" style="left:18.8%"></i><i class="dia" style="left:62.5%"></i><i class="xm" style="left:93.8%">✕</i></div></div><div class="r verdict"><span></span><span class="vd no"><b>✕</b> <code>busy</code> — 150mm 는 상한 밖, 목표는 그대로 100mm</span></div><div class="ax"><span></span><div class="pl"><span style="left:0.0%">0</span><span style="left:25.0%">40</span><span style="left:50.0%">80</span><span style="left:75.0%">120</span><span style="left:100.0%">160mm</span></div></div></div><p class="note">실물은 상한이 40mm 라 40mm 걸음은 가는 중에 하나도 더 못 쌓는다 — 다 가야 다음 걸음을 받는다.</p></figure>
+<p>웹 리더는 고치지 않는다. 같은 함수(<code>ArmModel.ik</code>·<code>below_floor</code>·<code>_norm_from_rad</code>·<code>relays.start</code>)를 부를 뿐이다. 세그먼트를
+<code>web_leader1</code> 과 나누는 이유는 자세 리더와 같다 — 팔로워마다 하나라야 양팔로 넓힐 수 있다.</p>
+<h3>4-2. 결과 — 모델이 다음 판단에 쓰는 것</h3>
+<p><code>move</code> 의 응답이 곧 되먹임이다. 응답 문구로 분기하지 않게 <code>code</code> 를 같이 준다.</p>
+<div class="tw"><table class="">
+<thead>
+<tr>
+<th>필드</th>
+<th>내용</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ok</code> · <code>code</code> · <code>reason</code></td>
+<td>됐나, 안 됐으면 종류(<code>out_of_box</code>·<code>too_far</code>·<code>unreachable</code>·<code>floor</code>·<code>busy</code>·<code>contact</code>·<code>tracking</code>·<code>budget</code>·<code>bad_request</code>, 세션이 끝난 까닭 <code>heartbeat</code>·<code>closed</code>, 4단계의 <code>not_armed</code>, 답안지는 여기에 <code>unsure</code>·<code>stuck</code>·<code>decision</code>(결정 모델을 못 불렀다))와 한국어 한 문장</td>
+</tr>
+<tr>
+<td><code>pose</code> · <code>error_mm</code></td>
+<td>실제 관절로 푼 집게 중심 자세, 시킨 곳과의 차이. 막혔으면 여기서 보인다</td>
+</tr>
+<tr>
+<td><code>gripper</code></td>
+<td>시킨 값, 실제 벌림(mm), <code>holding</code> — 닫으라고 했는데 벌림이 남으면 쥔 것이고 0 이면 허공이다</td>
+</tr>
+<tr>
+<td><code>done</code> · <code>at</code></td>
+<td>자세 열에서 몇 개를 갔나, 거절·정지면 몇 번째 자세에서였나</td>
+</tr>
+<tr>
+<td><code>moves_left</code> · <code>elapsed_s</code></td>
+<td>남은 예산</td>
+</tr>
+<tr>
+<td><code>images</code></td>
+<td>팔이 선 뒤의 화면(기본 포함, <code>look: false</code> 로 뺀다). 호출 한 번이 준다</td>
+</tr>
+</tbody>
+</table></div>
+<p>세션을 닫을 때(<code>stop</code>)와 <code>status</code> 는 <strong>세션 요약</strong>을 준다 — 동작 수, 걸린 시간, 거절 사유별 횟수, 허공 쥐기 횟수, 정지
+횟수. 재료는 저널(§5-8)이다. 밖의 연구는 지난 회차의 경험을 요령 몇 줄로 돌려주는 것만으로 성공률을 올렸다(§1-3). 그
+요령을 쓰고 드는 것은 에이전트의 몫이고(코딩 에이전트는 자기 메모가 있다), 게이트웨이는 사실만 돌려준다.</p>
+<h3>4-3. 보기 (<code>look</code>)</h3>
+<p>카메라를 골라 지금 화면(JPEG, 긴 변 768 기본)과 팔 상태(집게 중심 자세·관절·벌림·작업 공간 상자·프레임 나이)를 한 번에
+준다. 팔이 움직이는 중이면 선 뒤의 화면을 준다. 카메라의 자세와 내부 파라미터를 아는 곳에서는(시뮬 — MJCF) 같이
+싣는다. 강한 모델은 그것만으로 스스로 삼각측량을 한다(§1-3).</p>
+<p>좌표를 재 주는 도구 <code>locate(cam, u, v)</code> 는 <strong>2단계에서 효과를 재고 넣는다</strong>. 픽셀을 팔 기준 좌표(mm)로 바꾼다. 재는 법이
+둘이고 답에 어느 쪽인지(<code>source</code>)를 붙인다 — 모델이 얼마나 믿을지 정하게.</p>
+<div class="tw"><table class="wide">
+<thead>
+<tr>
+<th><code>source</code></th>
+<th>재는 법</th>
+<th>어디서</th>
+<th>틀리는 곳</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>plane</code></td>
+<td>픽셀의 광선을 높이 <code>z</code>(기본 0 = 테이블)인 평면에 쏜다. 시뮬은 MJCF 의 카메라 자세로, 실물은 <a href="environment-setup.md">작업 환경 맞추기</a>의 태그 호모그래피로</td>
+<td>시뮬·실물</td>
+<td>평면보다 높은 점. 오차는 대략 <strong>높이 × tan(광선이 수직에서 벗어난 각)</strong> — 30mm 큐브의 윗면을 20° 비스듬히 보면 11mm 다. 밖의 측정은 중앙값 51.6mm 였다(§1-3, 비스듬한 카메라)</td>
+</tr>
+<tr>
+<td><code>two_view</code></td>
+<td>두 카메라에서 같은 점을 찍으면(<code>locate(cam, u, v, cam2, u2, v2)</code>) 두 광선이 만나는 곳</td>
+<td>카메라 자세를 아는 곳 — 지금은 시뮬</td>
+<td>두 점이 같은 곳이 아닐 때. 광선 사이 거리를 같이 돌려준다</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>plane</code> 은 높이를 아는 점에만 믿을 만하다: 물체가 테이블에 닿은 자리, 또는 <code>z</code> 에 윗면 높이를 준 윗면. 조밀한 깊이는
+만들지 않는다 — 깊이 질의는 손-눈 보정이 없어 실물에서 못 하고, 밖의 연구도 모델이 고른 점 몇 개만 쟀다.</p>
+<h3>4-4. 조작판 (<code>/pilot</code>) — 화면 조작형의 입구</h3>
+<p>화면을 보고 클릭하는 모델이 쓰는 페이지다. 사람이 써도 된다. 버튼은 목표 리더의 상대 이동을 부른다. 그림은
+<a href="llm-direct-control-ui.html">화면 초안</a> 2·3 이다.</p>
+<ul>
+<li><strong>앱 틀 없이 창 하나로 연다</strong> — 조종 창(<code>/teleop</code>)과 같은 방식이다(<code>standalone</code>). 누를 것이 조작판의 버튼뿐이어야
+모델이 다른 페이지로 새지 않는다. 그래서 E-stop 도 이 창에 따로 있다.</li>
+</ul>
+
+<figure class="fig"><figcaption><b>조작판 <code>/pilot</code> 구상도</b><span>실제 화면이 아니다 — 배치와 요건만 그렸다</span></figcaption>
+<div class="pilot">
+  <div class="cams">
+    <div class="cam"><svg viewBox="0 0 160 100" preserveAspectRatio="none"><rect x="18" y="12" width="124" height="76" rx="4" class="tb"/><rect x="96" y="30" width="34" height="40" rx="3" class="bin"/><rect x="52" y="44" width="12" height="12" rx="2" class="cube"/><rect x="38" y="40" width="4" height="20" class="grp"/><rect x="48" y="40" width="4" height="20" class="grp"/></svg><span class="cl">top</span><span class="age">0.04초 전</span><em class="pin">1</em></div>
+    <div class="cam"><svg viewBox="0 0 160 100" preserveAspectRatio="none"><rect x="0" y="70" width="160" height="30" class="tb"/><rect x="100" y="50" width="34" height="20" rx="2" class="bin"/><rect x="54" y="58" width="12" height="12" rx="2" class="cube"/><rect x="50" y="22" width="4" height="26" class="grp"/><rect x="66" y="22" width="4" height="26" class="grp"/><rect x="46" y="14" width="28" height="8" rx="2" class="grp"/></svg><span class="cl">front</span><span class="age">0.04초 전</span></div>
+    <div class="cam"><svg viewBox="0 0 160 100" preserveAspectRatio="none"><rect x="0" y="0" width="160" height="100" class="tb"/><rect x="64" y="38" width="32" height="32" rx="4" class="cube"/><rect x="26" y="0" width="14" height="100" class="grp"/><rect x="120" y="0" width="14" height="100" class="grp"/></svg><span class="cl">wrist — 늘 이 칸</span><span class="age">0.05초 전</span><em class="pin">2</em></div>
+    <div class="cam empty"><span class="cl">연결된 카메라가 더 있으면</span></div>
+  </div>
+  <div class="ctl">
+    <div class="grp-box"><h5>이동</h5><div class="g3"><span class="btn ">앞</span><span class="btn ">왼쪽</span><span class="btn ">위</span><span class="btn ">뒤</span><span class="btn ">오른쪽</span><span class="btn ">아래</span></div></div>
+    <div class="grp-box"><h5>회전</h5><div class="g3"><span class="btn ">roll +</span><span class="btn ">pitch +</span><span class="btn ">yaw +</span><span class="btn ">roll −</span><span class="btn ">pitch −</span><span class="btn ">yaw −</span></div></div>
+    <div class="grp-box half"><h5>그리퍼</h5><div class="g2"><span class="btn ">열기</span><span class="btn ">닫기</span></div></div>
+    <div class="grp-box half"><h5>걸음 <em class="pin in">3</em></h5><div class="g3"><span class="btn ">20</span><span class="btn sel">50</span><span class="btn ">100</span></div></div>
+    <div class="stops"><span class="btn halt">멈춤</span><em class="pin in">4</em><span class="btn estop">E-STOP</span></div>
+    <div class="status"><em class="pin">5</em>
+      <span><b>마지막 결과</b> 됨 · 오차 1.2mm</span>
+      <span><b>집게</b> x 312 · y −40 · z 118 mm · 쥠</span>
+      <span><b>남은 예산</b> 47번 · 6분 12초</span>
+      <span class="moving">가는 중…</span>
+    </div>
+  </div>
+</div>
+<ol class="pins">
+  <li><b>이어지는 영상</b>에 프레임 나이를 글로 — 멎은 화면을 지금으로 읽지 않게</li>
+  <li><b>손목 카메라는 늘 같은 칸</b> — 버튼 자리도 고정, 스크롤 없이 한 화면</li>
+  <li><b>걸음 크기 셋</b> — 멀 때 크게, 가까울 때 작게(시뮬 20·50·100, 실물 10·20·40mm)</li>
+  <li><b>멈춤은 언제나 눌린다</b> — 나간 클릭은 못 거두므로 세우는 길을 따로 둔다</li>
+  <li><b>결과는 남는 글로</b> — 사라지는 알림은 모델이 못 본다. 모달도 없다</li>
+</ol></figure>
+
+<ul>
+<li>왼쪽에 카메라(연결된 것 전부, 격자 — 손목 카메라는 늘 같은 칸), 오른쪽에 버튼: 이동 여섯·회전 여섯·그리퍼
+열기/닫기·걸음 크기 셋·<strong>멈춤</strong>·E-stop. Tutor 의 조작판과 같은 배치다.</li>
+<li>카메라는 <strong>스냅샷을 이어 받는다</strong>(칸마다 초당 열 장쯤). 스트림은 브라우저의 연결 6개를 하나씩 붙잡고, 멎어도 화면이 모른다. 칸마다 프레임 나이를 글로 적는다 — 영상이 멎었을 때 모델이 그것을
+지금 화면으로 읽지 않게.</li>
+<li><strong>클릭 한 번 = 한 걸음.</strong> 누르고 있기·끌기·포인터 락·호버·글자 입력이 없다. 버튼 자리는 고정이고 <strong>한 화면에 다
+들어온다</strong>(스크롤·끌기는 Skydive 가 한다고 적은 동작에 없다).</li>
+<li>걸음 크기는 버튼 셋(시뮬 10·50·100mm, 실물은 4단계에서). 작은 걸음이 20mm 면 못 쥔다 — 큐브 윗면에서 한 걸음에 바닥 한계 밑이다(실측). 시연에서 모델은 멀 때 크게, 가까울 때 작게 스스로 골랐다.</li>
+<li>가는 중에는 &quot;가는 중&quot; 이 보이고, 더 못 쌓을 때(§4-1)는 이동 버튼이 흐려진다. 멈춤은 언제나 눌린다.</li>
+<li>결과는 <strong>화면에 남는 글</strong>로(마지막 결과, 집게 자세, 남은 예산). 사라지는 알림으로 주면 모델이 못 본다.</li>
+<li><strong>방향 화살표.</strong> 버튼의 &quot;앞·왼쪽&quot; 은 팔 기준이고 화면에서는 카메라마다 다른 쪽이다. 고정된 카메라 칸마다 화살표
+둘로 적는다(손목은 팔과 같이 돌아 안 적는다). 시뮬은 simd 에 화면의 세 점이 테이블 어디인지 물어서(지금 <code>top</code> 은 앞이 화면 위쪽, <code>front</code> 는 아래쪽), 실물은 태그 호모그래피로 낸다. 방향을 모르는
+카메라에는 안 그린다. 이것이 없으면 모델이 버튼을 화면에 맞추는 데 걸음을 쓴다.</li>
+<li><strong>[작업 자세].</strong> 접힌 팔은 특이점이라 상대 걸음이 거의 다 막힌다(실측: 앞 100mm 하나만 통과). (220, 0, 160)·아래 보기로 한 번에
+가는 버튼이 있어야 시작할 수 있다. 화면의 첫 안내가 그것이다. 한 걸음 상한은 그대로 받는다.</li>
+<li><strong>[아래 보기].</strong> 이름 붙은 방향 <code>orient: &quot;down&quot;</code> 을 부르는 버튼 하나(§4-1). 회전 버튼 여섯으로는 위에서 잡는 자세를
+거의 못 만든다. 회전 버튼의 한 걸음은 걸음 크기가 같이 정한다 — 시뮬 5·15·30°, 실물 3·8·15°(시작값).</li>
+<li><strong>작업 공간 칸.</strong> 카메라 격자의 한 칸에 상자와 집게의 자리를 위에서 본 그림으로, 가장 가까운 벽까지의 거리를 글로
+적는다. 상자 밖 거절을 누르기 전에 본다.</li>
+<li><strong>영상이 멎으면</strong> (프레임 나이 1초 넘음, 시작값) 그 칸에 &quot;멎음&quot; 을 적고 이동·회전 버튼을 흐리게 한다. 멈춤은 눌린다.</li>
+<li><strong>지난 걸음 넷</strong>이 결과 글 아래에 남는다(무엇을 눌렀고 됐는지). 세션 전에는 팔 고르기와 [시작]만 눌리고, 세션이
+닫히면 닫힌 까닭과 세션 요약(§4-2)이 그 자리에 남는다.</li>
+<li><strong>[허락]은 이 창에 없다</strong>(§5-10). 실물 세션이 대기 중이면 &quot;직접 조종 페이지에서 사람이 누른다&quot; 는 글만 보인다.</li>
+<li>모달이 없다. heartbeat 는 여느 때처럼 이 탭이 보낸다 — 탭이 닫히면 팔이 선다.</li>
+<li>문구는 <code>t('한국어 원문')</code>.</li>
+</ul>
+<h3>4-5. 답안지 — LLM 이 쓰고 결정 모델이 고른다</h3>
+<blockquote>
+<p><strong>멈춤 (2026-12-22).</strong> 관문 J0 를 못 넘었다(§7-1). 설계는 다시 열 때를 위해 남긴다. 아래 예시의 문장(<code>base</code>)은 pilot 에서
+정답 45% 였다 — 쓰지 않는다.</p>
+</blockquote>
+<p>도구 호출형은 걸음마다 범용 LLM 이 보고 생각한다. 정확하지만 느리고 비싸다. 걸음을 <strong>고르는 일</strong>만 결정 모델에게 넘긴다.
+LLM 은 지금 국면에서 고를 수 있는 걸음들을 <strong>답안지</strong>로 적어 주고, 결정 모델이 카메라를 보고 그중 하나를 고르고, 목표
+리더가 그 걸음을 간다. 결정 모델은 숫자를 내지 않는다 — 이름 하나를 고를 뿐이고, 그 이름에 묶인 걸음은 LLM 이 적어 둔 것이다.</p>
+<div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>누가</th>
+<th>하는 일</th>
+<th>얼마나 자주</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>범용 LLM</td>
+<td>과제를 국면으로 쪼갠다(큐브 위로 → 내려가기 → 쥐기 → 옮기기). 국면마다 답안지를 쓴다. 돌아온 결과를 보고 다음 답안지를 쓰거나, 고쳐 쓰거나, 직접 <code>move</code> 로 넘겨받는다</td>
+<td>국면마다 한 번 — 몇 초</td>
+</tr>
+<tr>
+<td>결정 모델</td>
+<td>지금 화면과 답안지를 받아 선택지마다의 확률을 낸다</td>
+<td>걸음마다 — 약 0.2초</td>
+</tr>
+<tr>
+<td>게이트웨이 <code>choose</code></td>
+<td>화면을 찍고, 선택지 순서를 섞어 묻고, 확신이 모자라면 안 움직이고, 넉넉하면 그 선택지의 걸음을 목표 리더에 넘긴다. <strong>한 번 부르면 한 걸음</strong>이다</td>
+<td>걸음마다</td>
+</tr>
+<tr>
+<td>부르는 쪽(<code>piper-mcp</code>)</td>
+<td><code>choose</code> 를 끝날 때까지 되풀이한다. 되풀이의 주인이 박동의 주인이다 — 죽으면 팔이 선다(§11-4 는 그대로)</td>
+<td>—</td>
+</tr>
+</tbody>
+</table></div>
+
+<figure class="fig"><figcaption><b>답안지 — 쓰는 쪽과 고르는 쪽</b><span>LLM 은 국면마다 한 번, 결정 모델은 걸음마다 한 번</span></figcaption>
+<div class="sheet">
+  <div class="who"><small>쓰는 쪽 · 몇 초</small><b>범용 LLM</b><span>과제를 국면으로 쪼개고 국면마다 답안지를 쓴다. 숫자(걸음)는 여기서 정해진다</span></div>
+  <div class="paper">
+    <div class="q"><small>question</small>The gripper must end directly above the red cube. Which one move brings it closer?</div>
+    <div class="oh"><span>선택지</span><span>결정 모델이 읽는 설명</span><span>묶인 걸음</span><span>확률 (예시)</span></div>
+    <div class="opt pick" tabindex="0" data-tip="left — 예시 확률 0.81, 걸음 dy +20"><code>left</code><span class="says">the cube is to the left of the gripper</span><span class="mv">dy +20</span><span class="pb"><i style="width:81%"></i></span><span class="pv">0.81</span></div><div class="opt" tabindex="0" data-tip="forward — 예시 확률 0.11, 걸음 dx +20"><code>forward</code><span class="says">the cube is farther from the robot base</span><span class="mv">dx +20</span><span class="pb"><i style="width:11%"></i></span><span class="pv">0.11</span></div><div class="opt" tabindex="0" data-tip="back — 예시 확률 0.03, 걸음 dx −20"><code>back</code><span class="says">the cube is nearer to the robot base</span><span class="mv">dx −20</span><span class="pb"><i style="width:3%"></i></span><span class="pv">0.03</span></div><div class="opt" tabindex="0" data-tip="right — 예시 확률 0.03, 걸음 dy −20"><code>right</code><span class="says">the cube is to the right of the gripper</span><span class="mv">dy −20</span><span class="pb"><i style="width:3%"></i></span><span class="pv">0.03</span></div><div class="opt" tabindex="0" data-tip="above — 예시 확률 0.02, 걸음 끝"><code>above</code><span class="says">the gripper is directly above the cube</span><span class="mv">끝</span><span class="pb"><i style="width:2%"></i></span><span class="pv">0.02</span></div>
+    <div class="pf">확신 0.76 ≥ 0.67 → <b>left</b> 를 간다. 모자라면 안 움직이고 <code>unsure</code></div>
+  </div>
+  <div class="who"><small>고르는 쪽 · 약 0.2초</small><b>결정 모델</b><span>화면과 설명만 보고 이름 하나를 고른다. 걸음의 숫자는 안 본다</span></div>
+</div>
+<div class="loop">
+  <span class="node">화면을 찍는다</span><i></i><span class="node">순서를 섞어 묻는다</span><i></i><span class="node">확신이 넉넉한가</span><i></i>
+  <span class="node new">목표 리더가 한 걸음<small>가드는 전부 그대로</small></span><i></i><span class="node">다시 화면</span>
+</div>
+<p class="note">되풀이는 <code>piper-mcp</code> 프로세스가 돌린다. 끝나는 까닭(<code>done</code>·<code>unsure</code>·거절·<code>stuck</code>·걸음 수·예산)과 마지막 화면이 LLM 에게 돌아가고, LLM 이 다음 답안지를 쓰거나 직접 넘겨받는다. 확률 값은 그림을 위한 예시다 — 12-22 에 관문 J0 를 쟀고 못 넘었다(정답 81%, 팔에 가려지면 31%) — 이 갈래는 멈췄다.</p>
+</figure>
+
+<p>답안지 하나의 모양.</p>
+<pre><code class="language-json">{ &quot;question&quot;: &quot;`top` is the view from above, `wrist` is the gripper camera. The gripper must end directly above the red cube. Which one move brings it closer?&quot;,
+  &quot;cameras&quot;: [&quot;top&quot;, &quot;wrist&quot;],
+  &quot;options&quot;: {
+    &quot;forward&quot;: { &quot;says&quot;: &quot;the cube is farther from the robot base than the gripper&quot;, &quot;move&quot;: { &quot;dx&quot;: 20 } },
+    &quot;back&quot;:    { &quot;says&quot;: &quot;the cube is nearer to the robot base than the gripper&quot;,    &quot;move&quot;: { &quot;dx&quot;: -20 } },
+    &quot;left&quot;:    { &quot;says&quot;: &quot;the cube is to the left of the gripper&quot;,                   &quot;move&quot;: { &quot;dy&quot;: 20 } },
+    &quot;right&quot;:   { &quot;says&quot;: &quot;the cube is to the right of the gripper&quot;,                  &quot;move&quot;: { &quot;dy&quot;: -20 } },
+    &quot;above&quot;:   { &quot;says&quot;: &quot;the gripper is directly above the cube&quot;,                   &quot;end&quot;: true }
+  },
+  &quot;check&quot;: &quot;In `wrist`, is the red cube centered between the two fingers?&quot;,
+  &quot;min_confidence&quot;: 0.67,
+  &quot;max_steps&quot;: 15 }
+</code></pre>
+<ul>
+<li><strong>선택지 = 설명 + 걸음.</strong> 결정 모델이 읽는 것은 <code>says</code> 뿐이다. <code>move</code> 는 목표 리더의 한 걸음과 같은 꼴이고(§4-1 —
+상대·절대·<code>orient</code>·<code>gripper</code>), <code>end</code> 가 붙은 선택지는 걸음 없이 국면을 끝낸다. 질문과 설명은 영어로 쓴다(jev-integration).</li>
+<li><strong>한 번에 한 걸음.</strong> <code>choose(sheet)</code> 는 한 번 묻고 한 걸음 간다. 답은 <code>move</code> 의 결과(§4-2)에 고른 이름, 선택지마다의 확률,
+<code>confidence</code> 를 더한 것이다. 자세 열(<code>path</code>)은 못 묶는다 — 걸음마다 다시 보는 것이 이 갈래의 값이다.</li>
+<li><strong>되풀이가 끝나는 까닭</strong> — MCP 의 <code>piper_choose</code> 가 돌려주는 것: <code>done</code>(<code>end</code> 선택지를 골랐고 <code>check</code> 가 예) ·
+<code>unsure</code>(확신 부족 — 안 움직였다) · 가드의 거절 코드(§4-2) · <code>stuck</code>(왔다 갔다만 한다 — 같은 자리를 세 번째 밟았다) ·
+<code>max_steps</code> · <code>budget</code>. 고른 이름의 열과 마지막 화면이 같이 온다. LLM 이 그것을 보고 다음을 정한다.</li>
+<li><strong>받을 때 검사.</strong> 선택지 2~12개(시작값), 걸음마다 한 걸음 상한 안, <code>cameras</code> 의 이름이 질문에 전부 들어 있나(안 가리킨
+그림은 결정 모델이 400 으로 거절한다), 질문·설명의 길이. 하나라도 걸리면 답안지를 통째로 거절하고 이유를 돌려준다.</li>
+<li><strong>묻기만 하는 답안지.</strong> 선택지가 전부 <code>end</code> 면 팔은 안 움직인다. &quot;집게 사이에 큐브가 있나&quot; 를 LLM 이 그림을 받는 대신
+확률로 받는다 — jev-integration 의 <code>ask()</code> 와 같은 일이고 같은 문을 쓴다.</li>
+</ul>
+<p>결정 모델의 약점을 설계가 받는 자리(§1-4).</p>
+<div class="tw"><table class="">
+<thead>
+<tr>
+<th>약점</th>
+<th>받는 법</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>첫 선택지로 기운다</td>
+<td>부를 때마다 순서를 섞고, 섞은 순서를 저널에 남겨 기운 정도를 잰다</td>
+</tr>
+<tr>
+<td>&quot;해당 없음&quot; 이 잘 안 통한다</td>
+<td>멈춤을 선택지에 맡기지 않는다. 확신 임계(<code>unsure</code>), 곁들인 예/아니오(<code>check</code>), 걸음 수 상한, <code>stuck</code> 이 멈춘다</td>
+</tr>
+<tr>
+<td>맞는 것이 없어도 하나는 고른다</td>
+<td>고른 것은 작은 걸음 하나이고 그 걸음은 §5 의 가드를 전부 탄다. 틀린 고르기의 값은 한 걸음이다</td>
+</tr>
+<tr>
+<td>세기·숫자·여러 단계</td>
+<td>답안지 하나에 눈으로 답할 질문 하나. 숫자는 <code>move</code> 에 있고 결정 모델은 안 본다</td>
+</tr>
+<tr>
+<td>가려지면 확신하는 오답</td>
+<td>손목 카메라를 같이 준다. 국면이 끝나면 LLM 이 직접 본다</td>
+</tr>
+<tr>
+<td>그림에서 방향을 고르는 능력은 미지</td>
+<td>J0 에서 팔 없이 잰다(§8). 못 넘으면 이 갈래는 거기서 멈춘다</td>
+</tr>
+</tbody>
+</table></div>
+<p>셈(계획값): 고르기 0.2초 + 20mm 걸음 0.25초(시뮬 속도)로 걸음당 약 0.45초다. 큐브 위로 가는 데 열 걸음이면 5초, 값은
+$0.003 이다. LLM 은 국면마다 한 번만 든다.</p>
+<h3>4-6. 지켜보는 화면 — 직접 조종 페이지 (<code>/direct</code>)</h3>
+<p>도구 호출형과 답안지는 에이전트가 <strong>화면 없이</strong> 팔을 움직인다. 조작판만 있으면 그때 사람이 볼 수 있는 것은 팔과 E-stop
+뿐이다. 그래서 누르는 화면(조작판)과 따로, 사람이 지켜보는 페이지를 앱 틀 안에 둔다. 내비 이름은 &quot;직접 조종&quot; 이고
+그림은 <a href="llm-direct-control-ui.html">화면 초안</a> 4·5·6 이다.</p>
+<ul>
+<li><strong>이 페이지는 조종하지 않는다.</strong> 이동 버튼이 없다. 있는 것은 보는 것과 세우는 것, 그리고 실물의 허락이다.</li>
+<li>탭 셋(제목 바로 옆): <strong>세션 · 답안지 · 기록.</strong></li>
+</ul>
+<div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>탭</th>
+<th>보이는 것</th>
+<th>단계</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>세션</td>
+<td>문의 상태(읽기만), 팔마다 한 칸 — 잡은 쪽(외부 에이전트·조작판), 상태(서 있음·가는 중·자세 열 몇 번째), 예산 막대 둘, 카메라 하나(눌러서 바꾼다), 호출 기록의 꼬리(시각·호출·판정·이유), 세션 요약. 버튼은 [세션 닫기]·[조작판 창 열기 ↗]</td>
+<td>1</td>
+</tr>
+<tr>
+<td>〃</td>
+<td>[멈춤] — <code>halt</code> 가 생기는 3단계부터. 그 전에 세우는 길은 [세션 닫기]와 E-stop 이다</td>
+<td>3</td>
+</tr>
+<tr>
+<td>〃</td>
+<td>대기 중인 실물 세션의 [허락]·[거절] — §5-10</td>
+<td>4</td>
+</tr>
+<tr>
+<td>답안지</td>
+<td>이 세션의 답안지 열(끝난 까닭과 함께), 지금 답안지(질문·카메라·임계·걸음 수·<code>check</code>), 선택지 표(설명·묶인 걸음·이번 고르기의 확률), 확신·지연·물은 순서, 걸음 띠(고른 이름과 확신, 안 움직인 걸음은 따로 칠한다), 밖으로 나간 사진의 장수와 범위</td>
+<td>J1</td>
+</tr>
+<tr>
+<td>기록</td>
+<td>지난 세션들 — 세션 요약과 호출 목록. 재료는 저널(§5-8)이고 사진은 없다</td>
+<td>1</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>재료는 <code>GET /api/leader/goal/status</code>(세션·문의 상태·최근 호출)와 <code>GET …/journal</code> 이다. <code>status</code> 는 0.5초마다 읽는다(자세
+조종 패널과 같다).</li>
+<li><strong>설정 → 에이전트에 카드 둘.</strong> <em>외부 조종 문</em> — <code>PIPER_EXT_MOTION</code> 의 지금 값과 두 열쇠의 상태를 <strong>보여 주기만</strong> 한다(§6).
+<em>결정 모델</em> — 키 넣기·지우기, 오늘 호출 수, 사진의 범위, &quot;켜면 걸음마다 카메라 사진이 TypeSafe 로 나갑니다&quot;. jev-integration
+의 설정 카드와 같은 카드다. 문 카드는 1단계, 결정 모델 카드는 J1.</li>
+<li>모달이 없다. 문구는 <code>t('한국어 원문')</code>.</li>
+</ul>
+</div></details>
+<details open><summary><span class="n">5</span><span>가드</span></summary><div class="body"><p>있는 층(robotd <code>filter_goal</code>·데드맨, 릴레이 낡음 보류, estopd, 배타)은 그대로다. 목표 리더가 더하는 것.</p>
+
+<figure class="fig"><figcaption><b>모델의 목표가 팔에 닿기까지</b><span>위에서 아래로 지난다. 파란 테두리가 이번에 더하는 층</span></figcaption>
+<div class="layers">
+  <div class="stack">
+    <div class="ly src"><b>모델이 낸 목표</b><small>믿지 않는다</small></div>
+    <div class="dn"></div>
+    <div class="ly new"><div class="lh"><b>목표 리더</b><span class="back">걸리면 움직이지 않고 이유를 돌려준다 ↩</span></div><div class="chips"><span class="chip">작업 공간 상자</span><span class="chip">한 걸음 상한</span><span class="chip">속도 상한</span><span class="chip">도달·바닥</span><span class="chip">예산 60번·10분</span><span class="chip">못 따라오면 멈춤</span><span class="chip">저널</span><span class="chip later">접촉 정지</span><span class="chip later">사람의 허락</span><span class="chip later">팔 하나</span></div></div>
+    <div class="dn"></div>
+    <div class="ly"><div class="lh"><b>릴레이 30Hz</b></div><div class="chips"><span class="chip">리더가 0.5초 낡으면 전송 보류</span></div></div>
+    <div class="dn"></div>
+    <div class="ly"><div class="lh"><b>robotd <code>filter_goal</code></b></div><div class="chips"><span class="chip">관절 범위</span><span class="chip">틱당 걸음 상한</span><span class="chip">바닥 평면</span><span class="chip">명령 데드맨 500ms</span></div></div>
+    <div class="dn"></div>
+    <div class="ly src"><b>팔</b></div>
+  </div>
+  <div class="rail"><b>estopd</b><small>독립 프로세스. heartbeat 가 끊기면 2.5초 안에 활동을 SIGKILL — 어느 층과도 무관하게</small>
+    <b style="margin-top:10px">사람</b><small>E-stop, 조작판의 멈춤. 모델 쪽 안전장치는 세지 않는다</small></div>
+</div>
+<div class="legend"><span><i class="chip k"></i>1단계</span><span><i class="chip k later"></i>4단계(실물)에서 더한다</span></div>
+</figure>
+
+<div class="tw"><table class="wide num">
+<thead>
+<tr>
+<th>#</th>
+<th>가드</th>
+<th>내용</th>
+<th>단계</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>거절하지 자르지 않는다</td>
+<td>범위 밖 목표는 <strong>움직이지 않고</strong> 이유를 돌려준다. 조용히 자르면 모델이 믿는 위치와 실제가 벌어진다</td>
+<td>1</td>
+</tr>
+<tr>
+<td>2</td>
+<td>작업 공간 상자</td>
+<td><code>WorkspaceBox</code> 를 집게 중심에. 좁게 시작한다. 밖에서 시작했으면 돌아오는 방향만 받는다</td>
+<td>1</td>
+</tr>
+<tr>
+<td>3</td>
+<td>한 걸음 상한</td>
+<td>시뮬 100mm·30°, 실물 40mm·15° (시작값). 넘으면 <code>too_far</code>. <code>orient: &quot;down&quot;</code> 은 각도 상한에서 뺀다 — 접힌 자세에서 아래를 보는 데만 116° 다. 가는 중에 쌓이는 걸음도 이 안이다 — 목표가 실제보다 이만큼 넘게 앞서면 <code>busy</code></td>
+<td>1</td>
+</tr>
+<tr>
+<td>4</td>
+<td>속도 상한</td>
+<td>시뮬 0.08m/s(웹 리더 값)·30°/s, 관절 60°/s. 실물은 절반</td>
+<td>1</td>
+</tr>
+<tr>
+<td>5</td>
+<td>도달·바닥</td>
+<td>IK 잔차 5mm·3° 초과, 관절 25° 튐, 바닥 아래는 거절(웹 리더와 같은 기준)</td>
+<td>1</td>
+</tr>
+<tr>
+<td>6</td>
+<td>예산</td>
+<td>세션당 동작 60번·10분(시작값). 닿으면 세션을 닫는다. 자세 열은 자세마다 한 번으로 센다. 큐브 하나 옮기기에는 넉넉하다(밖의 측정: 집거나 놓기 한 번에 자세 3~4개). 긴 과제는 모자란다 — 밖의 실물 평균이 호출 21.9번 × 자세 2.3~2.6개, 6.6분이다(SOLVE). 과제를 키울 때 같이 올린다</td>
+<td>1</td>
+</tr>
+<tr>
+<td>7</td>
+<td>따라오지 못하면 멈춤</td>
+<td>시킨 자세와 실제가 벌어지면 그 자리에 서고 <code>tracking</code>. 자세 열의 남은 것은 버린다</td>
+<td>1</td>
+</tr>
+<tr>
+<td>8</td>
+<td>저널</td>
+<td>호출마다 목표·판정·이유·결과를 JSONL 로. 사진은 안 싣는다</td>
+<td>1</td>
+</tr>
+<tr>
+<td>9</td>
+<td>접촉 정지</td>
+<td>이동 중 관절 부하가 임계를 넘으면 서고 <code>contact</code>. 재료는 <code>/api/robots/load</code>. <strong>실물의 전제다</strong> — 밖의 실물 시험에서 주된 사고는 충돌이었고 Franka 는 충돌 반사로 선 뒤 오류를 풀 수 있었다(§1-3). Piper 는 기구 한계에 부딪히면 래치되어 <code>0x150</code> 리셋 전에는 안 움직인다(<a href="joint-diagnostics.md">joint-diagnostics</a>) — 에이전트가 풀 길이 없으니, 래치보다 먼저 서야 세션이 이어진다</td>
+<td>4</td>
+</tr>
+<tr>
+<td>10</td>
+<td>사람의 허락</td>
+<td>실물 팔의 세션은 <strong>대기</strong>로 시작한다. 사람이 화면에서 [허락]을 눌러야 움직이고, 허락은 세션과 함께 끝난다. 외부 토큰으로는 못 누른다. <strong>[허락]은 직접 조종 페이지(§4-6)에만 있다</strong> — 조작판에는 없고, 조작판 세션을 연 브라우저에서 온 허락은 거절한다. 조작판에 두면 화면을 누르는 모델이 스스로 누른다. 두 브라우저를 가르는 법은 §13</td>
+<td>4</td>
+</tr>
+<tr>
+<td>11</td>
+<td>팔 하나</td>
+<td>두 팔 사이 간섭 검사가 생기기 전에는 한 번에 한 팔만</td>
+<td>4</td>
+</tr>
+<tr>
+<td>12</td>
+<td>답안지</td>
+<td>받을 때 전부 검사하고 걸리면 통째로 거절(§4-5). 고르기 하나는 걸음 하나다. 확신이 임계 아래면 안 움직인다. 결정 모델을 못 부르면(끊김·시간 초과·한도) 안 움직이고 <code>decision</code>. 고르기도 세션 예산(6)에서 센다</td>
+<td>J1</td>
+</tr>
+</tbody>
+</table></div>
+
+<figure class="fig"><figcaption><b>작업 공간 상자와 한 걸음 상한</b><span>치수 그대로 그렸다. 상자는 지금 말단 조그가 쓰는 값이고 좁게 시작한다</span></figcaption>
+<div class="two ws"><div><p class="ct">옆에서 <span>x–z</span></p>
+<svg viewBox="-150 -570 790 650" role="img" aria-label="작업 공간 옆에서 본 그림">
+  <line x1="-150" y1="0" x2="640" y2="0" class="fl"/><text x="632" y="34" class="t m" text-anchor="end">바닥 z = 0</text>
+  <rect x="100" y="-500" width="400" height="450" rx="6" class="box"/>
+  <rect x="-28" y="-46" width="56" height="46" rx="6" class="base"/><text x="0" y="34" class="t m" text-anchor="middle">팔 원점</text>
+  <circle cx="320" cy="-250" r="100" class="capS"/><circle cx="320" cy="-250" r="40" class="capR"/><circle cx="320" cy="-250" r="7" class="pt"/>
+  <text x="300" y="-518" class="t" text-anchor="middle">x 100 ~ 500 mm</text>
+  <text x="518" y="-268" class="t">z 50</text><text x="518" y="-232" class="t">~ 500</text>
+  <text x="320" y="-362" class="t m" text-anchor="middle">시뮬 100mm</text>
+  <text x="320" y="-118" class="t m" text-anchor="middle">안쪽 원이 실물 40mm</text>
+</svg></div><div><p class="ct">위에서 <span>x–y</span></p>
+<svg viewBox="-150 -370 790 740" role="img" aria-label="작업 공간 위에서 본 그림">
+  <rect x="100" y="-300" width="400" height="600" rx="6" class="box"/>
+  <rect x="-28" y="-28" width="56" height="56" rx="6" class="base"/><text x="0" y="62" class="t m" text-anchor="middle">팔 원점</text>
+  <line x1="28" y1="0" x2="86" y2="0" class="arr"/><text x="60" y="-22" class="t m" text-anchor="middle">x 앞</text>
+  <circle cx="320" cy="60" r="100" class="capS"/><circle cx="320" cy="60" r="40" class="capR"/><circle cx="320" cy="60" r="7" class="pt"/>
+  <text x="300" y="-318" class="t" text-anchor="middle">x 100 ~ 500 mm</text>
+  <text x="518" y="-8" class="t">y ±300</text>
+</svg></div></div>
+<div class="legend"><span><i class="sw boxk"></i>작업 공간 상자</span><span><i class="sw capSk"></i>한 걸음 상한 — 시뮬</span><span><i class="sw capRk"></i>한 걸음 상한 — 실물</span></div>
+</figure>
+
+<p>끝까지 안 여는 것: 토크 끔, 영점, 캘리브레이션, 안전 설정 변경, 바닥 필터 끄기, 관절 직접 지령.</p>
+<p><strong>모델 쪽 안전장치는 가드로 세지 않는다.</strong> Skydive 는 전송·삭제 앞에서 검토를 청하고 사람이 마우스를 움직이면 멈추지만,
+조작판의 버튼은 그 검토 대상이 아니고 멈춤도 &quot;일부 동작은 계속될 수 있다&quot; 고 적혀 있다. 사람이 세우는 길은 E-stop 과
+조작판의 멈춤이다. 모델이 멎으면(한도 절반에서 묻는 동안 포함) 팔은 그 자리에 서 있다가 5분 뒤 세션이 닫힌다.</p>
+</div></details>
+<details open><summary><span class="n">6</span><span>표면</span></summary><div class="body"><div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>입구</th>
+<th>경로</th>
+<th>인증</th>
+<th>비고</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>내부</td>
+<td><code>POST /api/leader/goal/start</code>·<code>move</code>·<code>stop</code>, <code>step</code>·<code>halt</code>, <code>GET …/look</code>·<code>status</code>·<code>axes</code>·<code>journal</code>. <code>arm</code> 은 4단계</td>
+<td>세션 쿠키(LAN)</td>
+<td>조작판과 직접 조종 페이지(§4-6)가 쓴다. <code>step</code> 이 안 기다리는 호출이다. <code>halt</code> 는 외부가 연 세션도 세운다 — 에이전트는 <code>halted</code> 를 받는다. <code>arm</code> 이 허락이다(§5-10)</td>
+</tr>
+<tr>
+<td>외부</td>
+<td><code>/api/ext/v1/motion/start</code>·<code>move</code>·<code>look</code>·<code>status</code>·<code>stop</code></td>
+<td>Bearer + <strong><code>PIPER_EXT_MOTION</code></strong></td>
+<td><code>off</code>(기본) 이면 403 과 이유. <code>sim</code> 이면 <code>sim_*</code> 팔로워만. <code>on</code> 은 4단계 — 그 전에는 <code>sim</code> 과 같다. <code>status</code>·<code>stop</code> 은 문이 닫혀 있어도 된다(멈추는 것은 안 막는다)</td>
+</tr>
+<tr>
+<td>MCP</td>
+<td><code>piper_motion_start</code>·<code>piper_move</code>·<code>piper_look</code>·<code>piper_motion_stop</code></td>
+<td><code>piper-mcp --motion</code> 일 때만 등록</td>
+<td>기본 도구 목록은 그대로. heartbeat 는 자기가 연 세션에만 펌프</td>
+</tr>
+</tbody>
+</table></div>
+<p>| 답안지 | 내부 <code>POST /api/leader/goal/choose</code> · 외부 <code>/api/ext/v1/motion/choose</code> · MCP <code>piper_choose</code>(되풀이는 MCP 프로세스가 한다) | 위의 것 + <strong>결정 모델 키</strong>(게이트웨이만 안다 — jev-integration) | 키가 없으면 503. 켜면 걸음마다 카메라 사진이 밖으로 나간다(§10-11) |</p>
+
+<figure class="fig"><figcaption><b>열쇠가 둘 다 있어야 움직인다</b><span>한쪽만으로는 도구가 안 보이거나 403 이다. 답안지는 결정 모델 키가 하나 더 든다</span></figcaption>
+<div class="keys">
+  <div class="key"><small>에이전트 쪽</small><code>piper-mcp --motion</code><span>없으면 도구가 등록되지 않는다</span></div>
+  <b class="op">+</b>
+  <div class="key wide"><small>게이트웨이 쪽</small><code>PIPER_EXT_MOTION</code>
+    <div class="seg"><span class="on"><b>off</b>기본 · 403</span><span><b>sim</b><code>sim_*</code> 팔만</span><span><b>on</b>4단계</span></div></div>
+  <b class="op">→</b>
+  <div class="key out"><small>결과</small><span class="big">팔이 움직인다</span></div>
+</div></figure>
+
+<p>열쇠가 둘이다 — 에이전트 쪽 <code>--motion</code> 과 게이트웨이 쪽 <code>PIPER_EXT_MOTION</code>. 한쪽만으로는 팔이 안 움직인다. 답안지는
+여기에 결정 모델 키가 하나 더 든다.
+<strong>문은 화면에서 못 바꾼다.</strong> <code>PIPER_EXT_MOTION</code> 은 환경변수로만 바꾸고 설정 카드는 상태만 보여 준다(§4-6) — 화면에서 바꿀
+수 있으면 화면을 누르는 모델도 바꿀 수 있다.
+도구 설명에는 좌표계, 단위, 그리퍼 치수, &quot;쥔 것은 <code>holding</code> 으로 확인한다&quot; 를 싣는다. 예시는 절대 목표와 자세 열로 든다
+(§4-1). 범위 밖 목표는 잘리지 않고 거절된다는 것도 적는다.</p>
+<h3>6-1. 모델이 부를 것을 아는 길</h3>
+<p>게이트웨이는 모델에게 말을 걸지 않는다. 모델이 읽는 글은 넷이고, 갈래마다 닿는 것이 다르다.</p>
+<div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>갈래</th>
+<th>아는 길</th>
+<th>우리가 쓰는 글</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>도구 호출형</td>
+<td>접속할 때 MCP 가 넘기는 <strong>도구 목록</strong>(이름·인자·설명)과 <strong>서버 안내문</strong>(<code>instructions</code>). <code>--motion</code> 이 없으면 도구가 목록에 없어 모델은 있는 줄도 모른다. 부른 뒤에는 결과의 <code>code</code>·<code>reason</code> 이 가르친다(§4-2)</td>
+<td>안내문 · 도구 설명</td>
+</tr>
+<tr>
+<td>화면 조작형</td>
+<td>호출이 없다. 조작판 화면과, 사람이 채팅창에 적는 과제 문장뿐이다. 시스템 프롬프트는 우리 것이 아니다</td>
+<td>버튼의 글자·방향 화살표·남는 글(§4-4) · 과제 문장(§7)</td>
+</tr>
+<tr>
+<td>답안지</td>
+<td><code>piper_choose</code> 는 도구 목록으로 안다. 답안지를 <strong>잘 쓰는 법</strong>은 따로 배워야 한다</td>
+<td>도구 설명의 예시 하나 · 스킬 · 거절의 이유(§4-5)</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong><code>--motion</code> 안내문 (1단계).</strong> 지금 안내문(미션 수준, <a href="../plugin-sdk/piper_plugin/mcp.py">mcp.py</a> <code>INSTRUCTIONS</code>) 뒤에 <code>--motion</code> 일 때만
+붙인다. 열 줄 안으로 쓰고 숫자는 도구 설명에 둔다. 적는 것:</p>
+<ul>
+<li>순서 — <code>piper_motion_start</code> → <code>piper_look</code> → <code>piper_move</code> 를 되풀이 → <code>piper_motion_stop</code>. 닫으면 세션 요약이 온다.</li>
+<li>시키는 것은 <strong>집게 중심이 갈 자리</strong>다. 관절이 아니다. 좌표는 팔 기준이고 자세한 것은 <code>piper_move</code> 의 설명에 있다.</li>
+<li>범위 밖 목표는 잘리지 않고 <strong>거절된다.</strong> <code>code</code> 를 보고 고쳐 부른다. 같은 목표를 다시 내지 않는다.</li>
+<li>쥐었는지는 화면이 아니라 <code>holding</code> 으로 확인한다.</li>
+<li>세션에는 예산이 있고(동작 수·시간), 오래 부르지 않으면 닫힌다. 남은 것은 결과에 있다.</li>
+<li>문이 닫혀 있으면 403 이 온다. 장치나 설정을 손대려 하지 말고 사람에게 말한다. 실물 팔은 사람의 허락을 기다린다.</li>
+<li>이 서버가 죽으면 팔은 2.5초 안에 선다. 위험하면 <code>piper_estop</code> — 묻지 말고 누른다.</li>
+</ul>
+<p><strong>답안지 스킬 (J1).</strong> <code>.claude/skills/piper-sheet/SKILL.md</code> — <code>piper-episode</code>·<code>piper-plugin</code> 옆이고 배포도 같은 길이다
+(<a href="agent-cli.md">agent-cli</a> §4-2). 스킬은 이 문서를 되풀이하지 않고 요령과 순서만 든다(정본은 §4-5). 첫 판에 적는 것(계획값):</p>
+<ul>
+<li>과제를 국면으로 쪼개고, 답안지 하나에는 <strong>눈으로 답할 질문 하나</strong>만 둔다. 세기·숫자·여러 단계를 묻지 않는다.</li>
+<li>설명(<code>says</code>)은 할 동작이 아니라 <strong>화면에 보이는 관계</strong>로 쓴다 — &quot;move left&quot; 가 아니라 &quot;the cube is to the left of the gripper&quot;.</li>
+<li>질문은 <code>cameras</code> 의 이름을 전부, 한 번씩 가리킨다. 질문과 설명은 영어로 쓴다.</li>
+<li>멈춤을 선택지에 맡기지 않는다. <code>end</code> 선택지와 <code>check</code> 를 같이 둔다.</li>
+<li>걸음은 작게 묶는다 — 틀린 고르기의 값이 그 한 걸음이다. 멀 때는 큰 걸음 답안지, 가까워지면 작은 걸음 답안지로 바꾼다.</li>
+<li>끝난 까닭마다 할 일 — <code>done</code> 이면 <code>piper_look</code> 으로 직접 한 번 보고 다음 국면으로. <code>unsure</code> 면 질문을 고쳐 쓰거나 카메라를
+바꾸거나 <code>piper_move</code> 로 넘겨받는다. <code>stuck</code> 이면 걸음을 줄이거나 넘겨받는다. 가드의 거절이면 그 <code>code</code> 대로 고친다.</li>
+</ul>
+<p>요령은 <strong>재서 얻은 것만</strong> 남긴다 — J0·J2 의 결과로 고치고, 근거 없는 줄은 뺀다. 스킬은 Claude Code 의 것이라 다른 CLI 는
+읽지 못한다. 그래서 <code>piper_choose</code> 의 도구 설명에도 잘 쓴 답안지 하나는 싣는다.</p>
+<p><strong>과제 문장 (3단계).</strong> 화면 조작형은 사람이 매번 다르게 적으면 회차를 서로 견줄 수 없다. 문장을 고정하고, 도구 호출형의
+측정 도구도 <strong>같은 문장</strong>을 쓴다(§7).</p>
+<p><strong>이 글들은 하네스의 일부다.</strong> 안내문·도구 설명·스킬·과제 문장이 바뀌면 숫자가 바뀐다(§1-3). 측정 기록에 돌릴 때의 글을
+같이 남긴다(§7).</p>
+</div></details>
+<details open><summary><span class="n">7</span><span>측정 (2단계)</span></summary><div class="body"><p>시뮬의 큐브를 통에 넣기. 스크립트 시연과 같은 과제이고 같은 범위(x 0.28~0.42, y ±0.12)에 무작위로 놓는다.</p>
+<div class="tw"><table class="">
+<thead>
+<tr>
+<th>항목</th>
+<th>내용</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>채점</td>
+<td>simd <code>objects</code> 의 큐브 위치가 통 안인가. 사람이 안 본다</td>
+</tr>
+<tr>
+<td>돌리는 법</td>
+<td><code>tools/goal_eval.py</code> — 시뮬 리셋 → CLI 를 비대화로(<code>--mcp-config</code>·<code>--max-budget-usd</code>) → 채점 → 기록. CLI 에 주는 것은 고정한 과제 문장 하나다(아래)</td>
+</tr>
+<tr>
+<td>기록</td>
+<td>성공, 호출 수, 동작 수, 걸린 시간, 비용, 거절 사유별 횟수, 허공 쥐기 횟수, 절대·상대 걸음의 수와 각각의 거절. 모델이 읽은 글(안내문·도구 설명·스킬·과제 문장)의 해시도 — 글이 바뀐 회차를 섞어 평균 내지 않게(§6-1)</td>
+</tr>
+<tr>
+<td>조건</td>
+<td>기준 하나에서 <strong>요인을 하나씩</strong> 바꾼다(전부 곱하면 회수를 감당 못 한다). 조건마다 20회 — 아래 표</td>
+</tr>
+<tr>
+<td>기준선</td>
+<td>스크립트 시연 — 한 바퀴 약 12초(계획값). 성공률은 같은 채점기로 같이 잰다</td>
+</tr>
+</tbody>
+</table></div>
+<div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>조건</th>
+<th>기준에서 바꾸는 것</th>
+<th>보려는 것</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>기준</td>
+<td>— 모델 A, 카메라 top+wrist, 자세 열(넷까지), <code>locate</code> 없음</td>
+<td></td>
+</tr>
+<tr>
+<td>한 걸음씩</td>
+<td><code>path</code> 길이 1 로 묶는다</td>
+<td>자세 열이 호출·시간·성공을 얼마나 바꾸나(§1-3 은 성공률 두 배)</td>
+</tr>
+<tr>
+<td>카메라</td>
+<td>+front</td>
+<td>카메라 하나를 더하는 값</td>
+</tr>
+<tr>
+<td>좌표 재기</td>
+<td><code>locate</code> 있음(<code>plane</code>·<code>two_view</code>)</td>
+<td>성공률과 <strong>동작 수</strong>. 값이 동작 수에서만 보일 수 있다(§1-3)</td>
+</tr>
+<tr>
+<td>모델</td>
+<td>모델 B</td>
+<td>모델이 바뀌면 숫자가 얼마나 바뀌나. 실물을 여는 기준(§11-2)은 모델을 정해 놓고 말해야 한다</td>
+</tr>
+<tr>
+<td>답안지</td>
+<td>걸음을 고르는 일을 결정 모델에게(§4-5). 모델 A 는 답안지만 쓴다</td>
+<td>성공률·시간·비용이 기준과 얼마나 다른가. J1 이 된 뒤에 더한다</td>
+</tr>
+</tbody>
+</table></div>
+<p>다섯 조건, 100회다(답안지 조건을 더하면 여섯, 120회). 모델 A·B 는 돌릴 때 가장 나은 둘로 정한다 — 범용 프런티어 모델이어야 하고, 이 기계의 로컬
+판단 모델(qwen2.5:7b)은 후보가 아니다(밖의 측정에서 가벼운 모델은 같은 하네스로 2.0% 였다 — Astranomy 의 GPT-6 Luna). <code>locate</code> 는 조건에 넣기 전에
+따로 잰다: simd <code>objects</code> 의 위치를 정답으로 <code>plane</code>·<code>two_view</code> 의 오차를 mm 로.</p>
+<p>답안지 갈래는 그 전에 <strong>팔 없이</strong> 잰다(J0, §8). 시뮬에 큐브와 집게를 무작위로 놓고 화면을 찍어 답안지를 물으면, 정답은
+simd 가 아는 두 위치의 차이다. 적는 것: 방향 정답률(어긋난 거리별), 임계를 넘긴 오답, <code>unsure</code> 의 비율, 같은 화면에 순서만
+섞었을 때 답이 바뀌는 비율, 지연. 질문 셋을 잰다 — 어느 쪽으로 가나, 더 내려가나, 집게 사이에 있나.</p>
+<p>J0 의 채점은 <strong>보내기 전에</strong> 정했다(2026-12-22, 숫자는 <a href="../tools/sheet_eval.py">sheet_eval.py</a> 맨 위). 묶음이 둘이다 — <code>pilot</code>(장면
+52)으로 문장 셋 중 하나를 고르고, 고른 문장 하나로 <code>gate</code>(장면 200, 방향은 120)를 한 번 잰다. 합격은 gate 로만 정한다.</p>
+<ul>
+<li><strong>방향 정답</strong> — 그 20mm 걸음을 가면 실제로 가까워지는 답. 대각선이면 둘 다 맞다. 가까워지는 걸음이 없으면 &quot;바로 위&quot; 가 정답이다.</li>
+<li><strong>임계를 넘긴 오답</strong> — 확신 0.67 을 넘겨 팔이 움직였을 것 가운데 틀린 비율. 합격선은 30mm 넘게 어긋난 장면(80)만 센다.</li>
+<li>&quot;내려가나&quot;·&quot;사이에 있나&quot; 는 40장면씩 같은 숫자로 적는다. 관문은 방향이고, 여기서 떨어진 질문은 그 국면을 LLM 이 직접 본다.</li>
+<li>장면이 알려 준 것 둘 — 집게가 큐브에 다가가면 위 카메라에서 큐브가 <strong>팔에 가려진다</strong>(방향 120장면 중 31). 손목 화면은 90° 돌아가
+있다(화면 위쪽 = 로봇의 오른쪽). 둘 다 문장을 쓰는 LLM 이 알아야 한다.</li>
+</ul>
+<p>화면 조작형은 API 가 없어 이 도구로 못 돌린다. 3단계에서 같은 과제를 손으로 5회 돌리고 성공과 시간만 적는다 — 같은
+과제·같은 채점기로 두 방식을 나란히 놓는 것이 목적이다.</p>
+<p>과제 문장은 하나로 고정한다(시작값). 몸통은 두 방식이 같고 마지막 문장만 다르다. 물체를 가리키는 말(색 등)은 장면에 맞춰
+한 번 정하고 그 뒤로 안 바꾼다.</p>
+<ul>
+<li>몸통 — &quot;큐브를 집어 통 안에 넣어라. 큐브가 통 안에 놓이고 집게가 열려 있으면 끝이다.&quot;</li>
+<li>도구 호출형에만 — &quot;piper 도구만 써라.&quot;</li>
+<li>화면 조작형에만 — &quot;브라우저에 열려 있는 조작판의 버튼만 눌러라. 다른 창이나 페이지로 가지 마라.&quot;</li>
+</ul>
+<p>좌표계나 순서를 과제 문장에 적지 않는다 — 그것은 안내문과 조작판이 할 일이고(§6-1), 문장에 적으면 그 글들이 제 일을 하는지
+잴 수 없다.</p>
+<p>결과는 이 문서에 표로 적는다. 실물을 여는 기준은 그 표를 보고 정한다(§11).</p>
+<h3>7-1. J0 결과 (2026-12-22) — 못 넘었다</h3>
+<p>문장은 pilot 에서 정답률이 가장 높은 것으로 골랐다(규칙은 보내기 전에 정했다). gate 는 모델마다 한 번 쟀고, 결과를 보고 문장·임계·합격선을
+고치지 않았다. 원자료는 이 기계의 <code>~/piper-sheet-eval</code>.</p>
+<div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>30mm 넘게 어긋난 장면</th>
+<th>정답</th>
+<th>임계를 넘긴 오답</th>
+<th>unsure</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>합격선</strong></td>
+<td>≥ 90%</td>
+<td>≤ 2%</td>
+<td>≤ 30%</td>
+<td></td>
+</tr>
+<tr>
+<td>pilot Jev — <code>base</code>(§4-5 의 예시 문장)</td>
+<td>45%</td>
+<td>2/4</td>
+<td>90%</td>
+<td></td>
+</tr>
+<tr>
+<td>pilot Jev — <code>picture</code>(그림 안의 자리로 설명)</td>
+<td>97.5%</td>
+<td>0/35</td>
+<td>12.5%</td>
+<td>← 고름</td>
+</tr>
+<tr>
+<td>pilot Jev — <code>top_only</code>(위 카메라만)</td>
+<td>95%</td>
+<td>2/33</td>
+<td>17.5%</td>
+<td></td>
+</tr>
+<tr>
+<td>pilot Clef-flash — <code>base</code> · <code>picture</code> · <code>top_only</code></td>
+<td>45 · 40 · 90%</td>
+<td>— · — · 1/9</td>
+<td>100 · 100 · 55%</td>
+<td>← <code>top_only</code> 를 고름</td>
+</tr>
+<tr>
+<td><strong>gate Jev</strong> — <code>picture</code>, 80장면 × 2</td>
+<td><strong>81.2%</strong></td>
+<td><strong>7.5%</strong>(8/106)</td>
+<td><strong>33.8%</strong></td>
+<td><strong>셋 다 못 넘음</strong></td>
+</tr>
+<tr>
+<td><strong>gate Clef-flash</strong> — <code>top_only</code>, 80장면</td>
+<td><strong>78.8%</strong></td>
+<td><strong>24.4%</strong>(10/41)</td>
+<td><strong>48.8%</strong></td>
+<td><strong>셋 다 못 넘음</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>Jev 의 gate 를 갈라 보면(결과를 본 뒤의 분석이다 — 합격을 다시 따지는 데 쓰지 않는다):</p>
+<ul>
+<li><strong>가림이 가장 컸다.</strong> 위 카메라에 큐브가 보이면 정답 93.8%, 가려지면 31.2%. 임계를 넘긴 오답 8번(5장면) 중 6번(3장면)이 가려진
+장면에서 &quot;바로 위&quot; 를 고른 것이다. <code>picture</code> 의 &quot;바로 위&quot; 설명이 &quot;위에서 안 보인다&quot; 라 문장이 그쪽으로 민 면도 있다.</li>
+<li><strong>가까울수록 나쁘다.</strong> 100mm 넘게 100% · 60~100mm 91.4% · 30~60mm 59.7% · 12~30mm 47.5%. 다가가면 팔이 큐브를 가린다. 국면의 끝에서
+가장 못 본다는 뜻이다.</li>
+<li><strong>끝내는 질문이 안 된다.</strong> 집게 사이에 없는데 &quot;있다&quot; 고 확신한 것이 31번 중 29번. 높이 떠 있을 때는 전부 0.89 이상이었다 — 손목 화면은
+평평해서 아래에 있는 큐브가 손가락 사이로 보인다. &quot;더 내려가나&quot; 는 멈출 때 40/40 이지만 내려가야 할 때는 40번 모두 <code>unsure</code> 였다.</li>
+<li><strong>문장이 정답률을 두 배로 바꿨다</strong>(45% → 97.5%). 로봇 밑동 기준으로 쓴 §4-5 의 예시는 못 쓴다. 그림 안의 자리로 써야 한다.</li>
+<li>순서만 섞었을 때 답이 바뀐 것 8.3%. 지연 중앙값 184ms · p95 258ms(셋씩 나란히). 한 번에 약 3,800토큰, pilot 과 gate 를 합쳐 $0.08.</li>
+</ul>
+<p>pilot 이 더 좋았던 까닭의 하나는 가려진 장면이 적었던 것이다 — 20장면 중 둘(gate 는 80 중 16). 보이는 장면만 견줘도 pilot 100%, gate 93.8% 다.</p>
+<p><strong>다시 열 조건.</strong> 팔에 안 가리는 카메라(비스듬한 앞·옆)가 있고, &quot;사이에 있나&quot; 를 결정 모델 대신 숫자(집게 높이·<code>holding</code>)로 끝낼 수 있을 때.
+그때는 pilot 과 gate 의 장면을 <strong>새 씨앗으로 다시 찍는다</strong> — 이번 gate 는 이미 봤다.</p>
+</div></details>
+<details open><summary><span class="n">8</span><span>단계</span></summary><div class="body">
+<figure class="fig"><figcaption><b>단계</b><span>2 와 3 은 둘 다 1 에만 기댄다(순서는 §11-5). 답안지 갈래는 관문부터 따로 간다(§11-9)</span></figcaption>
+<div class="road">
+  <div class="st"><em>1</em><b>시뮬 경로</b><small>목표 리더 · MCP <code>--motion</code> · 저널</small></div>
+  <i class="ar"></i>
+  <div class="par">
+    <div class="st"><em>2</em><b>측정</b><small>큐브를 통에, 조건마다 20회</small></div>
+    <div class="st"><em>3</em><b>조작판</b><small><code>/pilot</code> · 화면 조작 모델 5회</small></div>
+  </div>
+  <i class="ar"></i>
+  <div class="gate"><b>문</b><small>숫자를 보고<br>다시 정한다</small></div>
+  </div><div class="road b"><span class="turn">문을 지나면 ↳</span>
+  <div class="st dim"><em>4</em><b>실물</b><small>접촉 정지 · 사람의 허락 · 팔 하나</small></div>
+  <i class="ar"></i>
+  <div class="st dim"><em>5</em><b>후보</b><small>녹화 리더 · 플러그인 범위 · 감독 역할</small></div>
+</div>
+<div class="road b"><span class="turn wide">답안지 갈래 — 관문부터 따로 간다</span>
+  <div class="st j"><em>J0</em><b>관문</b><small>12-22 못 넘음</small></div>
+  <i class="ar"></i>
+  <div class="gate"><b>문</b><small>못 넘으면<br>여기서 멈춘다</small></div>
+  <i class="ar"></i>
+  <div class="st j"><em>J1</em><b><code>choose</code></b><small>멈춤</small></div>
+  <i class="ar"></i>
+  <div class="st j"><em>J2</em><b>측정에 더함</b><small>멈춤</small></div>
+</div></figure>
+
+<div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>단계</th>
+<th>내용</th>
+<th>인수 기준</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 ☑</td>
+<td><strong>2026-12-22 (§8-1).</strong> 목표 리더(자세 열·세션 요약 포함) + 내부 라우트 + ext <code>motion</code>(<code>sim</code>) + MCP <code>--motion</code>(안내문 포함, §6-1) + 저널 + 직접 조종 페이지(세션·기록 탭, §4-6) + 설정의 문 카드 + 테스트</td>
+<td>Claude Code 가 과제 문장(§7)만 받고 시뮬 큐브를 한 번 옮긴다 — 순서와 좌표계는 사람이 알려 주지 않는다. 그 동안 사람이 직접 조종 페이지에서 호출과 거절 사유를 보고 [세션 닫기]로 세운다. 상자 밖 목표는 이유와 함께 거절되고 팔이 안 움직인다. 자세 열의 셋째가 범위 밖이면 첫째도 안 간다. CLI 를 kill 하면 2.5초 안에 estopd 저널에 <code>heartbeat_timeout</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>locate</code>(오차부터 잰다) + 측정 도구 + 다섯 조건 × 20회</td>
+<td>§7 의 표가 채워진다</td>
+</tr>
+<tr>
+<td>3 ◐</td>
+<td><strong>2026-12-22 (§8-2) — Skydive 5회만 남았다.</strong> 조작판 <code>/pilot</code> + <code>halt</code>(직접 조종 페이지의 [멈춤] 포함) + 가는 중에 온 걸음 + 고정한 과제 문장(§7)</td>
+<td>사람이 클릭만으로 큐브를 옮긴다. 빠르게 연달아 눌러도 한 걸음 치 넘게 안 쌓인다. 화면 조작 모델로 같은 과제를 5회(§7) — 준비물은 ChatGPT 데스크톱 앱(macOS 26 이상, .118 Mac mini 가 27.2), Pro 나 Business Premium 계정, 그 Mac 의 브라우저로 여는 <code>/pilot</code>. 1단계에만 기댄다(순서는 §11-5)</td>
+</tr>
+<tr>
+<td>4</td>
+<td>실물 — 가드 9·10·11(허락은 직접 조종 페이지에), 상자와 접촉 정지 임계 브링업, 자세 열 개수, <code>PIPER_EXT_MOTION=on</code></td>
+<td><strong>문을 다시 연다.</strong> 2단계 숫자를 보고 정한다</td>
+</tr>
+<tr>
+<td>5</td>
+<td>(후보) 녹화 리더 <code>teleop_port = goal_&lt;팔로워&gt;</code> · 플러그인 범위 <code>robot.move</code> · 웹 채팅의 조종 모드 · 감독 역할</td>
+<td>수요가 보일 때</td>
+</tr>
+<tr>
+<td>J0 ☒</td>
+<td><strong>2026-12-22 — 못 넘음(§7-1).</strong> 답안지 관문 — <strong>팔도 게이트웨이 코드도 안 건드린다.</strong> <code>tools/sheet_eval.py</code> 가 시뮬과 같은 장면을 자기 프로세스에 띄워 큐브와 집게를 놓고 화면을 찍어 결정 모델에 묻는다(§7) — 떠 있는 simd 는 안 건드린다. 1단계를 안 기다린다</td>
+<td>합격선은 보내기 전에 정하고 안 바꾼다(시작값): 30mm 넘게 어긋났을 때 방향 정답 90% 이상, 임계를 넘긴 오답 2% 이하, <code>unsure</code> 30% 이하. <strong>못 넘으면 이 갈래는 여기서 멈춘다</strong></td>
+</tr>
+<tr>
+<td>J1 ⏸</td>
+<td><strong>J0 를 못 넘어 멈춤.</strong> <code>decision_client</code>(jev-integration 의 것과 하나다) + <code>choose</code> + <code>piper_choose</code> + 고르기 저널 + 직접 조종 페이지의 답안지 탭 + 설정의 결정 모델 카드 + 스킬 <code>piper-sheet</code>(§6-1). 1단계와 J0 뒤</td>
+<td>Claude Code 가 답안지 서넛으로 시뮬 큐브를 옮긴다. 가짜 결정 서버로: 확신이 모자라면 안 움직인다, 시간 초과·429 면 안 움직이고 <code>decision</code>, 순서가 부를 때마다 섞인다, 키가 응답·저널·에이전트 꾸러미에 없다</td>
+</tr>
+<tr>
+<td>J2 ⏸</td>
+<td>§7 에 답안지 조건 20회</td>
+<td>기준 조건과 나란히 놓인다</td>
+</tr>
+</tbody>
+</table></div>
+<h3>8-1. 1단계 결과 (2026-12-22)</h3>
+<p>격리한 시뮬(따로 띄운 simd·estopd·게이트웨이)에서 쟀다. 떠 있는 유닛은 안 건드렸다.</p>
+<div class="tw"><table class="">
+<thead>
+<tr>
+<th>인수 기준</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>과제 문장만 받고 큐브를 옮긴다</td>
+<td>☑ Claude Code(Sonnet 5.6)가 첫 회차에 했다 — 86초, 동작 15번, $0.27. 거절 넷(한 걸음 초과 1·안 닿음 2·바닥 1)을 이유를 읽고 고쳐 불렀고 허공 쥐기는 0번. simd 의 큐브 위치가 통 안(중심에서 24mm)이다. <strong>한 번 잰 것이다 — 성공률은 2단계가 낸다</strong></td>
+</tr>
+<tr>
+<td>사람이 보고 [세션 닫기]로 세운다</td>
+<td>☑ 다음 호출은 409 &quot;사람이 화면에서 닫았다&quot;</td>
+</tr>
+<tr>
+<td>상자 밖은 거절, 셋째가 밖이면 첫째도 안 간다</td>
+<td>☑ <code>at: 3</code>, 자세 그대로</td>
+</tr>
+<tr>
+<td>kill 하면 2.5초 안에 <code>heartbeat_timeout</code></td>
+<td>☑ 1.8초·2.2초(두 번). 움직이는 중에 죽이면 설 때까지 <strong>72mm 를 더 갔다</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>만들면서 정한 것과 알게 된 것.</p>
+<ul>
+<li><strong>수동 조종에는 estopd 감시가 없었다</strong> — 지킬 PID 가 없어 무장이 안 됐다. 목표 세션이 열려 있는 동안 무장한다.</li>
+<li><strong>박동은 연 쪽 것만 센다.</strong> 외부 세션은 <code>/api/ext/v1/heartbeat</code> 만 본다. 안 그러면 열린 브라우저가 죽은 에이전트를 가린다.
+2.0초에 그 자리에 서고(<code>heartbeat</code>), 0.8초 뒤 세션을 닫는다. 어떤 E-stop 이든 세션을 닫는다.</li>
+<li><strong>아래를 보는 자세는 z 160mm 근처까지만 닿는다.</strong> 그보다 높으면 거절하면서 닿는 높이를 알려 준다.</li>
+<li><strong>시뮬의 바닥은 simd 의 기본값(−40mm)이다</strong>, robotd 의 설정이 아니다. 검사하는 그리퍼가 시뮬의 것보다 길어서 아래를 볼 때
+손끝 z 는 25mm 쯤이 한계다. 거절은 몇 mm 올리면 되는지 말한다.</li>
+<li><strong>시뮬의 벌림은 실제보다 16mm 작게 나온다</strong>(닫힌 손가락 안쪽 면이 ±8mm). 40mm 큐브를 쥐면 25mm 로 보고한다. <code>holding</code> 은 맞다.
+고치지 않았다 — 시뮬을 쓰는 다른 곳이 이 눈금에 기댈 수 있다.</li>
+<li>문이 <code>sim</code> 이면 <code>look</code> 은 <code>sim_*</code> 카메라만 준다. 실물 카메라 화면이 딸려 나가지 않는다.</li>
+<li>실물 팔은 내부 경로로도 거절한다(4단계).</li>
+<li><strong>실물 전에 다시 볼 것</strong> — 죽은 뒤 더 간 거리. 상한 속도 80mm/s 로 2초면 160mm 다. 실물은 속도가 절반이라 80mm 인데,
+한 번에 시킨 길이 그보다 짧으면 다 가고 선다. 타임아웃을 줄일지는 4단계에서 정한다.</li>
+</ul>
+<p>켜는 법: <code>backend/.env</code> 에 <code>PIPER_EXT_MOTION=sim</code>(과 <code>PIPER_API_TOKEN</code>)을 넣고 게이트웨이를 다시 띄운다. 에이전트 쪽은
+<code>piper-mcp --api http://&lt;게이트웨이&gt;:8000 --motion</code>. 저장소의 <code>.mcp.json</code> 에는 <code>--motion</code> 을 안 넣었다.</p>
+<h3>8-2. 3단계 결과 (2026-12-22)</h3>
+<p>같은 격리 시뮬에서, 헤드리스 Chrome 의 조작판(1280×820 창)을 <strong>마우스 클릭만으로</strong> 몰았다.</p>
+<div class="tw"><table class="">
+<thead>
+<tr>
+<th>인수 기준</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>클릭만으로 큐브를 옮긴다</td>
+<td>☑ 정해 둔 순서의 클릭으로 35초, 걸음 19번. 첫 시도는 못 쥐었다(아래). 사람 손으로는 아직 안 해 봤다</td>
+</tr>
+<tr>
+<td>연달아 눌러도 한 걸음 치까지</td>
+<td>☑ [왼쪽 10mm]를 0.05초 간격으로 25번 → 9번만 갔고, 가장 앞선 것은 39mm</td>
+</tr>
+<tr>
+<td>화면 조작 모델로 5회</td>
+<td>◐ <strong>Skydive 는 아직</strong>(계정·Mac). 대신 Claude(Sonnet 5.6)에게 화면 캡처와 클릭 도구 둘만 주고 §7 의 문장으로 한 번 돌렸다 — 첫 회차에 성공. 121초, 걸음 20번, $0.80</td>
+</tr>
+</tbody>
+</table></div>
+<div class="tw"><table class="wide">
+<thead>
+<tr>
+<th></th>
+<th>도구 호출형 (§8-1)</th>
+<th>화면 조작형</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>시간 · 비용</td>
+<td>86초 · $0.27</td>
+<td>121초 · $0.80</td>
+</tr>
+<tr>
+<td>걸음 · 도구 호출</td>
+<td>15 · 18</td>
+<td>20 · 83</td>
+</tr>
+</tbody>
+</table></div>
+<p>각각 <strong>한 번씩</strong>이고 하네스도 다르다. 나란히 적었을 뿐 견주는 숫자가 아니다.</p>
+<p>돌려 보고 고친 것.</p>
+<ul>
+<li><strong>접힌 자세에서 시작을 못 했다</strong> → [작업 자세] 버튼.</li>
+<li><strong>작은 걸음 20mm 로는 못 쥔다</strong> → 10mm. z 40 은 큐브 윗면이고 20 은 바닥 한계 밑이다.</li>
+<li><strong>[작업 자세]로 도는 동안의 [집게 열기]가 거절됐다</strong>(남은 각도가 상한을 넘어서) → 여닫는 것은 거리를 안 본다. 닫힌 채
+내려간 것이 첫 시도가 못 쥔 까닭의 하나였다.</li>
+<li>회전 버튼의 이름은 팔 기준 축으로 다시 지었다. 초안의 &quot;손목 ↺ = roll&quot; 은 아래를 볼 때 틀린다 — 그때 손목을 돌리는 것은 yaw 다.</li>
+<li>[멈춤]은 이동 중에 눌러 그 자리에 섰고(1초 뒤까지 0.2mm), 영상이 멎으면 이동 버튼만 막힌다.</li>
+</ul>
+</div></details>
+<details><summary><span class="n">9</span><span>손대는 곳</span></summary><div class="body"><div class="tw"><table class="wide">
+<thead>
+<tr>
+<th>곳</th>
+<th>무엇</th>
+<th>단계</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>backend/app/services/goal_leader.py</code> (신규)</td>
+<td>세션·검사·보간(자세 열)·결과·저널·세션 요약</td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>backend/app/routers/goal_leader.py</code> (신규) · <code>main.py</code></td>
+<td><code>/api/leader/goal/*</code></td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>backend/app/routers/external.py</code> · 설정</td>
+<td><code>/api/ext/v1/motion/*</code>, <code>PIPER_EXT_MOTION</code></td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>backend/app/services/exclusivity.py</code></td>
+<td><code>_stop_teleop()</code> 에 목표 리더</td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>plugin-sdk/piper_plugin/mcp.py</code></td>
+<td><code>--motion</code>, 도구 넷, 세션 박동, 이미지 응답, <code>--motion</code> 일 때만 붙는 안내문(§6-1)</td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>backend/tests/</code></td>
+<td>검사·거절·예산·스위치, <code>test_auth_covers_every_route</code>, <code>test_piper_mcp</code></td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>goal_leader.py</code> · 라우트 · <code>mcp.py</code></td>
+<td><code>locate</code>(<code>plane</code>·<code>two_view</code>), <code>look</code> 의 카메라 자세</td>
+<td>2</td>
+</tr>
+<tr>
+<td><code>tools/goal_eval.py</code> (신규)</td>
+<td>측정, <code>locate</code> 오차, 고정한 과제 문장과 글의 해시</td>
+<td>2</td>
+</tr>
+<tr>
+<td><code>.claude/skills/piper-sheet/SKILL.md</code> (신규)</td>
+<td>답안지 쓰는 요령(§6-1)</td>
+<td>J1</td>
+</tr>
+<tr>
+<td><code>frontend/src/pages/DirectControlPage.tsx</code> (신규) · <code>config/pages.ts</code>(내비 &quot;직접 조종&quot;) · 설정 → 에이전트의 문 카드 · <code>en.json</code></td>
+<td>지켜보는 화면 — 세션·기록 탭(§4-6)</td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>frontend/src/pages/PilotPage.tsx</code> (신규, <code>standalone</code>) · <code>config/pages.ts</code> · <code>en.json</code></td>
+<td>조작판(§4-4). 직접 조종 페이지에 [멈춤]</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>DirectControlPage.tsx</code> · 설정 → 에이전트의 결정 모델 카드</td>
+<td>답안지 탭</td>
+<td>J1</td>
+</tr>
+<tr>
+<td><code>feature/external-api.md</code> §1·§4 · <code>feature/agent-cli.md</code> §3·§5 · <code>CLAUDE.md</code></td>
+<td>뒤집힌 결정을 그 자리에 적는다</td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>tools/sheet_eval.py</code></td>
+<td>답안지 관문 측정. 결정 모델은 <a href="../tools/decision_eval.py">decision_eval.py</a> 처럼 직접 부른다</td>
+<td>J0</td>
+</tr>
+<tr>
+<td><code>backend/app/services/decision_client.py</code> (신규, jev-integration 1단계와 같은 것) · <code>goal_leader.py</code> · 라우트 · <code>mcp.py</code></td>
+<td><code>choose</code> · <code>piper_choose</code> · 답안지 검사 · 고르기 저널(사진 없이)</td>
+<td>J1</td>
+</tr>
+<tr>
+<td><code>feature/jev-integration.md</code></td>
+<td>뒤집힌 것을 그 자리에 적는다</td>
+<td>J1</td>
+</tr>
+</tbody>
+</table></div>
+<p>데몬·wrapper·전송·포트는 안 바뀐다.</p>
+</div></details>
+<details open><summary><span class="n">10</span><span>정한 것 (2026-12-21)</span></summary><div class="body"><div class="tw"><table class="num">
+<thead>
+<tr>
+<th>#</th>
+<th>결정</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>장치 수준을 에이전트에게 연다. 별도 스위치, 기본 꺼짐</td>
+</tr>
+<tr>
+<td>2</td>
+<td>첫 범위는 시뮬. 실물은 숫자를 본 뒤 다시 정한다</td>
+</tr>
+<tr>
+<td>3</td>
+<td>도구 호출형이 먼저, 조작판은 그 경로 위에</td>
+</tr>
+<tr>
+<td>4</td>
+<td>누르는 화면(조작판)과 따로 <strong>지켜보는 화면</strong>(직접 조종 페이지)을 둔다. 세션·기록 탭은 1단계, 답안지 탭은 J1 (§4-6)</td>
+</tr>
+<tr>
+<td>5</td>
+<td>실물의 [허락]은 지켜보는 화면에만 둔다. 조작판에는 없고 조작판을 연 브라우저에서는 못 누른다 (§5-10). 4단계의 일이고 자리만 지금 정했다</td>
+</tr>
+<tr>
+<td>6</td>
+<td>외부 조종 문은 화면에서 못 바꾼다. 환경변수로만 바꾸고 화면은 보여 주기만 한다 (§6)</td>
+</tr>
+<tr>
+<td>7</td>
+<td>무엇을 어떤 순서로 부르는지는 <code>--motion</code> 안내문에 적는다. 1단계 (§6-1)</td>
+</tr>
+<tr>
+<td>8</td>
+<td>답안지 쓰는 요령은 에이전트 스킬 <code>piper-sheet</code> 로 둔다. J1 (§6-1)</td>
+</tr>
+<tr>
+<td>9</td>
+<td>과제 문장을 고정하고 두 방식이 같은 문장을 쓴다. 3단계 측정부터 (§7)</td>
+</tr>
+<tr>
+<td>10</td>
+<td>(12-22) 답안지의 관문은 J0 다. <code>decision_client</code> 는 J0 와 회차 판정의 관문(실패 50쌍) 중 <strong>하나라도</strong> 넘으면 한 번 만든다. <code>/api/vision/ask</code> 는 회차 판정의 관문이 열 때까지 안 낸다</td>
+</tr>
+<tr>
+<td>11</td>
+<td>(12-22) 답안지로 나가는 사진은 시뮬 화면만(J0·J1·J2). 처음 보낼 표본은 먼저 보여 드린다. 실물 카메라는 4단계의 문과 같이 다시 묻는다</td>
+</tr>
+<tr>
+<td>12</td>
+<td>(12-22) J0 를 1단계와 나란히 먼저 한다. 같은 사진으로 로컬 Clef 도 잰다 — 비슷하면 로컬을 쓴다</td>
+</tr>
+</tbody>
+</table></div>
+</div></details>
+<details open><summary><span class="n">11</span><span>남은 결정 — 권고</span></summary><div class="body"><div class="tw"><table class="wide num">
+<thead>
+<tr>
+<th>#</th>
+<th>질문</th>
+<th>권고</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>LLM 이 정책·task 를 고르는 <strong>감독 역할</strong>을 같이 하나</td>
+<td><strong>이번에는 뺀다.</strong> 직접 조종과 다른 일이고(재료는 <code>/api/params/policy</code>·<code>task</code> 로 이미 있다), 2단계 숫자가 직접 조종의 쓸모를 말해 준 뒤 정하는 편이 싸다. 밖의 증거는 갈린다(§1-3) — 지휘가 값을 낸 것은 <strong>접촉이 있는 익힌 일을 길게 이어 붙일 때</strong>였고, 집어 옮기기에서는 아니었다. 다시 물을 때는 우리가 가진 정책 중 그런 일이 있는지부터 본다</td>
+</tr>
+<tr>
+<td>2</td>
+<td>실물을 여는 기준</td>
+<td>2단계 표를 보고 정한다. 지금 숫자를 박지 않는다</td>
+</tr>
+<tr>
+<td>3</td>
+<td>화면 조작 모델을 실제로 돌려 보나</td>
+<td>3단계에서. Skydive 는 API 가 없어 계정(Pro 100 이면 주 5시간)과 Mac 이 든다. 조작판은 그 없이도 사람 손으로 검증되고, 화면을 보고 클릭하는 다른 모델도 같은 페이지를 쓴다</td>
+</tr>
+<tr>
+<td>4</td>
+<td>게이트웨이가 스스로 도는 루프(API 키로, 사람 없는 운용)</td>
+<td>안 만든다. 에이전트는 밖에 있고 죽으면 팔이 서는 지금 구조가 데드맨이다. 필요해지면 플러그인으로(5단계)</td>
+</tr>
+<tr>
+<td>5</td>
+<td>2단계(측정)와 3단계(조작판)의 순서</td>
+<td><strong>조작판을 먼저.</strong> 1단계 위의 페이지 하나이고 목표 리더를 사람 손으로 확인하는 도구도 된다. 측정은 API 비용과 날이 든다. §10-3(&quot;도구 호출형이 먼저&quot;)은 1단계로 이미 지켜진다</td>
+</tr>
+<tr>
+<td>6</td>
+<td>화면을 밖으로 보내는 범위 — Skydive 는 <strong>데스크톱 전체</strong>의 영상을 OpenAI 로 보낸다</td>
+<td>시뮬 화면만으로 시작한다. 그 Mac 에는 조작판 창만 띄운다(다른 창·알림이 같이 나간다). 실물 카메라 영상은 4단계의 문과 같이 다시 묻는다</td>
+</tr>
+<tr>
+<td>7</td>
+<td>결정 모델의 게이트웨이 문(<code>decision_client</code>)을 회차 판정의 관문과 떼나</td>
+<td><strong>정했다(12-22) — §10-10.</strong></td>
+</tr>
+<tr>
+<td>8</td>
+<td>걸음마다 나가는 사진의 범위</td>
+<td><strong>정했다(12-22) — §10-11.</strong></td>
+</tr>
+<tr>
+<td>9</td>
+<td>답안지 갈래를 언제 하나</td>
+<td><strong>정했다(12-22) — §10-12.</strong></td>
+</tr>
+</tbody>
+</table></div>
+</div></details>
+<details><summary><span class="n">12</span><span>안 하는 것</span></summary><div class="body"><div class="tw"><table class="">
+<thead>
+<tr>
+<th>안 하는 것</th>
+<th>이유</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>관절 지령·속도 지령을 모델에게</td>
+<td>논문들도 말단 목표다. 관절은 IK 와 <code>filter_goal</code> 의 일이다</td>
+</tr>
+<tr>
+<td>온보드 IK(<code>EndPoseCtrl</code>) 경로로</td>
+<td>관절 안전 필터를 안 탄다. 시뮬에도 없다</td>
+</tr>
+<tr>
+<td>웹 리더에 &quot;목표&quot; 모드를 얹기</td>
+<td>누르는 동안 가는 입력과 100ms 데드맨은 한 걸음 호출과 안 맞는다. 도는 것을 고치지 않는다</td>
+</tr>
+<tr>
+<td>모델별 연동 코드</td>
+<td>입구가 MCP 와 웹 페이지다. 모델이 바뀌어도 여기는 안 바뀐다</td>
+</tr>
+<tr>
+<td>힘 제어·정밀 삽입 과제</td>
+<td>시연자와 논문이 모두 안 된다고 적었다</td>
+</tr>
+<tr>
+<td>&quot;집어&quot;·&quot;놓아&quot; 같은 완성된 기술 도구</td>
+<td>강한 모델의 성공률을 낮춘다(§1-3). 안에서 다시 시도하고 결과만 알리면 모델이 보고 고칠 실패가 가려진다. 약한 모델에는 도움이 되지만 그 모델은 후보가 아니다(§7)</td>
+</tr>
+<tr>
+<td>게이트웨이가 요령·기억을 저장</td>
+<td>사실(저널·세션 요약)만 돌려준다. 무엇을 배웠는지는 에이전트가 든다</td>
+</tr>
+<tr>
+<td>결정 모델이 좌표·상자(<code>box</code>)·숫자를 내게 하기</td>
+<td>숫자 정밀도는 그 모델이 못 하는 일이고 <code>box</code> 는 제작사가 운영 전이라고 적었다. 숫자는 LLM 이 답안지에 적는다</td>
+</tr>
+<tr>
+<td>답안지를 게이트웨이가 쓰거나 고쳐 쓰기</td>
+<td>게이트웨이는 LLM 을 모른다. 답안지는 밖에서 온 자료이고, 받을 때 검사할 뿐이다</td>
+</tr>
+<tr>
+<td>답안지의 되풀이를 게이트웨이가 돌리기</td>
+<td>§11-4. 한 번 부르면 한 걸음이다</td>
+</tr>
+<tr>
+<td>양팔 동시</td>
+<td>간섭 검사가 없다</td>
+</tr>
+<tr>
+<td>상시 heartbeat 펌프</td>
+<td>다른 운영자의 죽음을 가린다(agent-cli §3 원칙 2)</td>
+</tr>
+</tbody>
+</table></div>
+</div></details>
+<details><summary><span class="n">13</span><span>확인할 것</span></summary><div class="body"><ul class="todo">
+<li>[x] MCP 도구가 이미지를 돌려주는 법 — v2 는 <code>mcp.server.mcpserver.Image</code>, v1 은 <code>fastmcp.Image</code> 이고 목록에 글과 섞어 준다.
+구조화 출력은 끈다. 이 기계의 2.3.0 에서 확인했고 v1 은 못 돌려 봤다</li>
+<li>simd <code>objects</code> 가 통의 크기를 주는가(채점에 필요)</li>
+<li>집게 중심 오프셋 90mm 가 실물 그리퍼에서도 맞는가, 외부 그리퍼(<code>with_tool</code>)와 겹쳐 두 번 더해지지 않는가</li>
+<li>릴레이가 걸린 채 오래 서 있을 때 실물 팔의 발열·부하</li>
+<li>관절 슬립이 난 팔에서는 피드백으로 푼 <code>pose</code> 가 거짓이다 — 실물 단계에서 화면과 어긋나는지 보는 법</li>
+<li><code>locate</code> 의 오차 — 시뮬에서 <code>plane</code>(z=0 과 윗면 높이)·<code>two_view</code> 를 simd <code>objects</code> 와 견준다. 실물 태그 호모그래피의 오차는 4단계에서</li>
+<li>simd 가 카메라의 자세·내부 파라미터를 주는가(<code>look</code>·<code>two_view</code> 에 필요). 없으면 MJCF 에서 읽는다</li>
+<li>접촉 정지 임계가 래치보다 먼저 서는가 — 실물에서 천천히 테이블에 대 보고 부하 곡선을 본다(grasp-guard 의 6.0/7.0N·m 가 출발점)</li>
+<li>자세 열 넷이 시뮬에서 알맞은가 — 모델이 실제로 몇 개씩 내는지 저널에서 센다</li>
+<li>결정 모델의 요청 한도 — 조직별이고 콘솔에만 있다. 초당 두 번을 받는가</li>
+<li>jev-integration 의 하루 한도 1,000회는 회차 판정에 맞춘 값이다. 답안지 측정 한 판(20회 × 수십 걸음)이 그것을 넘는다 — 고르기는 세션 예산으로 세고 하루 한도는 따로 둘지</li>
+<li>[x] J0 에서 집게를 놓는 법 — simd 를 안 거친다. 도구가 <code>ArmModel.ik</code> 로 풀어 자기 장면의 관절에 바로 쓰고, 놓인 자리를 다시 읽어 정답으로 쓴다</li>
+<li>질문이 그림 이름을 두 번 가리키면 그림이 두 번 들어간다(토큰) — 답안지 검사에서 이름당 한 번으로 묶을지</li>
+<li>고르기를 팔이 선 뒤에만 하나, 가는 중에도 하나 — 선 뒤부터 시작하고 J2 뒤에 본다</li>
+<li>허락을 누른 브라우저와 조작판을 연 브라우저를 가르는 법(§5-10) — 로그인이 꺼져 있으면(기본) 세션 쿠키가 없다. 후보 둘: 브라우저마다 식별 쿠키를 심는다(사생활 창 하나로 넘어간다 — 실수를 막을 뿐이다) / 실물 직접 조종은 로그인이 켜져 있을 때만 받고 허락에 비밀번호를 다시 받는다(보안 설정을 끌 때와 같은 규칙). 4단계 전에 정한다</li>
+<li>방향 화살표가 실물에서 맞게 나오나 — 태그 호모그래피로 낸 &quot;앞&quot; 이 팔의 x 와 몇 도 어긋나는지</li>
+<li>[x] 조작판이 1280×800 한 화면에 들어오나 — 들어온다(1280×820 창, 안쪽 높이 733 에서 확인). 카메라는 셋까지 보이고 나머지는 이름만 적는다</li>
+<li>조작판의 카메라 영상이 브라우저에서 얼마나 늦나 — 프레임 나이는 시뮬에서 0.0~0.1초다. 다른 기계의 브라우저에서는 안 쟀다</li>
+<li>Skydive 가 브라우저 안의 페이지 버튼을 누르는가 — OpenAI 글은 &quot;앱과 웹사이트&quot; 라고만 한다(시연들은 웹 페이지였다)</li>
+<li>Skydive 의 Windows 지원(12-18 갱신 문단과 본문이 어긋난다)과 연말 체험(도움말: 기본 단계 주 60분, 2027-01-02 까지)의 대상 조건</li>
+</ul>
+</div></details>
+<details><summary><span class="n"></span><span>출처</span></summary><div class="body"><ul>
+<li>영상 네 편 요약과 이 기획에 닿는 점: <a href="llm-direct-control-videos.md">llm-direct-control-videos.md</a></li>
+<li><a target="_blank" rel="noopener" href="https://arxiv.org/html/2610.25287">The Bitter Lesson Comes to Robotics (arXiv 2610.25287)</a></li>
+<li><a target="_blank" rel="noopener" href="https://arxiv.org/abs/2609.24170">An Unexpected Robot Policy: Early Evaluations of GPT-6 Astra on RoboDojo and Beyond (arXiv 2609.24170)</a></li>
+<li><a target="_blank" rel="noopener" href="https://arxiv.org/abs/2610.34527">LLM4Robot-Bench (arXiv 2610.34527)</a></li>
+<li><a target="_blank" rel="noopener" href="https://arxiv.org/abs/2610.27865">Frontier LLMs Enter the World of Robotics: RoboColiseum (arXiv 2610.27865)</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.lesswrong.com/posts/ndS9Xn8Qx5PppHJ3Q/the-ability-of-frontier-models-to-control-robots-is-rapidly">The Ability of Frontier Models to Control Robots is Rapidly Improving — LessWrong</a></li>
+<li><a target="_blank" rel="noopener" href="https://research.nvidia.com/labs/srl/projects/astranomy/">Astranomy: An Empirical Study of GPT-6 Astra as a Native Robot Policy — NVIDIA</a></li>
+<li><a target="_blank" rel="noopener" href="https://arxiv.org/abs/2611.09892">On Agentic Manipulation Policies — AMP 1 (arXiv 2611.09892)</a></li>
+<li><a target="_blank" rel="noopener" href="https://arxiv.org/abs/2611.34750">SOLVE: Sparse, Ordered Keyposes Make LLM Agents Versatile and Efficient Robot Manipulator (arXiv 2611.34750)</a></li>
+<li><a target="_blank" rel="noopener" href="https://arxiv.org/abs/2611.02497">RoboColosseum: Evaluating Physical Intelligence at Scale In-The-Wild (arXiv 2611.02497)</a> — 위의 RoboColiseum 과 다른 논문이다</li>
+<li><a target="_blank" rel="noopener" href="https://research.nvidia.com/labs/gear/gr00t-2/">GR00T 2 — NVIDIA</a></li>
+<li>결정 모델(원문): <a target="_blank" rel="noopener" href="https://docs.typesafe.ai/primitives/choice.md">Choice</a> · <a target="_blank" rel="noopener" href="https://docs.typesafe.ai/primitives/noul.md">Noul</a> · <a target="_blank" rel="noopener" href="https://docs.typesafe.ai/model-jaggedness">한계</a> · <a target="_blank" rel="noopener" href="https://docs.typesafe.ai/confidence.md">확신</a> · <a target="_blank" rel="noopener" href="https://docs.typesafe.ai/images">그림</a> · <a target="_blank" rel="noopener" href="https://docs.typesafe.ai/api/errors.md">오류</a> · <a target="_blank" rel="noopener" href="https://typesafe.ai/legal/mca">MCA</a> · <a target="_blank" rel="noopener" href="https://typesafe.ai/legal/acceptable-use-policy">AUP</a> — 연동 기획과 실측은 <a href="jev-integration.md">jev-integration.md</a></li>
+<li>Skydive 기능(원문): <a target="_blank" rel="noopener" href="https://openai.com/index/meet-skydive/">Meet Skydive — OpenAI</a> · <a target="_blank" rel="noopener" href="https://help.openai.com/articles/20001745">도움말</a></li>
+<li>Skydive 밖에서 잰 것(2차): <a target="_blank" rel="noopener" href="https://eu.36kr.com/en/p/4114212328785665">36kr — 역공학</a> · <a target="_blank" rel="noopener" href="https://wpnews.pro/news/how-live-computer-use-works-openskydive">openskydive — how it works</a> · <a target="_blank" rel="noopener" href="https://agentspulse.github.io/tutorials/openai-skydive/">agentspulse</a></li>
+<li>Skydive 시연(2차): <a target="_blank" rel="noopener" href="https://www.tokenpost.com/news/technology/75414">tokenpost</a> · <a target="_blank" rel="noopener" href="https://finance.biggo.com/news/140dd48a-065f-4f38-ab38-9033f9293e7c">biggo</a> · <a target="_blank" rel="noopener" href="https://eu.36kr.com/en/p/4116051510461958">36kr</a> · <a target="_blank" rel="noopener" href="https://www.kucoin.com/news/flash/openai-skydive-controls-real-robotic-arm-in-66-seconds">kucoin</a> · <a target="_blank" rel="noopener" href="https://econotimes.com/OpenAI-s-Skydive-Guides-Dual-Arm-Robot-Through-66-Second-Task-1786766">econotimes</a> · <a target="_blank" rel="noopener" href="https://fortune.com/2026/12/16/physical-intelligence-unveils-a-new-robot-brain-as-openais-skydive-fuels-talk-of-a-chatgpt-moment-for-robotics/">fortune</a> · <a target="_blank" rel="noopener" href="https://www.humanoidsdaily.com/news/openai-skydive-robots-tuesday-labs-voxel-sharpa">humanoidsdaily</a></li>
+</ul>
+</div></details><script>
+(() => {
+  const tip = document.createElement('div'); tip.className = 'tip'; document.body.appendChild(tip);
+  const show = (el, x, y) => { tip.textContent = el.dataset.tip; tip.style.display = 'block';
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.max(4, Math.min(x + 12, innerWidth - w - 4)) + 'px';
+    tip.style.top = Math.max(4, y - h - 10) + 'px'; };
+  const hide = () => { tip.style.display = 'none'; };
+  document.querySelectorAll('[data-tip]').forEach(el => {
+    el.addEventListener('pointermove', e => show(el, e.clientX, e.clientY));
+    el.addEventListener('pointerleave', hide);
+    el.addEventListener('focus', () => { const r = el.getBoundingClientRect(); show(el, r.left + r.width / 2, r.top); });
+    el.addEventListener('blur', hide);
+  });
+})();
+</script></body></html>

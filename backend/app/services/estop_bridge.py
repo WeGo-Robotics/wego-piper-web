@@ -31,6 +31,8 @@ class EstopBridge:
         self._bus = None
         self._available = False
         self._last_beat: float | None = None
+        #: 외부 API(`/api/ext/v1/heartbeat`)로 온 것만. 목표 리더가 "연 쪽이 살아 있나" 를 이걸로 본다
+        self._last_ext_beat: float | None = None
         self._last_seq: int | None = None
         self._log_next = False
         self._gap_seq: int | None = None
@@ -62,7 +64,7 @@ class EstopBridge:
     # **터지기 전의 조짐**까지 본다 — 실측 실패가 2.1s 였으므로 2.0s 로는 늦다.
     GAP_WARN_S = 1.0
 
-    def heartbeat(self, client: dict | None = None) -> None:
+    def heartbeat(self, client: dict | None = None, *, external: bool = False) -> None:
         """브라우저 생존 신호. **도착 간격을 잰다.**
 
         게이트웨이는 이 요청에 0.3s 넘게 걸린 적이 없는데도 estopd 가 2.1s 공백을
@@ -75,6 +77,8 @@ class EstopBridge:
         """
         now = time.monotonic()
         prev, self._last_beat = self._last_beat, now
+        if external:
+            self._last_ext_beat = now
         info = client or {}
         seq = info.get("seq")
         prev_seq, self._last_seq = self._last_seq, seq if seq is not None else self._last_seq
@@ -115,6 +119,23 @@ class EstopBridge:
             except Exception as e:
                 logger.debug("heartbeat 전송 실패: %s", e)
 
+    def beat_age(self, *, external: bool, since: float) -> float:
+        """마지막 박동이 몇 초 전인가(monotonic). `since` 뒤로 온 것이 없으면 `since` 부터 잰다."""
+        last = self._last_ext_beat if external else self._last_beat
+        return time.monotonic() - max(since, last or 0.0)
+
+    def tripped_since(self, at: float) -> str:
+        """`at`(벽시계) 뒤에 E-stop 이 걸렸으면 그 이유, 아니면 빈 문자열.
+
+        목표 리더는 게이트웨이 안의 스레드라 estopd 가 죽일 PID 가 없다 — 알림을 보고 스스로 닫는다."""
+        if not self._bus:
+            return ""
+        try:
+            last = self._bus.last_estop() or {}
+        except Exception:
+            return ""
+        return str(last.get("reason") or "E-stop") if float(last.get("at") or 0.0) > at else ""
+
     def sync_activities(self) -> None:
         """지금 실행 중인 활동의 PID 를 버스에 올린다.
 
@@ -137,6 +158,11 @@ class EstopBridge:
             for key, pid in _plugins.estop_pids().items():
                 self._bus.set_activity_pid(key, pid)
                 any_running = any_running or pid is not None
+            # 목표 리더는 PID 가 없지만 감시는 받는다 — 부르는 쪽이 화면 밖의 에이전트라 죽어도 아무도
+            # 모른다. 조그·자세 조종은 손을 떼면 서므로 예전대로 감시하지 않는다 (feature/llm-direct-control.md)
+            from app.services.goal_leader import goal_leaders
+
+            any_running = any_running or goal_leaders.is_running
             # 로봇을 움직이는 게 하나도 없으면 감시를 끈다 (오탐 방지)
             self._bus.set_armed(any_running)
             if any_running:

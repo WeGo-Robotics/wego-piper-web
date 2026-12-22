@@ -4,6 +4,9 @@
 1:1 이고 — 상태·미션·플러그인·검출·detectord·E-stop — 장치 수준(추론 시작·조그·캘리브레이션)은
 없다. 외부 API 의 원칙 그대로다: 준비는 사람 몫이고 전제가 안 되면 409 가 온다.
 
+**예외가 하나 있다.** `--motion` 으로 띄우면 팔을 말단 목표로 직접 움직이는 도구 넷이 더 생긴다
+(feature/llm-direct-control.md §6). 게이트웨이 쪽 문(`PIPER_EXT_MOTION`)도 열려 있어야 움직인다.
+
 ## 왜 stdio 인가 — 데드맨
 
 이 서버는 에이전트(CLI)의 **자식 프로세스**다. 에이전트가 죽으면(창을 닫든 크래시든) stdin 이
@@ -34,6 +37,7 @@ import argparse
 import json
 import logging
 import os
+import signal
 import sys
 import threading
 import time
@@ -61,6 +65,11 @@ TOOL_NAMES = (
     "piper_estop",
 )
 
+#: `--motion` 일 때만 더 등록하는 것 — 없으면 모델은 이런 도구가 있는 줄도 모른다
+MOTION_TOOL_NAMES = ("piper_motion_start", "piper_look", "piper_move", "piper_motion_stop")
+#: 자세 넷 × (이동 + 그리퍼)를 기다린다
+MOVE_TIMEOUT_S = 120.0
+
 #: 읽기 전용 리소스 — ext v1 §4-4 의 GET 들. 도구 없이 "읽기" 로 붙는다
 RESOURCE_URIS = ("piper://context", "piper://status", "piper://missions", "piper://plugins",
                  "piper://datasets", "piper://eval/stats", "piper://training")
@@ -73,6 +82,18 @@ INSTRUCTIONS = """PIPER 로봇 게이트웨이를 미션 수준으로 조종한�
 - 장치 준비(정책 배포·카메라·캘리브레이션)는 사람 몫이다. 전제가 안 되면 409 가 온다 — 장치를 손대려 하지 말고 사람에게 말한다.
 - heartbeat 는 이 서버가 자기가 시작한 미션에만 자동으로 보낸다. 이 서버의 부모(당신)가 죽으면 로봇은 2.5초 안에 선다 — 그게 설계다.
 - 위험하면 piper_estop. 즉시 멈춘다. 묻지 말고 누른다.
+"""
+
+#: `--motion` 일 때만 위에 덧붙인다. 숫자는 도구 설명에 있다 (llm-direct-control.md §6-1)
+MOTION_INSTRUCTIONS = """
+팔 직접 조종 (--motion):
+- 순서: piper_motion_start → piper_look → piper_move 를 되풀이 → piper_motion_stop. 닫으면 세션 요약이 온다.
+- 시키는 것은 집게 중심이 갈 자리다. 관절이 아니다. 좌표계와 단위는 piper_move 의 설명에 있다.
+- 범위 밖 목표는 잘라서 가지 않고 거절한다. code 와 reason 을 읽고 고쳐 부른다. 같은 목표를 다시 내지 않는다.
+- 쥐었는지는 화면이 아니라 gripper.holding 으로 확인한다.
+- 세션에는 예산(동작 수·시간)이 있고 오래 부르지 않으면 닫힌다. 남은 것은 결과에 있다. 사람이 닫은 세션은 다시 열지 말고 묻는다.
+- 문이 닫혀 있으면 403 이 온다. 설정이나 장치를 손대려 하지 말고 사람에게 말한다. 실물 팔은 아직 열려 있지 않다.
+- 이 서버가 죽으면 팔은 2.5초 안에 선다. 위험하면 piper_estop — 묻지 말고 누른다.
 """
 
 
@@ -111,6 +132,10 @@ class HeartbeatPump:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name=f"piper-mcp-heartbeat:{run_id}", daemon=True)
 
+    #: 끝났나를 어디서 보나 — 직접 조종 세션은 다른 곳을 본다
+    def _over(self) -> bool:
+        return self._mission_over()
+
     def start(self) -> None:
         self._thread.start()
 
@@ -142,7 +167,7 @@ class HeartbeatPump:
             now = time.monotonic()
             if now - last_poll >= self.poll_s:
                 last_poll = now
-                if self._mission_over():
+                if self._over():
                     break
             self._stop.wait(self.interval_s)
 
@@ -157,6 +182,21 @@ class HeartbeatPump:
             return True
         if r.ok and not (r.json() or {}).get("live", True):
             self.stop("finished")
+            return True
+        return False
+
+
+class MotionPump(HeartbeatPump):
+    """직접 조종 세션의 박동. 사람이 화면에서 닫거나 예산이 다하면 멈춘다."""
+
+    def _over(self) -> bool:
+        try:
+            r = self.api.get(f"{EXT}/motion/status", timeout_s=3.0)
+        except Exception as exc:
+            logger.warning("직접 조종 상태 조회 실패 — 계속 박동한다: %s", exc)
+            return False
+        if r.ok and not any(s.get("id") == self.run_id for s in (r.json() or {}).get("sessions", [])):
+            self.stop("session closed")
             return True
         return False
 
@@ -199,13 +239,14 @@ class PiperMcp:
         self.api = api
         self.heartbeat_s, self.poll_s = heartbeat_s, poll_s
         self.pump: HeartbeatPump | None = None
+        self.motion_pump: MotionPump | None = None
         self.started: list[str] = []      # 이 서버가 시작한 run id — 펌프 자격의 전부
 
     # ── REST ──
 
-    def _call(self, method: str, path: str, body: dict | None = None) -> dict:
+    def _call(self, method: str, path: str, body: dict | None = None, timeout_s: float | None = None) -> dict:
         try:
-            r: Response = self.api.request(method, path, json_body=body)
+            r: Response = self.api.request(method, path, json_body=body, timeout_s=timeout_s)
         except Exception as exc:          # URLError 등 — 게이트웨이에 닿지 못했다
             raise GatewayError(0, path, f"연결 실패 ({self.api.base}): {exc}")
         if not r.ok:
@@ -260,6 +301,40 @@ class PiperMcp:
         self.started.append(run_id)
         self.pump = HeartbeatPump(self.api, run_id, interval_s=self.heartbeat_s, poll_s=self.poll_s)
         self.pump.start()
+
+    # ── 직접 조종 (--motion) ──
+
+    def _motion(self, method: str, path: str, body: dict | None = None, timeout_s: float = 30.0) -> dict:
+        try:
+            return self._call(method, f"{EXT}/motion/{path}", body, timeout_s)
+        except GatewayError as e:
+            if e.status == 403:
+                raise GatewayError(403, e.path, e.detail, hint="게이트웨이 설정은 사람이 바꾼다 — 사람에게 말한다") from None
+            if e.status == 409:
+                raise GatewayError(409, e.path, e.detail, hint="") from None
+            raise
+
+    def motion_start(self, follower: str = "sim_follower1") -> dict:
+        out = self._motion("POST", "start", {"follower": follower})
+        if self.motion_pump:
+            self.motion_pump.stop("replaced")
+        self.motion_pump = MotionPump(self.api, str(out.get("id")), interval_s=self.heartbeat_s, poll_s=self.poll_s)
+        self.motion_pump.start()
+        # 화면을 위한 필드(호출 꼬리 등)는 모델에게 군더더기다
+        return {k: out[k] for k in ("id", "follower", "pose", "gripper", "budget", "cameras") if k in out}
+
+    def move(self, body: dict) -> dict:
+        return self._motion("POST", "move", body, MOVE_TIMEOUT_S)
+
+    def look(self, cameras: list[str] | None = None) -> dict:
+        q = f"?{urlencode({'cameras': ','.join(cameras)})}" if cameras else ""
+        return self._motion("GET", f"look{q}", timeout_s=MOVE_TIMEOUT_S)
+
+    def motion_stop(self) -> dict:
+        out = self._motion("POST", "stop")
+        if self.motion_pump:
+            self.motion_pump.stop("stopped")
+        return out
 
     # ── 플러그인 (미션이 아닌 것 — 검출기 등) ──
 
@@ -367,6 +442,13 @@ class PiperMcp:
         return self._call("POST", f"{EXT}/estop")
 
     def close(self) -> None:
+        """정상 종료. 연 세션은 **닫고 나간다** — 박동만 끊으면 E-stop 이 걸려 다른 팔의 토크까지 끊긴다."""
+        if self.motion_pump and self.motion_pump.alive:
+            try:
+                self.api.post(f"{EXT}/motion/stop", timeout_s=3.0)
+            except Exception as exc:
+                logger.warning("직접 조종 세션을 못 닫았다 — 박동이 끊겨 선다: %s", exc)
+            self.motion_pump.stop("closed")
         if self.pump:
             self.pump.stop("closed")
 
@@ -403,9 +485,84 @@ def _ann(Ann, **camel):
             return None
 
 
-def build_server(core: PiperMcp):
+def _image_class():
+    try:
+        from mcp.server.mcpserver import Image
+    except ImportError:
+        from mcp.server.fastmcp import Image
+    return Image
+
+
+def _with_images(out: dict) -> list:
+    """결과 → [글(JSON), 그림 …]. 그림마다 어느 카메라인지 글로 먼저 적는다."""
+    import base64
+
+    Image = _image_class()
+    shots = out.pop("images", None) or []
+    parts: list = [json.dumps(out, ensure_ascii=False)]
+    for s in shots:
+        parts.append(f"카메라 {s['camera']} ({s['width']}×{s['height']}, {s['age_s']}초 전)")
+        parts.append(Image(data=base64.b64decode(s["jpeg_b64"]), format="jpeg"))
+    return parts
+
+
+MOVE_DESCRIPTION = """집게를 목표 자리로 옮기고, 팔이 선 뒤의 상태와 화면을 돌려준다.
+
+좌표: 팔 기준, mm. x 앞(팔에서 멀어지는 쪽) · y 왼쪽 · z 위, z=0 은 팔이 놓인 테이블 면. 기준점은 **손가락 끝 사이**다 —
+테이블 위 물건을 쥐려면 z 를 물건 윗면보다 10~20mm 아래로 내린다. 안 준 축은 지금 값을 유지한다.
+방향: 위에서 내려다보고 잡을 때는 orient="down". 각도(roll·pitch·yaw, 도)를 직접 계산하지 않아도 된다. 아래를 보는 자세는
+z 가 높으면 못 닿는다. 그때 손가락은 앞뒤(x)로 벌어진다. 팔이 접혀 있으면 먼저 아래를 보게 하고 멀리 간다.
+gripper: 0 닫힘 ~ 100 열림(약 68mm). 그 자리에 **도착한 뒤에** 움직인다. 닫은 뒤 gripper.holding 이 true 면 무언가를 쥔 것이다.
+한 걸음은 100mm·30° 까지다(orient="down" 은 각도 제한 없음). 더 먼 곳은 path 로 나눈다.
+path: 자세를 넷까지 차례로 간다. 하나라도 범위 밖이면 **아무것도 움직이지 않고** 몇 번째(at)가 왜 걸렸는지 온다.
+범위 밖 목표는 잘라서 가지 않고 거절한다(ok=false). code: out_of_box · too_far · unreachable · floor · busy · budget · bad_request,
+가다가 선 것은 tracking, 사람이 화면에서 멈춘 것은 halted — 이어 가기 전에 사람에게 묻는다.
+
+예: {"x": 300, "y": 40, "z": 150, "orient": "down", "gripper": 100}
+예: {"path": [{"x": 300, "y": 40, "z": 80}, {"z": 28, "gripper": 0}, {"z": 110}]}
+상대로도 줄 수 있다: dx·dy·dz·droll·dpitch·dyaw. 절대 좌표가 덜 틀린다."""
+
+
+def _motion_tools(server, core: PiperMcp, run, READ, ACT, STOP) -> None:
+    def tool(**kw):
+        try:
+            return server.tool(structured_output=False, **kw)     # 그림이 섞인 목록은 구조화 출력이 아니다
+        except TypeError:
+            return server.tool(**kw)
+
+    @tool(name="piper_motion_start", annotations=ACT,
+          description="팔 직접 조종을 시작한다. 시뮬 팔(sim_*)만 된다. 팔은 그 자리에 있고, 지금 자세·예산·카메라 이름이 온다. "
+                      "성공하면 이 서버가 heartbeat 를 맡는다(이 프로세스가 죽으면 팔이 선다).")
+    def piper_motion_start(follower: str = "sim_follower1") -> dict:
+        return run(core.motion_start, follower)
+
+    @tool(name="piper_look", annotations=READ,
+          description="지금 화면과 팔 상태 — 카메라마다 그림 한 장, 집게 중심 자세(mm·도, 팔 기준), 벌림, 작업 공간 상자(box_mm), 남은 예산. "
+                      "팔이 가는 중이면 선 뒤의 것이다. cameras 로 고를 수 있다(기본 전부).")
+    def piper_look(cameras: list[str] | None = None) -> list:
+        return _with_images(run(core.look, cameras))
+
+    @tool(name="piper_move", annotations=ACT, description=MOVE_DESCRIPTION)
+    def piper_move(x: float | None = None, y: float | None = None, z: float | None = None,
+                   roll: float | None = None, pitch: float | None = None, yaw: float | None = None,
+                   orient: str | None = None, gripper: float | None = None,
+                   dx: float | None = None, dy: float | None = None, dz: float | None = None,
+                   droll: float | None = None, dpitch: float | None = None, dyaw: float | None = None,
+                   path: list[dict[str, Any]] | None = None, look: bool = True) -> list:
+        body = {k: v for k, v in dict(x=x, y=y, z=z, roll=roll, pitch=pitch, yaw=yaw, orient=orient, gripper=gripper,
+                                      dx=dx, dy=dy, dz=dz, droll=droll, dpitch=dpitch, dyaw=dyaw, path=path).items()
+                if v is not None}
+        return _with_images(run(core.move, {**body, "look": look}))
+
+    @tool(name="piper_motion_stop", annotations=STOP,
+          description="조종을 끝낸다. 팔은 그 자리에 서고 세션 요약(동작 수·시간·거절 사유별 횟수·허공 쥐기)이 온다.")
+    def piper_motion_stop() -> dict:
+        return run(core.motion_stop)
+
+
+def build_server(core: PiperMcp, *, motion: bool = False):
     Server, ToolError, ResourceError, Ann = _sdk()
-    server = Server("piper", instructions=INSTRUCTIONS)
+    server = Server("piper", instructions=INSTRUCTIONS + (MOTION_INSTRUCTIONS if motion else ""))
     READ = _ann(Ann, readOnlyHint=True, openWorldHint=False)
     ACT = _ann(Ann, readOnlyHint=False, destructiveHint=False, openWorldHint=False)
     STOP = _ann(Ann, readOnlyHint=False, destructiveHint=True, openWorldHint=False)
@@ -494,6 +651,9 @@ def build_server(core: PiperMcp):
     def piper_estop() -> dict:
         return run(core.estop)
 
+    if motion:
+        _motion_tools(server, core, run, READ, ACT, STOP)
+
     # ── 리소스 — 읽기 전용 GET 을 "읽기" 로 붙인다 (agent-cli.md §4-4) ──
 
     def read(fn, *a, **kw):
@@ -558,6 +718,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="외부 API 토큰 (기본 환경변수 PIPER_API_TOKEN) — 게이트웨이 backend/.env 의 값")
     p.add_argument("--heartbeat-s", type=float, default=HEARTBEAT_S, help="박동 주기(초). external-api 권장 0.5~1")
     p.add_argument("--poll-s", type=float, default=POLL_S, help="미션이 끝났나 보는 주기(초)")
+    p.add_argument("--motion", action="store_true",
+                   help="팔을 직접 움직이는 도구를 더한다. 게이트웨이의 PIPER_EXT_MOTION 도 켜져 있어야 한다")
     p.add_argument("--log-level", default="INFO")
     a = p.parse_args(argv)
     # ⚠ stdout 은 프로토콜 채널 — 로그는 stderr 로만
@@ -566,7 +728,14 @@ def main(argv: list[str] | None = None) -> int:
     if not a.token:
         logger.warning("PIPER_API_TOKEN 이 비어 있다 — 외부 API 는 401/503 으로 거절한다")
     core = PiperMcp(Api(a.api, a.token), heartbeat_s=a.heartbeat_s, poll_s=a.poll_s)
-    server = build_server(core)
+    server = build_server(core, motion=a.motion)
+
+    def _bye(_sig, _frame):
+        # 클라이언트가 SIGTERM 으로 끝내면 finally 가 안 돈다. stdin 을 읽는 스레드가 남아 있어 그냥 나간다
+        core.close()
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, _bye)
     logger.info("stdio 서버 시작 — 게이트웨이 %s, heartbeat %.2fs", a.api, a.heartbeat_s)
     try:
         server.run("stdio")

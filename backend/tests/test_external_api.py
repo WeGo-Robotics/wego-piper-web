@@ -196,9 +196,9 @@ def test_status_shape(client, authed):
 
 def test_heartbeat_reaches_bridge(client, authed, monkeypatch):
     beats = []
-    monkeypatch.setattr(ext_mod.estop_bridge, "heartbeat", lambda: beats.append(1))
+    monkeypatch.setattr(ext_mod.estop_bridge, "heartbeat", lambda *, external=False: beats.append(external))
     r = client.post("/api/ext/v1/heartbeat", headers=AUTH)
-    assert r.status_code == 200 and beats == [1]
+    assert r.status_code == 200 and beats == [True]      # 외부에서 온 것임을 밝힌다 — 목표 리더가 가려 센다
 
 
 def test_estop_reaches_bridge(client, authed, monkeypatch):
