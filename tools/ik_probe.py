@@ -43,14 +43,14 @@ HELD = {"wego-mink/singlearm_apple_random", "wego-hansu/two_arm_bolt_2", "wego-h
 
 
 def load(root: str, skip: tuple[str, ...] = ()) -> tuple[dict, list[str]]:
-    """데이터셋 → `q`(라디안) · `ep`(데이터셋·팔·에피소드마다 다른 번호) · `held` · `fps` 와 쓴 데이터셋 이름.
+    """데이터셋 → `q`(라디안) · `ep`(데이터셋·팔·에피소드마다 다른 번호) · `held` · `fps` · `grip`(0~100) 와 쓴 데이터셋 이름.
 
     `skip` 은 이름에 들어 있으면 뺄 글자들이다.
     """
     import pyarrow.parquet as pq
 
     cal = np.array([JOINT_CALIBRATION[j] for j in K.ARM_JOINTS], float)
-    out: dict[str, list] = {"q": [], "ep": [], "held": [], "fps": []}
+    out: dict[str, list] = {"q": [], "ep": [], "held": [], "fps": [], "grip": []}
     seen, used, base, copies = set(), [], 0, 0
     for info_p in sorted(glob.glob(f"{root}/*/*/meta/info.json")):
         d = os.path.dirname(os.path.dirname(info_p))
@@ -84,6 +84,7 @@ def load(root: str, skip: tuple[str, ...] = ()) -> tuple[dict, list[str]]:
         for off in (0, 7) if two else (0,):
             raw = cal[:, 0] + (st[:, off:off + 6] + 100.0) / 200.0 * (cal[:, 1] - cal[:, 0])
             out["q"].append(np.radians(raw / K.MILLIDEG_PER_DEG))
+            out["grip"].append(st[:, off + 6])
             out["ep"].append(base + ep)
             out["held"].append(np.full(len(ep), name in HELD))
             out["fps"].append(np.full(len(ep), float(info["fps"])))
@@ -123,7 +124,7 @@ def _path(job):
     m = ArmModel.load("piper")
     target = m.fk(qg)
     t = time.perf_counter()
-    r = m.plan_to(target, q0)
+    r = m.plan_to(target, q0, shape="joint")
     ms = (time.perf_counter() - t) * 1e3
     if not r.ok:
         return r.ok, r.reason.split("(")[0].strip(), ms, 0, 0, 0, 0, 0, 0

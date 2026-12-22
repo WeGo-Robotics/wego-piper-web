@@ -114,7 +114,7 @@ def test_paths_start_here_end_there_and_stay_under_the_caps(model):
     made = 0
     for a, b in zip(q[:-1], q[1:]):
         target = model.fk(b)
-        t = model.plan_to(target, a, floor_m=None)
+        t = model.plan_to(target, a, floor_m=None, shape="joint")
         if not t.ok:
             continue
         made += 1

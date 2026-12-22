@@ -41,6 +41,12 @@ def calibration() -> np.ndarray:
     return np.array([JOINT_CALIBRATION[j] for j in K.ARM_JOINTS], dtype=float)
 
 
+def fingerprint(q: np.ndarray, geom: K.Geometry) -> dict:
+    """구울 때 같이 싣는 것 — `stale` 이 이것으로 본다. `q` 는 여러 자세 (N,6)."""
+    q = np.asarray(q, float)[:: max(len(q) // 8, 1)][:8]
+    return {"calibration": calibration(), "check_q": q, "check_T": flange(q, geom)}
+
+
 def flange(q: np.ndarray, geom: K.Geometry) -> np.ndarray:
     """관절각 (N,6) → 플랜지 (N,4,4)."""
     return np.concatenate([K.link_transforms(q[i:i + 20000], geom)[:, geom.tip_index]
@@ -92,15 +98,14 @@ class IkPrior:
 
 
 def stale(z, geom: K.Geometry) -> str:
-    """이 사전을 지금 팔에 써도 되나. 안 되면 사유.
+    """구운 파일(사전 · 길 모델)을 지금 팔에 써도 되나. 안 되면 사유.
 
     해시 대신 **뜻으로** 본다 — 구울 때의 관절값을 지금 FK 에 넣어 같은 자리가 나오나. 메시 점만 바뀐
     지오메트리는 그대로 쓰고, 사슬이나 원점이 바뀌면 걸린다.
     """
     if not np.array_equal(np.asarray(z["calibration"], float), calibration()):
         return "joint calibration changed"
-    q = np.asarray(z["anchors"], float)[:: max(len(z["anchors"]) // 8, 1)][:8]
-    if not np.allclose(flange(q, geom), z["check_T"], atol=1e-5):
+    if not np.allclose(flange(np.asarray(z["check_q"], float), geom), z["check_T"], atol=1e-5):
         return "arm geometry changed"
     return ""
 

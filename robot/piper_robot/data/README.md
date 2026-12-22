@@ -13,6 +13,12 @@
 없어도 풀이는 돈다(느려질 뿐). ⚠ **PIPER 지오메트리나 캘리브레이션 표를 고치면 다시 굽는다** — 안 그러면 읽기를 거절하고
 로그에 남긴다. 데이터셋이 있는 기계에서 `python3 tools/build_ik_prior.py` (CPU, 5분쯤, torch 필요).
 
+`piper_goal_traj.npz` 는 **길 모델**이다 — `plan_to` 가 가는 길의 모양을 묻는다(`goaltraj.py`). ⚠ **git 에 없다**(7MB, 릴리스
+이미지에 싣는다). 저장소에 있는 것은 옆의 `piper_goal_traj.json` — 무엇으로 배웠고 얼마나 맞는지, 그리고 파일의 sha256.
+`deploy/release.sh` 가 그 값과 다르거나 없으면 멈춘다. 없는 채로 돌면 길은 관절 직선으로 나오고 `Trajectory.note` 가 말한다.
+굽기는 GPU 가 있는 기계에서 `python3 tools/build_goal_traj.py`. **다시 구웠으면 json 을 커밋한다.** 지오메트리나 캘리브레이션
+표를 고치면 이것도 다시 굽는다(위와 같은 검사로 거절한다).
+
 ## 다시 굽기
 
 ```bash

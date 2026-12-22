@@ -1,12 +1,14 @@
 """가는 길 — 지금 관절에서 목표 말단 자세까지의 관절 경유점 열 (feature/ai-ik-solver.md §5-2).
 
-    ① 모양    생성기 하나. 지금은 `joint`(두 관절값을 곧게 잇는다)뿐이다
+    ① 모양    `demo`  시연을 배운 길 모델의 청크 (`goaltraj`)          ← 기본
+              `joint` 두 관절값을 곧게 잇는다                         ← `demo` 를 못 쓸 때의 대비
     ② 끝점    IK → q*. 못 풀면 거절한다 — 길을 그리지 않는다
     ③ 끝 꽂기  `land` — 생성기의 끝이 q* 와 어긋난 만큼을 도착까지 나눠 싣는다
     ④ 시간    `retime` — 길은 그대로 두고 속도·가속 상한 안으로 늘인다. 서서 출발, 서서 도착
     ⑤ 검사    `check` — 경유점마다 관절 한계·바닥·걸음, 끝점은 FK 로
 
 ③④⑤는 **생성기와 무관하다.** 무엇이 모양을 내든 끝은 정확하고, 속도는 상한 안이고, 바닥 아래로 가지 않는다.
+그래서 `joint` 로 물러선 것이 겉으로 안 보인다 — `via` 와 `note`(까닭)를 화면이 말해야 한다.
 
 ⚠ **장면을 모른다.** 보는 것은 팔 자신(한계·바닥)뿐이다 — 물체·통·다른 팔은 이 경유점 열을 받는 쪽이 본다.
 ⚠ **말단은 곧게 안 간다.** 내려가 쥐기처럼 집게가 직선이어야 하는 구간은 이것으로 만들지 않는다.
@@ -17,11 +19,12 @@ numpy 만 쓴다. 팔도 데몬도 필요 없다.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from piper_robot import goaltraj
 from piper_robot import kinematics as K
 from piper_robot.safety import FloorConfig
 
@@ -35,6 +38,14 @@ VMAX_DEG = 60.0
 AMAX_DEG = 280.0
 #: 경유점 간격 (Hz)
 HZ = 30.0
+#: 길 모델이 "도착했다" 는 것 — 여기 들어와 끝까지 머무는 첫 걸음 (mm, °)
+ARRIVE_MM, ARRIVE_DEG = 10.0, 5.0
+#: 끝을 꽂는 보정이 이보다 크면 모양을 살릴 값이 없다 — 손목 특이 근처에서 돌림을 다르게 나눈 것이다
+LAND_DEG = 15.0
+#: 시작과 목표가 둘 다 시연이 다닌 자리에서 이 안이어야 길 모델을 쓴다 (`ikprior.familiarity`, mm 상당)
+KNOWN = 100.0
+#: 청크를 다듬는 폭 (걸음). 잔떨림이 남으면 꺾이는 데마다 가속 상한에 걸려 길 전체가 느려진다
+SMOOTH = 13
 #: 검사가 봐주는 반올림 몫
 _EPS = 1e-6
 
@@ -45,9 +56,10 @@ class Trajectory:
 
     ok: bool
     q: np.ndarray            # (N,6) 라디안. 0 번이 지금 자세, 마지막이 목표. 실패면 검사하던 길(없으면 (0,6))
-    via: str                 # 모양을 낸 생성기 — "joint"
+    via: str                 # 모양을 낸 생성기 — "demo" · "joint"
     hz: float = HZ
-    seed: str = ""           # 끝점이 어느 시드로 풀렸나 — `armmodel.Solution.via`
+    seed: str = ""           # 끝점이 어느 시드로 풀렸나 — `armmodel.Solution.via`, demo 면 "chunk"
+    note: str = ""           # `demo` 를 못 쓰고 `joint` 로 물러선 까닭
     reason: str = ""
     at: int | None = None    # 걸린 경유점 번호. 길을 그리기 전에 거절했으면 None
 
@@ -71,6 +83,18 @@ def land(path: np.ndarray, q_goal: np.ndarray, arrive: int | None = None) -> np.
     w = min_jerk(np.linspace(0.0, 1.0, len(p)))[:, None]
     out = p + w * (q_goal - p[-1])
     out[-1] = q_goal
+    return out
+
+
+def smooth(path: np.ndarray, width: int = SMOOTH) -> np.ndarray:
+    """이동 평균. 양 끝은 그대로다(끝을 축으로 뒤집어 이어 붙인다)."""
+    k = min(width // 2, len(path) - 1)
+    if k < 1:
+        return path
+    p = np.vstack([2 * path[0] - path[k:0:-1], path, 2 * path[-1] - path[-2:-k - 2:-1]])
+    c = np.vstack([np.zeros(path.shape[1]), np.cumsum(p, axis=0)])
+    out = (c[2 * k + 1:] - c[: -2 * k - 1]) / (2 * k + 1)
+    out[0], out[-1] = path[0], path[-1]
     return out
 
 
@@ -134,18 +158,62 @@ def check(model: "ArmModel", q: np.ndarray, target: np.ndarray, *, floor_m: floa
     return "", None
 
 
+def _demo(model: "ArmModel", paths, target: np.ndarray, q0: np.ndarray) -> tuple[np.ndarray | None, str]:
+    """길 모델의 청크를 도착까지 자르고 끝을 꽂는다. `(길, 못 쓴 까닭)`."""
+    flange = target if model.tool is None else target @ np.linalg.inv(model.tool.T)
+    # 배운 적 없는 자리에서는 어쩌다 검사를 통과해도 멀리 도는 길이다 (중앙 2초 더)
+    if model.prior is not None and max(model.prior.familiarity(x) for x in (
+            flange, K.link_transforms(q0[None], model.geom)[0, model.geom.tip_index])) > KNOWN:
+        return None, "시연이 간 적 없는 자리입니다"
+    raw = paths.chunk(q0, flange).clip(*model.limits.T)
+    T = K.link_transforms(np.vstack([q0, raw]), model.geom)[:, model.geom.tip_index]
+    mm = np.linalg.norm(T[:, :3, 3] - flange[:3, 3], axis=1) * 1000.0
+    deg = np.degrees(np.arccos(((np.einsum("nij,ij->n", T[:, :3, :3], flange[:3, :3]) - 1.0) / 2.0).clip(-1.0, 1.0)))
+    far = (mm > ARRIVE_MM) | (deg > ARRIVE_DEG)
+    if not far[0]:                                # 모델의 끝 오차보다 가깝다 — 따라가면 나갔다가 돌아온다
+        return None, "목표가 바로 앞이라 곧게 갑니다"
+    out = np.flatnonzero(far[1:])
+    arrive = min(int(out[-1]) + 1, len(raw) - 1) if len(out) else 0
+    # 시드는 청크 끝이어야 한다 — 다른 시드로 풀면 같은 자세의 다른 해에 닿아 끝에서 손목이 크게 돈다
+    sol = model.settle(target, raw[-1])
+    if not sol.ok:
+        return None, "길 모델의 끝이 목표로 안 풀립니다"
+    off = math.degrees(float(np.abs(sol.q - raw[arrive]).max()))
+    if off > LAND_DEG:
+        return None, f"길 모델의 끝이 목표와 멉니다 ({off:.0f}°)"
+    # 보정을 더하면 한계에 붙어 가던 길이 살짝 넘을 수 있다
+    lo, hi = np.minimum(model.limits[:, 0], q0), np.maximum(model.limits[:, 1], q0)
+    return land(smooth(np.vstack([q0, raw[: arrive + 1]])), sol.q).clip(lo, hi), ""
+
+
 def plan(model: "ArmModel", target: np.ndarray, current: np.ndarray, *,
          floor_m: float | None = FloorConfig.min_z, vmax_deg: float = VMAX_DEG,
-         amax_deg: float = AMAX_DEG, hz: float = HZ) -> Trajectory:
-    """`ArmModel.plan_to` 의 몸통. `floor_m` 은 `base_link` 기준 높이, `None` 이면 바닥을 안 본다."""
+         amax_deg: float = AMAX_DEG, hz: float = HZ, shape: str = "demo", paths=None) -> Trajectory:
+    """`ArmModel.plan_to` 의 몸통.
+
+    `floor_m` 은 `base_link` 기준 높이, `None` 이면 바닥을 안 본다. `shape="joint"` 면 길 모델을 안 쓴다.
+    `paths` 는 쓸 길 모델(`goaltraj.GoalTraj`) — 안 주면 실려 온 것이다.
+    """
     q0 = np.asarray(current, dtype=float)
     vmax, amax = math.radians(vmax_deg), math.radians(amax_deg)
     # ⚠ 끝점은 **명령할 수 있는 범위**에서 푼다. URDF 한계로 풀면 robotd 가 ±100 에서 잘라 팔이 목표에 안 선다
     model = model.commandable()
+
+    def finish(path: np.ndarray, via: str, seed: str, note: str = "") -> Trajectory:
+        q = retime(path, vmax, amax, hz)
+        reason, at = check(model, q, target, floor_m=floor_m, vmax=vmax, amax=amax, hz=hz)
+        return Trajectory(not reason, q, via, hz, seed, note, reason, at)
+
+    note = ""
+    if shape == "demo":
+        paths = paths or goaltraj.load(model.name)
+        path, note = (None, "길 모델이 없습니다") if paths is None else _demo(model, paths, target, q0)
+        if path is not None:
+            out = finish(path, "demo", "chunk")
+            if out.ok:
+                return out
+            note = f"길 모델의 길이 검사에 걸렸습니다: {out.reason}"
     sol = model.ik_far(target, q0)
     if not sol.ok:
-        return Trajectory(False, np.empty((0, len(q0))), "joint", hz, reason=sol.reason)
-    path = land(np.stack([q0, sol.q]), sol.q)     # 곧은 길은 보정이 0 이다 — 생성기가 늘어도 같은 길을 탄다
-    out = Trajectory(True, retime(path, vmax, amax, hz), "joint", hz, seed=sol.via)
-    reason, at = check(model, out.q, target, floor_m=floor_m, vmax=vmax, amax=amax, hz=hz)
-    return replace(out, ok=False, reason=reason, at=at) if reason else out
+        return Trajectory(False, np.empty((0, len(q0))), "joint", hz, note=note, reason=sol.reason)
+    return finish(np.stack([q0, sol.q]), "joint", sol.via, note)

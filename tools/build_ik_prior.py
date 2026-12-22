@@ -94,9 +94,8 @@ def pack(net: dict, q: np.ndarray, probe_q: np.ndarray, meta: dict) -> dict:
     a, n = anchors(q)
     a = a.astype(np.float32)
     z = {**net, "anchors": a, "counts": n.astype(np.int32), "probe_q": probe_q.astype(np.float32),
-         "calibration": ikprior.calibration(), "meta": json.dumps(meta, ensure_ascii=False)}
-    q8 = a.astype(float)[:: max(len(a) // 8, 1)][:8]
-    return {**z, "check_T": ikprior.flange(q8, ArmModel.load("piper").geom)}
+         "meta": json.dumps(meta, ensure_ascii=False)}
+    return {**z, **ikprior.fingerprint(a, ArmModel.load("piper").geom)}
 
 
 def _measure(job) -> list:

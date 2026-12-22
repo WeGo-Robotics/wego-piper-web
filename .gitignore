@@ -80,3 +80,5 @@ backend/data/derived_pretrained/
 backend/data/thumbnails/
 dist/
 .hostside/
+# 길 모델(8MB) — git 이 아니라 릴리스 이미지에 싣는다. 옆의 .json(무엇으로 구웠나 · sha256)은 추적한다
+robot/piper_robot/data/*_goal_traj.npz

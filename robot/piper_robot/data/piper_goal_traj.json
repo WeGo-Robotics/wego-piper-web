@@ -1,0 +1,77 @@
+{
+ "baked": "2026-12-22",
+ "frames": 485523,
+ "episodes": 1964,
+ "steps": 12000,
+ "datasets": [
+  "wego-hansu/260905_single_bolt_pp",
+  "wego-hansu/bolt_single",
+  "wego-hansu/bolt_sort",
+  "wego-hansu/bolt_two1",
+  "wego-hansu/dualarm_sort_apple",
+  "wego-hansu/min_cube_071410",
+  "wego-hansu/min_cube_071413",
+  "wego-hansu/min_jenga_071508",
+  "wego-hansu/min_jenga_071511",
+  "wego-hansu/so101_bolt",
+  "wego-hansu/test-1",
+  "wego-hansu/two_arm_bolt",
+  "wego-hansu/two_arm_bolt_2",
+  "wego-hansu/yeonwonju-070607",
+  "wego-hansu/yeonwonju-070720",
+  "wego-hansu/yeonwonju-070813",
+  "wego-hansu/yeonwonju-070817",
+  "wego-hansu/yeonwonju-0709-team1",
+  "wego-hansu/yeonwonju-0709-team4",
+  "wego-hansu/yeonwonju-0710-yonseitest",
+  "wego-mink/cube_pp_left",
+  "wego-mink/cube_pp_right_blue",
+  "wego-mink/dualarm_bolt_and_nut_stroke100",
+  "wego-mink/dualarm_cube_4point",
+  "wego-mink/pet_1_torque",
+  "wego-mink/singlearm_apple_4point",
+  "wego-mink/singlearm_apple_4point_random",
+  "wego-mink/singlearm_apple_random",
+  "wego-mink/so_bottle_0.6_torque",
+  "wego-mink/sort_apple"
+ ],
+ "held_out": {
+  "시연 속 이동": {
+   "쌍": 1000,
+   "길 모델로 %": 98.2,
+   "됨 %": 100.0,
+   "끝 mm 최대": 0.5,
+   "ms 중앙·p95": [
+    13.0,
+    19.4
+   ],
+   "초 중앙 (길 모델 · 관절 직선)": [
+    1.53,
+    1.23
+   ],
+   "시연과의 거리 mm 중앙 — 손목 (길 모델 · 관절 직선)": [
+    16.8,
+    20.1
+   ],
+   "시연과의 거리 mm 중앙 — 말단 (길 모델 · 관절 직선)": [
+    19.4,
+    23.5
+   ]
+  },
+  "시연에 없는 이동": {
+   "쌍": 1000,
+   "길 모델로 %": 96.9,
+   "됨 %": 99.9,
+   "끝 mm 최대": 0.5,
+   "ms 중앙·p95": [
+    13.4,
+    22.7
+   ],
+   "초 중앙 (길 모델 · 관절 직선)": [
+    2.47,
+    2.33
+   ]
+  }
+ },
+ "sha256": "1090601ba94779ba83c902734ab45df6403c37cbf38877a630a4249ff9462190"
+}

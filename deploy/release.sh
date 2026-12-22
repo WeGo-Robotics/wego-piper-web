@@ -139,6 +139,23 @@ if [ $((need_backend + need_frontend + need_wheels + need_daemons)) -eq 0 ]; the
   echo "✗ 바뀐 것이 없습니다 — 배포할 이유가 없습니다"; exit 1
 fi
 
+# ── 길 모델 ───────────────────────────────────────────────────────────────
+# 가중치는 git 에 없다(feature/ai-ik-solver.md §5-4). 저장소에는 기록(`*_goal_traj.json`)만 있고 그 안의
+# sha256 이 "이 버전에 실을 파일" 이다. 없어도 길은 관절 직선으로 나오므로 **조용히 빠진다** — 그래서 여기서 멈춘다.
+# ⚠ 태그 worktree 에서 구울 때는 파일이 거기 없다. 본 작업 트리의 것을 가져온다.
+if [ $need_backend = 1 ] || [[ " ${WHEEL_PKGS[*]:-} " == *" robot "* ]]; then
+  MAIN="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+  for j in robot/piper_robot/data/*_goal_traj.json; do
+    [ -e "$j" ] || continue
+    f="${j%.json}.npz"
+    want="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$j")"
+    ok() { [ -f "$1" ] && [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$want" ]; }
+    if ! ok "$f" && ok "$MAIN/$f"; then cp "$MAIN/$f" "$f"; fi
+    ok "$f" || { echo "✗ 길 모델이 없거나 기록과 다릅니다: $f — 구운 기계에서 가져오거나 tools/build_goal_traj.py 로 다시 굽고 기록까지 커밋하세요"; exit 1; }
+    echo "· 길 모델: $f (기록과 같음)"
+  done
+fi
+
 # ⚠ **값에 따옴표를 씌운다.** `apply.sh` 가 `source` 하는데, `images=backend frontend`
 #   는 셸에서 "images=backend 를 환경으로 두고 frontend 를 실행" 이다 —
 #   실제로 `frontend: command not found` 로 깨졌다.

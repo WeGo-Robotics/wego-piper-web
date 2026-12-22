@@ -7,7 +7,7 @@
 # 전부 `docker pull` 로 오게 하려면, 도커 **바깥**에서 도는 것들(데몬·wheel·udev·
 # compose·apply.sh)도 이미지 안에 있어야 한다. 설치할 때 꺼내 쓴다.
 #
-# 비용은 없다시피 하다 — 실측 **207KB**, 앱 이미지 3.7GB 의 0.0057% 다.
+# 비용은 작다 — 10MB 쯤, 거의 전부 robot wheel 의 길 모델이다. 앱 이미지는 3.7GB 다.
 # 맨 마지막 레이어에 얹으므로 베이스도 앱 레이어도 안 건드린다.
 #
 # 사용:  ./deploy/stage-hostside.sh
@@ -20,7 +20,7 @@ rm -rf "$OUT"; mkdir -p "$OUT/wheels" "$OUT/udev"
 
 # ── 데몬 wheel ────────────────────────────────────────────────────────────
 # ⚠ **일곱 개 전부 만든다.** 어느 것이 바뀌었는지 따지지 않는다 — 이미지가 곧
-#   배포 단위이므로 부분만 담으면 호스트에 옛 wheel 이 남는다. 다 합쳐 200KB 안쪽이다.
+#   배포 단위이므로 부분만 담으면 호스트에 옛 wheel 이 남는다. 다 합쳐 10MB 쯤이다.
 # ⚠ 전부 `py3-none-any`(순수 파이썬)라 호스트 파이썬 버전과 무관하다. 확인:
 #     ls .hostside/wheels   → piper_*-0.1.0-py3-none-any.whl
 #   so101·sim 의 바깥 의존(feetech-servo-sdk·mujoco)은 wheel 에 없다 — apply.sh 가

@@ -213,6 +213,22 @@ class ArmModel:
     NEAR = 100.0
     FAMILIAR = 50.0
 
+    def settle(self, target: np.ndarray, seed: np.ndarray) -> Solution:
+        """시드 하나로 끝까지. `ik` 와 달리 기어가는 것을 알아채고 이어서 푼다."""
+        sol = self._solve(target, seed, max_iters=self.EARLY)
+        if sol.ok:
+            return sol
+        # 벌써 거의 다 왔는데 안 끝났으면 막힌 것이 아니라 기어가는 것이다. 접힌 자세(손목 중심이 1축 위 —
+        # 시연의 시작·끝이 거기다)처럼 특이점 근처에서는 감쇠가 걸음을 잘게 만든다. 여기서는 오차가
+        # 작아 감쇠를 낮춰도 폭주하지 않는다
+        spent, near = sol.iters, _gap(sol) < self.CLOSE
+        sol = self._solve(target, sol.q, self.CLOSE_DAMPING if near else K.IK_DAMPING)
+        spent += sol.iters
+        if not sol.ok and not near and _gap(sol) < self.CLOSE:
+            sol = self._solve(target, sol.q, self.CLOSE_DAMPING)
+            spent += sol.iters
+        return replace(sol, iters=spent)
+
     def ik_far(self, target: np.ndarray, current: np.ndarray) -> Solution:
         """**먼** 목표의 풀이. 시드를 차례로 바꿔 가며 처음 풀린 해를 준다 (feature/ai-ik-solver.md §5-1).
 
@@ -234,18 +250,8 @@ class ArmModel:
         best, spent = None, 0
         for i in range(len(seeds) + self.RESTARTS):
             via, seed = seeds[i] if i < len(seeds) else ("random", rng.uniform(*self.limits.T))
-            sol = self._solve(target, seed, max_iters=self.EARLY)
+            sol = self.settle(target, seed)
             spent += sol.iters
-            if not sol.ok:
-                # 벌써 거의 다 왔는데 안 끝났으면 막힌 것이 아니라 기어가는 것이다. 접힌 자세(손목 중심이 1축 위 —
-                # 시연의 시작·끝이 거기다)처럼 특이점 근처에서는 감쇠가 걸음을 잘게 만든다. 여기서는 오차가
-                # 작아 감쇠를 낮춰도 폭주하지 않는다
-                near = _gap(sol) < self.CLOSE
-                sol = self._solve(target, sol.q, self.CLOSE_DAMPING if near else K.IK_DAMPING)
-                spent += sol.iters
-                if not sol.ok and not near and _gap(sol) < self.CLOSE:
-                    sol = self._solve(target, sol.q, self.CLOSE_DAMPING)
-                    spent += sol.iters
             if sol.ok:
                 return replace(sol, iters=spent, via=via)
             if best is None or _gap(sol) < _gap(best):
