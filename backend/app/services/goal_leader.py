@@ -68,6 +68,8 @@ BULGE_MM = 20.0
 LAG_WINDOW_S, LAG_MM, LAG_HOLD_S = 1.0, 25.0, 0.5
 #: 도착 판정과, 도착을 기다리는 시간. 기다려도 이만큼 넘게 남으면 `tracking`
 ARRIVE_MM, ARRIVE_DEG, SETTLE_S, MISS_MM, MISS_DEG = 3.0, 2.0, 1.5, 15.0, 8.0
+#: 이보다 낡은 프레임밖에 없는 카메라는 **새로 잡지 않는다** — 발행자 없이 남은 정지 화면이다
+CAMERA_STALE_S = 3.0
 #: 팔로워 상태가 이보다 낡으면 어디 있는지 모르는 것이다
 STATE_STALE_S = 0.5
 #: 그리퍼 0→100 에 2초 (웹 리더의 토글과 같다)
@@ -201,6 +203,17 @@ class GoalMotion:
         from app.services.sim_demo import grasp_rotation
 
         return grasp_rotation(self.model)
+
+    def down_min_z(self) -> float | None:
+        """아래를 볼 때 집게 중심이 내려갈 수 있는 가장 낮은 z(mm). 방향이 같으면 어디서나 같다. 바닥이 꺼져 있으면 None."""
+        from app.services.sim_demo import GRASP_SEED_DEG
+
+        if self.floor_cm is None:
+            return None
+        q = np.radians(GRASP_SEED_DEG)
+        reach = float(self.fk(q)[2, 3] - self.full.lowest_z(q)) * 1000.0
+        # 0.5 는 IK 가 남기는 오차 몫이다 — 말해 준 값이 걸리면 안 된다
+        return max(BOX["z"][0], float(math.ceil(self.floor_cm * 10.0 + reach + 0.5)))
 
     def _flange_to_tip(self) -> np.ndarray:
         return self.tool if self.full.tool is None else np.asarray(self.full.tool.T) @ self.tool
@@ -604,14 +617,26 @@ def _rows(p: Path):
 # ── 카메라 ───────────────────────────────────────────────────────────────────
 
 class _Cameras:
-    """세션이 도는 동안 **읽는 곳**이 된다 — 안 그러면 데몬이 아무도 안 보는 카메라를 닫는다."""
+    """세션이 도는 동안 **읽는 곳**이 된다 — 안 그러면 데몬이 아무도 안 보는 카메라를 닫는다.
+
+    세그먼트가 있다고 다 카메라는 아니다. 스캔이 썸네일 한 장을 남기고, 연결한 적 없는 카메라는 그 정지 화면이 치워지지
+    않는다 — 그대로 내보내면 모델이 지금 화면으로 읽는다(2026-12-22). 그래서 **이어서 찍히는 것만** 새로 잡는다. 잡은
+    뒤에 멎은 것은 놓지 않는다: 그건 카메라가 죽은 것이고, 나이로 보여 준다.
+    """
 
     def __init__(self, prefix: str) -> None:
         self.prefix = prefix
         self._subs: dict = {}
+        #: 마지막으로 **내보낸** 화면이 찍힐 때의 카메라 — 이름 → (폭, 높이, 자세 또는 못 재는 이유)
+        self.seen: dict[str, tuple[int, int, dict | str]] = {}
         self._lock = threading.Lock()
 
+    def live(self) -> list[str]:
+        """잡고 있는 카메라. 화면과 모델에게는 이것이 카메라 목록이다."""
+        return list(self._subs)
+
     def names(self) -> list[str]:
+        """세그먼트 이름 전부 — 남은 정지 화면도 들어 있다."""
         from piper_shm.segment import list_segments
 
         return [n for n in list_segments() if n.startswith(self.prefix)]
@@ -628,7 +653,11 @@ class _Cameras:
             for n in live:
                 if n not in self._subs:
                     try:
-                        self._subs[n] = Subscriber(n)
+                        s = Subscriber(n)
+                        if s.count() < 2 or time.time_ns() - s.wall_ns() > CAMERA_STALE_S * 1e9:
+                            s.close()
+                            continue
+                        self._subs[n] = s
                     except Exception as exc:
                         logger.debug("카메라 %s 를 못 열었다: %s", n, exc)
 
@@ -639,7 +668,7 @@ class _Cameras:
         from app.services.shm_snapshot import encode_bgr
 
         self.refresh()
-        out = []
+        out, frozen = [], set()
         with self._lock:
             for n, s in self._subs.items():
                 if want and n not in want:
@@ -651,6 +680,8 @@ class _Cameras:
                     got = s.read()
                 if got is None:
                     continue
+                if got[2] < after_ns:
+                    frozen.add(n)
                 img = got[0]
                 k = long_side / max(img.shape[:2])
                 if k < 1.0:
@@ -660,6 +691,11 @@ class _Cameras:
                     out.append({"camera": n, "width": img.shape[1], "height": img.shape[0],
                                 "age_s": round(max(0.0, (time.time_ns() - got[2]) / 1e9), 2),
                                 "jpeg_b64": base64.b64encode(jpg).decode()})
+        views = camera_views() if out else {}
+        for s in out:
+            n = s["camera"]
+            self.seen[n] = (s["width"], s["height"], "그 카메라의 화면이 멎어 있습니다" if n in frozen else
+                            views.get(n, "그 카메라의 자세를 모릅니다"))
         return out
 
     def ages(self) -> dict[str, float]:
@@ -680,6 +716,14 @@ class _Cameras:
                 except Exception:
                     pass
             self._subs.clear()
+
+
+def camera_views() -> dict[str, dict]:
+    """세그먼트 이름 → 카메라 자세 (`sight.ray` 가 읽는 모양). 아는 곳은 시뮬뿐이다. 못 물으면 비운다 — 화면은 그래도 나가야 한다."""
+    from app.services import sim_robot_client as sim
+
+    got = sim.call("camera_poses", default=None, timeout=2)
+    return {f"{SIM_PREFIX}{n}": v for n, v in got.items()} if isinstance(got, dict) else {}
 
 
 def camera_axes(names: list[str]) -> dict[str, dict[str, list[float]]]:
@@ -1014,12 +1058,54 @@ class GoalSession:
             self._require_open()
             q = self.motion.actual_q if self.motion.actual_q is not None else self.motion.q
             out = {"ok": True, **self.motion.report(), "joints_deg": [round(float(d), 1) for d in np.degrees(q)],
-                   "box_mm": {k: list(v) for k, v in BOX.items()}, **self._budget()}
+                   "box_mm": {k: list(v) for k, v in BOX.items()}, "down_min_z_mm": self.motion.down_min_z(), **self._budget()}
             self._log("look", {"cameras": cameras} if cameras else {}, "ok", "")
         out["images"] = self.cameras.shots(cameras, long_side, time.time_ns())
         if not out["images"]:
             out["note"] = "보이는 카메라가 없습니다 — 사람이 카메라 화면에서 연결해야 합니다"
         return out
+
+    def locate(self, cam: str, u: float, v: float, z: float = 0.0, cam2: str | None = None,
+               u2: float | None = None, v2: float | None = None) -> dict:
+        """화면의 한 점 → 팔 기준 좌표(mm). **그 화면이 찍힐 때의 자세로** 잰다 — 뒤에 팔이 움직였어도 맞다. 팔은 안 움직인다."""
+        from app.services import sight
+
+        args = {k: x for k, x in dict(cam=cam, u=u, v=v, z=None if cam2 else z, cam2=cam2, u2=u2, v2=v2).items() if x is not None}
+        with self._lock:
+            self._require_open()
+            self._last_call = time.monotonic()
+        code, reason, got = "ok", "", None
+        try:
+            if cam2 is None:
+                got = sight.plane(self._ray(cam, u, v), z)
+                if got is None:
+                    raise Rejected("no_hit", "그 시선은 그 높이의 평면과 만나지 않습니다")
+            else:
+                if cam2 == cam:
+                    raise Rejected("bad_request", "cam2 는 다른 카메라여야 합니다")
+                if u2 is None or v2 is None:
+                    raise Rejected("bad_request", "cam2 를 주면 u2·v2 도 줘야 합니다")
+                got = sight.two_view(self._ray(cam, u, v), self._ray(cam2, u2, v2))
+                if got is None:
+                    raise Rejected("no_hit", "두 시선이 만나지 않습니다 — 같은 점인지 다시 보세요")
+        except Rejected as r:
+            code, reason = r.code, r.reason
+        with self._lock:
+            self._log("locate", args, code, reason, **({"found": got} if got else {}))
+        return {"ok": code == "ok", "code": code, "reason": reason, **(got or {})}
+
+    def _ray(self, cam: str, u: float, v: float):
+        from app.services import sight
+
+        if cam not in self.cameras.seen:
+            seen = ", ".join(self.cameras.seen)
+            raise Rejected("no_view", f"{cam} 의 화면을 아직 안 받았습니다" + (f" — 받은 것은 {seen} 입니다" if seen else " — 먼저 화면을 보세요"))
+        w, h, view = self.cameras.seen[cam]
+        if isinstance(view, str):
+            raise Rejected("no_view", f"{cam}: {view}")
+        if not (0 <= u <= w and 0 <= v <= h):
+            raise Rejected("bad_request", f"{cam} 화면은 {w}x{h} 입니다 — ({u:g}, {v:g}) 는 밖입니다")
+        return sight.ray(view, u, v, w, h)
 
     def _require_open(self) -> None:
         if self._writer is None or self._stop.is_set():
@@ -1084,8 +1170,8 @@ class GoalSession:
                            "seconds": round(time.monotonic() - self._t0), "max_seconds": round(MAX_SECONDS)},
                 "ahead": {"mm": round(mm, 1), "deg": round(deg, 1)},
                 "limits": {"step_mm": self.motion.limits.step_mm, "step_deg": self.motion.limits.step_deg} if m is not None else {},
-                "box_mm": {k: list(v) for k, v in BOX.items()},
-                "cameras": self.cameras.names(), "frame_age_s": self.cameras.ages(),
+                "box_mm": {k: list(v) for k, v in BOX.items()}, "down_min_z_mm": m.down_min_z() if m is not None else None,
+                "cameras": self.cameras.live(), "frame_age_s": self.cameras.ages(),
                 "calls": calls, "summary": self.summary()}
 
 

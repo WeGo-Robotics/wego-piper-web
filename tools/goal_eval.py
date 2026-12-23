@@ -12,7 +12,7 @@
 - **채점은 simd 가 아는 큐브 위치로 한다.** 모델의 말은 안 본다. 통 안에 놓여 있고 집게가 열려 있으면 성공이다.
 - **사용 한도를 읽고 스스로 멈춘다.** `claude` 가 구독으로 로그인돼 있으면 쓰는 것은 사람과 나눠 쓰는 한도다.
   다시 부르면 끝난 회차는 건너뛰고 이어 간다.
-- 조건을 만드는 도구의 차이(`path` 없는 move, `piper_locate`)는 **여기에만 있다.** 값이 확인되면 제품으로 옮긴다.
+- 조건의 차이는 제품의 도구를 **빼서** 만든다(`path` 없는 move, `piper_locate` 없음). 재는 글이 곧 제품의 글이다.
 
 ⚠ 다른 세션이 시뮬을 고치는 중이면 커밋한 것의 사본에서 돌린다 — `git archive <커밋> | tar -x -C 폴더`.
 """
@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections import Counter
 from pathlib import Path
@@ -61,55 +62,7 @@ def spots(n: int) -> list[tuple[float, float]]:
     return [(round(float(r.uniform(0.28, 0.42)), 4), round(float(r.uniform(-0.12, 0.12)), 4)) for _ in range(n)]
 
 
-# ── 좌표 재기 ────────────────────────────────────────────────────────────────
-
-class Rays:
-    """화소 → 시선 → 팔 기준 좌표(mm). 카메라 자세는 MJCF 와 지금 관절로 안다 — 시뮬에서만 된다."""
-
-    def __init__(self) -> None:
-        import mujoco
-        from piper_sim.scene import ARM_JOINTS, JointMap, load_model
-
-        self.mj, self.m = mujoco, load_model()
-        self.d, self.j, self.names = mujoco.MjData(self.m), JointMap(self.m), ARM_JOINTS
-
-    def ray(self, cam: str, u: float, v: float, w: int, h: int, joints_deg) -> tuple[np.ndarray, np.ndarray]:
-        for n, a in zip(self.names, joints_deg, strict=True):
-            self.d.qpos[self.j.qadr[n]] = math.radians(a)
-        self.mj.mj_forward(self.m, self.d)
-        c = self.mj.mj_name2id(self.m, self.mj.mjtObj.mjOBJ_CAMERA, cam.replace("sim_", "").replace("sim:", ""))
-        if c < 0:
-            raise ValueError(f"모르는 카메라입니다: {cam}")
-        t = math.tan(math.radians(float(self.m.cam_fovy[c])) / 2)
-        d = np.array([(u / w * 2 - 1) * t * w / h, (1 - v / h * 2) * t, -1.0])
-        d = self.d.cam_xmat[c].reshape(3, 3) @ d
-        return self.d.cam_xpos[c].copy(), d / np.linalg.norm(d)
-
-    @staticmethod
-    def plane(o, d, z_mm: float) -> dict:
-        k = (z_mm / 1000 - o[2]) / d[2] if abs(d[2]) > 1e-6 else -1.0
-        if k <= 0:
-            return {"ok": False, "reason": "그 시선은 그 높이의 평면과 만나지 않습니다"}
-        p = (o + k * d) * 1000
-        return {"ok": True, "source": "plane", **{a: round(float(c), 1) for a, c in zip("xyz", p, strict=True)}}
-
-    @staticmethod
-    def two(o1, d1, o2, d2) -> dict:
-        n = np.cross(d1, d2)
-        if np.linalg.norm(n) < 0.05:
-            return {"ok": False, "reason": "두 시선이 거의 나란해 잴 수 없습니다"}
-        a, b, _ = np.linalg.lstsq(np.column_stack([d1, -d2, n]), o2 - o1, rcond=None)[0]
-        p1, p2 = o1 + a * d1, o2 + b * d2
-        return {"ok": True, "source": "two_view", **{k: round(float(c), 1) for k, c in zip("xyz", (p1 + p2) * 500, strict=True)},
-                "gap_mm": round(float(np.linalg.norm(p1 - p2)) * 1000, 1)}
-
-
-LOCATE_DESCRIPTION = """화면의 한 점이 팔 기준으로 어디인지 잰다(mm, piper_move 와 같은 좌표계).
-
-cam·u·v: 카메라 이름과 그 화면의 화소. 왼쪽 위가 (0,0), u 는 오른쪽, v 는 아래. 방금 받은 화면의 화소여야 한다 — 지금 팔 자세로 잰다.
-한 화면이면 높이 z(mm)인 평면과 만나는 곳이다. 테이블에 닿은 자리는 z=0, 물건 윗면의 점은 그 윗면의 높이를 준다. 높이가 틀리면 답도 어긋난다.
-같은 점을 다른 카메라에서도 찍어 cam2·u2·v2 를 주면 높이까지 잰다. gap_mm 은 두 시선이 어긋난 거리다 — 크면 같은 점이 아니다."""
-
+# ── 모델이 붙는 MCP 서버 ─────────────────────────────────────────────────────
 
 def serve(cond: str, dump: str) -> None:
     """`claude` 가 띄우는 MCP 서버 — piper-mcp --motion 그대로에 조건의 차이만 얹는다."""
@@ -148,23 +101,8 @@ def serve(cond: str, dump: str) -> None:
             body = {k: v for k, v in locals().items() if v is not None and k in M_KEYS}
             return M._with_images(run(core.move, {**body, "look": look}))
 
-    if cond == "locate":
-        rays, size = Rays(), (640, 480)
-
-        def locate(cam, u, v, z, cam2, u2, v2):
-            q = core.look(["-"])["joints_deg"]                    # 없는 카메라 — 그림 없이 관절만
-            o, d = rays.ray(cam, u, v, *size, q)
-            if cam2 is None:
-                return rays.plane(o, d, z)
-            if u2 is None or v2 is None:
-                raise ValueError("cam2 를 주면 u2·v2 도 줘야 합니다")
-            return rays.two(o, d, *rays.ray(cam2, u2, v2, *size, q))
-
-        @server.tool(name="piper_locate", description=LOCATE_DESCRIPTION,
-                     annotations=M._ann(Ann, readOnlyHint=True, openWorldHint=False))
-        def piper_locate(cam: str, u: float, v: float, z: float = 0.0,
-                         cam2: str | None = None, u2: float | None = None, v2: float | None = None) -> dict:
-            return run(locate, cam, u, v, z, cam2, u2, v2)
+    if cond != "locate":
+        server.remove_tool("piper_locate")
 
     tools = asyncio.run(server.list_tools())
     read = {"instructions": M.INSTRUCTIONS + M.MOTION_INSTRUCTIONS, "task": TASK,
@@ -470,9 +408,14 @@ def move(st: Stack, poses: list[dict]) -> dict:
 def locate(out: Path, n: int, k: int, of: int) -> None:
     import cv2
 
-    st, rays, rows, rng = Stack(out, k), Rays(), [], np.random.default_rng(SEED + k)
+    st, rows, rng = Stack(out, k), [], np.random.default_rng(SEED + k)
     st.up()
     stop = threading.Event()
+
+    def ask(**q) -> dict | None:
+        """제품에 묻는다 — 모델이 받는 것과 같은 답이다."""
+        p = st.http("GET", "/api/ext/v1/motion/locate?" + urllib.parse.urlencode(q))
+        return p if p["ok"] else None
     try:
         for i, xy in list(enumerate(spots(n)))[k % of::of]:
             st.reset(xy, ("top", "front", "wrist"))
@@ -494,7 +437,7 @@ def locate(out: Path, n: int, k: int, of: int) -> None:
                     break
                 at = to
                 got = st.http("GET", "/api/ext/v1/motion/look")
-                q, c, px = got["joints_deg"], np.array(st.cube()) * 1000, {}
+                c, px = np.array(st.cube()) * 1000, {}
                 for s in got["images"]:
                     img = cv2.imdecode(np.frombuffer(base64.b64decode(s["jpeg_b64"]), np.uint8), 1)
                     px[s["camera"]] = (*red(img), s["width"], s["height"])
@@ -502,20 +445,20 @@ def locate(out: Path, n: int, k: int, of: int) -> None:
                     if k < 200:
                         continue
                     for zz in (0, 40):
-                        p = rays.plane(*rays.ray(cam, u, v, w, h, q), zz)
-                        if p["ok"]:
+                        p = ask(cam=cam, u=u, v=v, z=zz)
+                        if p:
                             rows.append((f"{cam} plane z={zz}", math.hypot(p["x"] - c[0], p["y"] - c[1]), None))
                     eps = rng.normal(0, 5, 2)
-                    p = rays.plane(*rays.ray(cam, u + eps[0], v + eps[1], w, h, q), 40)
-                    if p["ok"]:
+                    p = ask(cam=cam, u=min(max(u + eps[0], 0), w), v=min(max(v + eps[1], 0), h), z=40)
+                    if p:
                         rows.append((f"{cam} plane z=40, 화소 ±5", math.hypot(p["x"] - c[0], p["y"] - c[1]), None))
                 for a, b in (("sim_top", "sim_wrist"), ("sim_top", "sim_front"), ("sim_front", "sim_wrist")):
                     if min(px.get(a, (0, 0, 0))[2], px.get(b, (0, 0, 0))[2]) < 200:
                         continue
                     for tag, s in (("", 0.0), (", 화소 ±5", 5.0)):
-                        ra, rb = (rays.ray(x, px[x][0] + rng.normal(0, 1) * s, px[x][1] + rng.normal(0, 1) * s, *px[x][3:], q) for x in (a, b))
-                        p = rays.two(*ra, *rb)
-                        if p["ok"]:
+                        (u, v), (u2, v2) = (np.clip(np.array(px[x][:2]) + rng.normal(0, 1, 2) * s, 0, px[x][3:]) for x in (a, b))
+                        p = ask(cam=a, u=u, v=v, cam2=b, u2=u2, v2=v2)
+                        if p:
                             rows.append((f"{a}+{b} two_view{tag}", math.hypot(p["x"] - c[0], p["y"] - c[1]), p["z"] - 40))
             stop.set()
             st.http("POST", "/api/ext/v1/motion/stop")

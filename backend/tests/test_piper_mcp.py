@@ -279,6 +279,14 @@ def test_look_and_move_return_text_then_labelled_pictures():
     assert api.calls[-1][2] == {"x": 400, "orient": "demo1", "far": True, "look": False}
 
 
+def test_locate_sends_only_what_was_given():
+    api = _motion_api()
+    api.routes[f"GET {EXT}/motion/locate?cam=sim_top&u=3.0&v=4.5&z=0.0"] = Response(200, b'{"ok": true, "x": 1}')
+    server = M.build_server(M.PiperMcp(api), motion=True)
+    asyncio.run(server.call_tool("piper_locate", {"cam": "sim_top", "u": 3, "v": 4.5}))
+    assert api.calls[-1][1].endswith("locate?cam=sim_top&u=3.0&v=4.5&z=0.0"), api.calls[-1]
+
+
 def test_motion_pump_beats_until_the_session_closes():
     api = _motion_api()
     core = M.PiperMcp(api, heartbeat_s=0.02, poll_s=0.05)

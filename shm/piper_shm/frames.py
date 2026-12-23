@@ -172,6 +172,10 @@ class Subscriber:
     def _seq(self) -> int:
         return struct.unpack("<Q", self._buf[_SEQ_OFF:_SEQ_OFF + 8])[0]
 
+    def count(self) -> int:
+        """이 세그먼트에 지금까지 발행된 장수. 스캔 썸네일이 남긴 정지 화면은 1 에서 안 는다."""
+        return self._seq()
+
     def wall_ns(self) -> int:
         return struct.unpack("<Q", self._buf[_WALL_OFF:_WALL_OFF + 8])[0]
 

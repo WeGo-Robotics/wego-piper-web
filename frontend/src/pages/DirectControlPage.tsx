@@ -19,7 +19,8 @@ type Grip = { commanded: number; opening_mm: number; holding: boolean }
 type Spec = Record<string, number | string | boolean>
 type Call = {
   t: number; call: string; code: string; reason: string; at?: number; elapsed_s?: number; via?: string[]; note?: string
-  args: { path?: Spec[]; cameras?: string[] | null }
+  args: { path?: Spec[]; cameras?: string[] | null; cam?: string; u?: number; v?: number; cam2?: string; u2?: number; v2?: number }
+  found?: { x: number; y: number; z: number; gap_mm?: number }
 }
 type Summary = {
   moves: number; seconds: number; rejected: Record<string, number>; empty_grasps: number; stops: number
@@ -45,6 +46,7 @@ const CODES: Record<string, string> = {
   ok: msg('됨'), out_of_box: msg('작업 공간 밖'), too_far: msg('한 걸음 초과'), unreachable: msg('안 닿음'),
   floor: msg('바닥'), busy: msg('아직 가는 중'), going: msg('가는 중'), halted: msg('멈춤'), tracking: msg('못 따라옴'), budget: msg('예산'),
   bad_request: msg('잘못 부름'), heartbeat: msg('박동 끊김'), closed: msg('세션 닫힘'),
+  no_view: msg('잴 화면 없음'), no_hit: msg('안 만남'),
 }
 
 /** 길을 무엇이 냈나. 직선이 보통이라 호출 표에서는 말하지 않는다. */
@@ -252,7 +254,11 @@ function Calls({ calls }: { calls: Call[] }) {
             <tr key={`${c.t}-${i}`} className="border-t border-neutral-700/60 align-top">
               <td className="whitespace-nowrap px-2 py-1.5 font-mono text-neutral-400">{at(c.t)}</td>
               <td className="px-2 py-1.5">
-                {c.call === 'look' ? t('화면 보기') : c.call === 'halt' ? t('멈춤') : (c.args.path ?? []).map((p, k) => (
+                {c.call === 'look' ? t('화면 보기') : c.call === 'halt' ? t('멈춤') : c.call === 'locate' ? (
+                  <>{t('좌표 재기')} <span className="font-mono">
+                    {c.args.cam} ({c.args.u}, {c.args.v}){c.args.cam2 && <> · {c.args.cam2} ({c.args.u2}, {c.args.v2})</>}
+                  </span></>
+                ) : (c.args.path ?? []).map((p, k) => (
                   <div key={k} className={`font-mono ${c.code !== 'ok' && c.code !== 'going' && c.at === k + 1 ? 'text-red-300' : ''}`}>
                     {specText(p, t)}
                     {WAYS[c.via?.[k] ?? ''] && c.via?.[k] !== 'line' && <span className="text-neutral-400"> ({t(WAYS[c.via![k]])})</span>}
@@ -262,6 +268,7 @@ function Calls({ calls }: { calls: Call[] }) {
               <td className="px-2 py-1.5">
                 <span className={c.code === 'ok' ? 'text-emerald-300' : c.code === 'going' ? 'text-amber-300' : 'text-red-300'}>{t(CODES[c.code] ?? c.code)}</span>
                 {c.reason && <div className="text-neutral-400">{tb(c.reason)}</div>}
+                {c.found && <div className="font-mono text-neutral-400">x {c.found.x} · y {c.found.y} · z {c.found.z}</div>}
                 {c.note && <div className="text-amber-300">{tb(c.note)}</div>}
               </td>
             </tr>

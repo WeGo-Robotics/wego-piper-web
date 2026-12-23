@@ -285,6 +285,15 @@ class World:
                 "probe_px": round(probe_m * height_px / (2.0 * d * tan_v), 1),
                 "covers_table": bool(half_y >= hy and half_y * max(aspect, 1e-3) >= hx)}
 
+    def camera_poses(self) -> dict[str, dict]:
+        """모든 카메라의 **지금** 자리·방향·세로 화각. 손목 카메라는 팔과 같이 돈다.
+
+        게이트웨이가 화면을 내보낼 때 같이 들어 두고, 그 화면의 한 점이 어디인지 잰다(`app/services/sight.py`).
+        `ray_to_table` 과 달리 테이블 안으로 자르지 않는다 — 자른 좌표는 재는 쪽을 속인다."""
+        with self._lock:
+            return {self.model.camera(i).name: {"pos": self.data.cam_xpos[i].tolist(), "mat": self.data.cam_xmat[i].tolist(),
+                                                "fovy": float(self.model.cam_fovy[i])} for i in range(self.model.ncam)}
+
     def ray_to_table(self, cam_name: str, u: float, v: float, aspect: float,
                      z_plane: float = 0.0) -> list[float] | None:
         """클릭한 픽셀(정규화 u,v: 0..1, u=오른쪽 v=아래) → **테이블 평면 위의 한 점**.

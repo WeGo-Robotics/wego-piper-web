@@ -19,8 +19,9 @@ import logging
 import re
 import secrets
 import time
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 
 from app.core.config import settings
@@ -235,6 +236,12 @@ async def motion_move(body: goal_api.MoveRequest):
 async def motion_look(follower: str | None = None, cameras: str | None = None, long_side: int = 768):
     """카메라 화면(JPEG, base64)과 팔 상태. 팔이 가는 중이면 선 뒤의 것이다."""
     return await goal_api.look_session(follower, cameras, long_side, "external")
+
+
+@router.get("/motion/locate", dependencies=[Depends(_require_motion)])
+async def motion_locate(q: Annotated[goal_api.LocateQuery, Query()]):
+    """받은 화면의 한 점이 팔 기준 어디인가(mm). 못 재면 200 + `ok:false` + `code`·`reason` 이다. 팔은 안 움직인다."""
+    return await goal_api.locate_session(q, "external")
 
 
 @router.get("/motion/status")

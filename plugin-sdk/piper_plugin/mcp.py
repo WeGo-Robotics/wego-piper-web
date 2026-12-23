@@ -4,7 +4,7 @@
 1:1 이고 — 상태·미션·플러그인·검출·detectord·E-stop — 장치 수준(추론 시작·조그·캘리브레이션)은
 없다. 외부 API 의 원칙 그대로다: 준비는 사람 몫이고 전제가 안 되면 409 가 온다.
 
-**예외가 하나 있다.** `--motion` 으로 띄우면 팔을 말단 목표로 직접 움직이는 도구 넷이 더 생긴다
+**예외가 하나 있다.** `--motion` 으로 띄우면 팔을 말단 목표로 직접 움직이는 도구 다섯이 더 생긴다
 (feature/llm-direct-control.md §6). 게이트웨이 쪽 문(`PIPER_EXT_MOTION`)도 열려 있어야 움직인다.
 
 ## 왜 stdio 인가 — 데드맨
@@ -66,7 +66,7 @@ TOOL_NAMES = (
 )
 
 #: `--motion` 일 때만 더 등록하는 것 — 없으면 모델은 이런 도구가 있는 줄도 모른다
-MOTION_TOOL_NAMES = ("piper_motion_start", "piper_look", "piper_move", "piper_motion_stop")
+MOTION_TOOL_NAMES = ("piper_motion_start", "piper_look", "piper_locate", "piper_move", "piper_motion_stop")
 #: 자세 넷 × (이동 + 그리퍼)를 기다린다
 MOVE_TIMEOUT_S = 120.0
 
@@ -321,7 +321,7 @@ class PiperMcp:
         self.motion_pump = MotionPump(self.api, str(out.get("id")), interval_s=self.heartbeat_s, poll_s=self.poll_s)
         self.motion_pump.start()
         # 화면을 위한 필드(호출 꼬리 등)는 모델에게 군더더기다
-        return {k: out[k] for k in ("id", "follower", "pose", "gripper", "budget", "cameras") if k in out}
+        return {k: out[k] for k in ("id", "follower", "pose", "gripper", "down_min_z_mm", "budget", "cameras") if k in out}
 
     def move(self, body: dict) -> dict:
         return self._motion("POST", "move", body, MOVE_TIMEOUT_S)
@@ -329,6 +329,9 @@ class PiperMcp:
     def look(self, cameras: list[str] | None = None) -> dict:
         q = f"?{urlencode({'cameras': ','.join(cameras)})}" if cameras else ""
         return self._motion("GET", f"look{q}", timeout_s=MOVE_TIMEOUT_S)
+
+    def locate(self, **q) -> dict:
+        return self._motion("GET", f"locate?{urlencode({k: v for k, v in q.items() if v is not None})}")
 
     def motion_stop(self) -> dict:
         out = self._motion("POST", "stop")
@@ -511,7 +514,8 @@ MOVE_DESCRIPTION = """집게를 목표 자리로 옮기고, 팔이 선 뒤의 �
 좌표: 팔 기준, mm. x 앞(팔에서 멀어지는 쪽) · y 왼쪽 · z 위, z=0 은 팔이 놓인 테이블 면. 기준점은 **손가락 끝 사이**다 —
 테이블 위 물건을 쥐려면 z 를 물건 윗면보다 10~20mm 아래로 내린다. 안 준 축은 지금 값을 유지한다.
 방향: 위에서 내려다보고 잡을 때는 orient="down". 각도(roll·pitch·yaw, 도)를 직접 계산하지 않아도 된다. 아래를 보는 자세는
-z 가 높으면 못 닿는다. 그때 손가락은 앞뒤(x)로 벌어진다. 팔이 접혀 있으면 먼저 아래를 보게 하고 멀리 간다.
+z 가 높으면 못 닿고, **down_min_z_mm(시작할 때와 piper_look 이 준다) 밑으로는 못 내려간다**. 손가락은
+앞뒤(x)로 벌어진다. 팔이 접혀 있으면 먼저 아래를 보게 하고 멀리 간다.
 orient="demo1"~"demo3" 은 바로 그 자리에서 사람이 쓴 방향이다(많이 쓴 것부터, 자리마다 다르다). 높은 곳이나 옆은 이쪽이 잘 닿는다.
 unreachable 이면 그 자리에 닿는 것들이 orients 로 온다 — tilt_deg 는 똑바로 아래에서 기운 각도다. 지어내지 말고 거기서 고른다.
 gripper: 0 닫힘 ~ 100 열림(약 68mm). 그 자리에 **도착한 뒤에** 움직인다. 닫은 뒤 gripper.holding 이 true 면 무언가를 쥔 것이다.
@@ -525,6 +529,14 @@ path: 자세를 넷까지 차례로 간다. 하나라도 범위 밖이면 **아�
 예: {"x": 300, "y": 40, "z": 150, "orient": "down", "gripper": 100}
 예: {"path": [{"x": 300, "y": 40, "z": 80}, {"z": 28, "gripper": 0}, {"z": 110}]}
 상대로도 줄 수 있다: dx·dy·dz·droll·dpitch·dyaw. 절대 좌표가 덜 틀린다."""
+
+
+LOCATE_DESCRIPTION = """화면의 한 점이 팔 기준으로 어디인지 잰다(mm, piper_move 와 같은 좌표계). 팔은 안 움직이고 동작 예산도 안 쓴다.
+
+cam·u·v: 카메라 이름과 그 화면의 화소. 왼쪽 위가 (0,0), u 는 오른쪽, v 는 아래. **그 카메라에서 마지막으로 받은 화면**의 화소여야
+한다 — 그 화면이 찍힐 때의 자세로 재므로 뒤에 팔이 움직였어도 된다. 물건이 움직였으면 다시 본다.
+한 화면이면 높이 z(mm)인 평면과 만나는 곳이다. 테이블에 닿은 자리는 z=0, 물건 윗면의 점은 그 윗면의 높이를 준다. 높이가 틀리면 답도 어긋난다.
+같은 점을 다른 카메라에서도 찍어 cam2·u2·v2 를 주면 높이까지 잰다. gap_mm 은 두 시선이 어긋난 거리다 — 크면 같은 점이 아니다."""
 
 
 def _motion_tools(server, core: PiperMcp, run, READ, ACT, STOP) -> None:
@@ -541,10 +553,16 @@ def _motion_tools(server, core: PiperMcp, run, READ, ACT, STOP) -> None:
         return run(core.motion_start, follower)
 
     @tool(name="piper_look", annotations=READ,
-          description="지금 화면과 팔 상태 — 카메라마다 그림 한 장, 집게 중심 자세(mm·도, 팔 기준), 벌림, 작업 공간 상자(box_mm), 남은 예산. "
+          description="지금 화면과 팔 상태 — 카메라마다 그림 한 장, 집게 중심 자세(mm·도, 팔 기준), 벌림, 작업 공간 상자(box_mm), "
+                      "아래를 볼 때의 최저 높이(down_min_z_mm), 남은 예산. "
                       "팔이 가는 중이면 선 뒤의 것이다. cameras 로 고를 수 있다(기본 전부).")
     def piper_look(cameras: list[str] | None = None) -> list:
         return _with_images(run(core.look, cameras))
+
+    @tool(name="piper_locate", annotations=READ, description=LOCATE_DESCRIPTION)
+    def piper_locate(cam: str, u: float, v: float, z: float = 0.0,
+                     cam2: str | None = None, u2: float | None = None, v2: float | None = None) -> dict:
+        return run(core.locate, cam=cam, u=u, v=v, z=z, cam2=cam2, u2=u2, v2=v2)
 
     @tool(name="piper_move", annotations=ACT, description=MOVE_DESCRIPTION)
     def piper_move(x: float | None = None, y: float | None = None, z: float | None = None,

@@ -74,7 +74,7 @@
 | `GET` | `/api/ext/v1/eval/stats` | 평가 통계 (`/api/eval/stats` 그대로) |
 | `GET` | `/api/ext/v1/training` | 학습 상태·진행률·러너 + job 목록 |
 | `POST` | `/api/ext/v1/motion/start` · `move` | 직접 조종 — 세션 열기, 집게를 한 걸음(또는 자세 넷까지) 옮기기. 팔이 선 뒤에 답한다. 가드의 거절은 200 + `ok: false`·`code`·`reason`, 문이 닫혔으면 403, 세션이 없으면 409 ([llm-direct-control.md](llm-direct-control.md)) |
-| `GET` | `/api/ext/v1/motion/look` · `status` | 화면(JPEG)과 집게 자세 · 열린 세션 |
+| `GET` | `/api/ext/v1/motion/look` · `locate` · `status` | 화면(JPEG)과 집게 자세 · 받은 화면의 한 점이 팔 기준 어디인가(mm, 시뮬만) · 열린 세션 |
 | `POST` | `/api/ext/v1/motion/stop` | 세션 닫기 — 세션 요약이 온다. `status`·`stop` 은 문이 닫혀 있어도 된다 |
 
 미션 타입은 지금 `recycling` 하나다 (설정 = `OrchestratorConfig`: 회차 수·대기·

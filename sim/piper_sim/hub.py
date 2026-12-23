@@ -329,6 +329,9 @@ class SimHub:
         """지난번 뒤로 닿은 몸체 짝 (길 모델 시험이 건드린 판을 센다, feature/ai-ik-solver.md §5-6)."""
         return self._world().contacts(bool(watch))
 
+    def camera_poses(self) -> dict:
+        return self._world().camera_poses()
+
     def point_from_view(self, cam: str = "top", u: float = 0.5, v: float = 0.5,
                         aspect: float = 4.0 / 3.0, z: float = 0.0) -> dict:
         """클릭한 픽셀 → **테이블 위의 한 점**. 물체는 안 건드린다.

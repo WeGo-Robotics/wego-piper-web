@@ -9,6 +9,7 @@
 | `POST /api/leader/goal/halt` | 그 자리에 선다. 세션은 살아 있다. **외부가 연 것도 선다** |
 | `GET /api/leader/goal/axes` | 카메라 화면에서 팔의 앞·왼쪽이 어느 쪽인가 (시뮬의 고정 카메라) |
 | `GET /api/leader/goal/look` | 카메라 화면과 팔 상태 |
+| `GET /api/leader/goal/locate` | 받은 화면의 한 점이 팔 기준 어디인가(mm) — 높이를 주거나 두 카메라로. 시뮬만(카메라 자세를 아는 곳) |
 | `POST /api/leader/goal/stop` | 그 팔의 세션 — **외부가 연 것도 닫는다**(사람이 세우는 길) |
 | `GET /api/leader/goal/journal` · `/{id}` | 지난 세션들 · 그 세션의 호출 |
 
@@ -16,8 +17,9 @@
 """
 
 import asyncio
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from app.services import goal_leader as G
@@ -111,6 +113,29 @@ async def look_session(follower: str | None, cameras: str | None, long_side: int
         raise HTTPException(409, str(exc))
 
 
+class LocateQuery(BaseModel):
+    """`u`·`v` 는 마지막으로 받은 그 카메라 화면의 화소(왼쪽 위가 0,0). `cam2`·`u2`·`v2` 를 주면 `z` 는 안 쓴다."""
+
+    model_config = {"extra": "forbid", "allow_inf_nan": False}
+
+    cam: str
+    u: float
+    v: float
+    z: float = 0.0
+    cam2: str | None = None
+    u2: float | None = None
+    v2: float | None = None
+    follower: str | None = None
+
+
+async def locate_session(q: LocateQuery, owner: str) -> dict:
+    try:
+        s = goal_leaders.get(q.follower, owner)
+        return await asyncio.to_thread(s.locate, **q.model_dump(exclude={"follower"}))
+    except G.GoalError as exc:
+        raise HTTPException(409, str(exc))
+
+
 # ── 내부 ──
 
 @router.get("/status")
@@ -155,6 +180,11 @@ async def axes(cameras: str):
 @router.get("/look")
 async def look(follower: str | None = None, cameras: str | None = None, long_side: int = 768):
     return await look_session(follower, cameras, long_side, "web")
+
+
+@router.get("/locate")
+async def locate(q: Annotated[LocateQuery, Query()]):
+    return await locate_session(q, "web")
 
 
 @router.post("/stop")

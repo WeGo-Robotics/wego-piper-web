@@ -106,6 +106,19 @@ def test_the_floor_refusal_says_how_much_higher(motion):
     assert 5 <= up <= 20, "시뮬에서 40mm 큐브를 쥘 수 있는 높이여야 한다"
 
 
+def test_the_lowest_looking_down_height_is_true_everywhere(motion):
+    """모델에게 말해 주는 숫자다(`down_min_z_mm`). 그 높이는 어디서나 되고, 조금만 낮아도 안 된다."""
+    z = motion.down_min_z()
+    assert 20 <= z <= 35, "시뮬에서 40mm 큐브를 쥘 수 있는 높이여야 한다"
+    for x, y in ((230, 0), (300, 90), (380, 0), (300, -90)):
+        above = {"x": x, "y": y, "z": 90, "orient": "down"}
+        assert motion.plan([above, {"z": z}])
+        r = _reject(motion, above, {"z": z - 3})
+        assert (r.code, r.at) == ("floor", 2)
+    motion.floor_cm = None
+    assert motion.down_min_z() is None
+
+
 def test_outside_the_box_only_the_way_back_is_open(over_q, monkeypatch):
     m = G.GoalMotion(ArmModel.load("piper"), over_q, 100.0)
     monkeypatch.setattr(m, "box", type(m.box)(x=(350.0, 500.0)))
@@ -402,6 +415,9 @@ def test_a_closed_session_lets_go_of_the_cameras(arm, beating, monkeypatch):
         def wall_ns(self):
             return time.time_ns()
 
+        def count(self):
+            return 9
+
         def close(self):
             Sub.closed += 1
 
@@ -412,6 +428,86 @@ def test_a_closed_session_lets_go_of_the_cameras(arm, beating, monkeypatch):
     assert _wait(lambda: len(s.cameras._subs) == 2)
     G.goal_leaders.stop()
     assert Sub.closed == 2 and not s.cameras._subs
+
+
+def test_a_picture_left_by_a_scan_is_not_a_camera(tmp_path, monkeypatch):
+    """스캔은 썸네일 한 장을 shm 에 남긴다. 연결한 적 없는 카메라의 그 화면이 `look` 에 섞여 나갔다(2026-12-22)."""
+    from piper_shm import Publisher
+    from piper_shm import segment as S
+
+    monkeypatch.setattr(S, "SHM_DIR", tmp_path)
+    img = np.zeros((48, 64, 3), np.uint8)
+    pubs = {n: Publisher(n, 64, 48) for n in ("sim_top", "sim_front", "sim_wrist")}
+    pubs["sim_front"].publish(img)                                   # 방금 스캔했다 — 나이로는 못 가른다
+    for _ in range(5):
+        pubs["sim_wrist"].publish(img, time.time_ns() - 60 * 10**9)   # 데몬이 죽으며 남긴 것
+        pubs["sim_top"].publish(img)
+    cams = G._Cameras("sim_")
+    try:
+        assert [s["camera"] for s in cams.shots(None, 768, 0)] == ["sim_top"] == cams.live()
+        pubs["sim_front"].publish(img)                               # 연결하면 이어서 찍힌다
+        pubs["sim_top"].publish(img, time.time_ns() - 60 * 10**9)     # 보던 것이 멎으면 놓지 않고 나이로 말한다
+        got = {s["camera"]: s["age_s"] for s in cams.shots(None, 768, 0)}
+        assert set(got) == {"sim_top", "sim_front"} and got["sim_top"] > 50
+    finally:
+        cams.close()
+        for p in pubs.values():
+            p.close()
+
+
+def _eye(x: float) -> dict:
+    """(x, 0, 0.5) 에서 똑바로 내려다보는 카메라. 화면 오른쪽이 +x, 위가 +y."""
+    return {"pos": [x, 0.0, 0.5], "mat": [1, 0, 0, 0, 1, 0, 0, 0, 1], "fovy": 90.0}
+
+
+def test_a_point_is_measured_from_where_the_camera_was_when_it_saw_it(arm, beating, monkeypatch, tmp_path):
+    """손목 카메라는 팔과 같이 움직인다. 화면을 준 뒤에 팔이 갔어도 그 화면의 화소는 그때의 자세로 재야 맞다."""
+    from piper_shm import Publisher
+    from piper_shm import segment as S
+
+    monkeypatch.setattr(S, "SHM_DIR", tmp_path)      # 이름이 진짜 시뮬 카메라의 것이다 — 안 가르면 떠 있는 simd 의 것을 덮는다
+    pubs = {n: Publisher(n, 100, 100) for n in ("sim_top", "sim_wrist")}
+    stop, frozen = threading.Event(), set()
+
+    def film():
+        while not stop.wait(0.02):
+            for n, p in pubs.items():
+                if n not in frozen:
+                    p.publish(np.zeros((100, 100, 3), np.uint8))
+
+    t = threading.Thread(target=film, daemon=True)
+    t.start()
+    now = {"sim_top": _eye(0.0), "sim_wrist": _eye(0.3)}
+    monkeypatch.setattr(G, "camera_views", lambda: dict(now))
+    monkeypatch.setattr(G._Cameras, "names", lambda self: list(pubs))
+    try:
+        G.goal_leaders.start(FOLLOWER, "internal")
+        s = G.goal_leaders.get(None, "internal")
+        assert s.locate("sim_wrist", 50, 50)["code"] == "no_view", "보여 준 적 없는 화면을 쟀다"
+        assert _wait(lambda: len(s.look()["images"]) == 2)
+        now["sim_wrist"] = _eye(0.9)                    # 화면을 준 뒤에 팔이 움직였다
+        got = s.locate("sim_wrist", 50, 50)
+        assert got["ok"] and (got["x"], got["y"], got["z"]) == (300, 0, 0)
+        # (0.2, 0, 0.1) 이 두 화면에 찍히는 곳
+        two = s.locate("sim_top", 75, 50, cam2="sim_wrist", u2=37.5, v2=50)
+        assert (two["source"], two["x"], two["z"], two["gap_mm"]) == ("two_view", 200, 100, 0)
+        for bad in ({"cam": "sim_top", "u": 101, "v": 5}, {"cam": "sim_top", "u": 5, "v": 5, "cam2": "sim_top", "u2": 5, "v2": 5},
+                    {"cam": "sim_top", "u": 5, "v": 5, "cam2": "sim_wrist"}):
+            assert s.locate(**bad)["code"] == "bad_request"
+        assert s.moves == 0 and s.summary()["rejected"] == {}, "재기는 동작이 아니다"
+        assert [c["found"]["x"] for c in s.calls if c["call"] == "locate" and c["code"] == "ok"] == [300, 200]
+        frozen.add("sim_wrist")
+        s.look()
+        assert "멎어" in s.locate("sim_wrist", 50, 50)["reason"], "멎은 화면은 언제의 자세인지 모른다"
+        now.clear()
+        s.look(["sim_top"])
+        assert s.locate("sim_top", 50, 50)["code"] == "no_view", "자세를 모르는 카메라(실물)로는 안 잰다"
+    finally:
+        stop.set()
+        t.join(1)
+        G.goal_leaders.close()
+        for p in pubs.values():
+            p.close()
 
 
 def test_the_budget_closes_the_session(arm, beating, monkeypatch):
