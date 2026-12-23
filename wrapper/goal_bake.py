@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -23,8 +25,26 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 
 
+def stop_with(group: int) -> None:
+    """멈추라는 신호를 굽는 도구와 그 일꾼들까지 보낸다.
+
+    ⚠ 유닛으로 돌 때는 systemd 가 전부 정리하지만 **컨테이너에서는 게이트웨이가 이 프로세스에만 신호를 준다.** 넘기지
+    않으면 화면은 멈췄다고 하는데 일꾼이 CPU·GPU 를 계속 쓴다(2026-12-23, 컨테이너 확인에서 찾음)."""
+    def stop(*_) -> None:
+        try:
+            os.killpg(group, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)      # 신호로 끝난 것으로 남는다 — systemd 가 실패로 안 본다
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    signal.signal(signal.SIGTERM, stop)
+
+
 def run(cmd: list[str], log) -> None:
-    p = subprocess.Popen([sys.executable, "-u", *cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    p = subprocess.Popen([sys.executable, "-u", *cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         start_new_session=True)
+    stop_with(p.pid)
     last: list[str] = []
     for line in p.stdout:
         print(line, end="", flush=True)
