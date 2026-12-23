@@ -101,6 +101,8 @@ POSE_KEYS = frozenset((*_XYZ, *_RPY, *_DXYZ, *_DRPY, "orient", "gripper", "far")
 DEMO, DEMOS = "demo", 3
 #: 사람이 쓴 방향을 찾는 반지름(m). 닿는 것이 없으면 넓힌다 — 팔이 거의 다 뻗는 자리에서는 조금 옆의 방향이라야 닿는다
 DEMO_NEAR_M = (0.05, 0.10, 0.15)
+#: 똑바로 아래에서 이만큼까지 기울었으면 아래를 보는 것이다 — `down` 은 7°, 사람이 쓴 방향은 대개 30° 넘게 기운다
+DOWN_TILT_DEG = 15.0
 
 
 @dataclass(frozen=True)
@@ -154,6 +156,11 @@ def rot(roll: float, pitch: float, yaw: float) -> np.ndarray:
                      [-sp, cp * sr, cp * cr]])
 
 
+def tilt_deg(R: np.ndarray) -> float:
+    """집게가 똑바로 아래에서 기운 각도."""
+    return math.degrees(math.acos(min(1.0, max(-1.0, -float(R[2, 2])))))
+
+
 def pose_dict(T: np.ndarray) -> dict[str, float]:
     from piper_robot import kinematics as K
 
@@ -198,11 +205,14 @@ class GoalMotion:
     def fk(self, q) -> np.ndarray:
         return self.full.fk(np.asarray(q, float)) @ self.tool
 
-    def down(self) -> np.ndarray:
-        """위에서 잡는 방향. 손으로 적은 회전은 IK 가 못 푼다 — 찾아 둔 해의 것을 쓴다(`sim_demo`)."""
+    def down(self, yaw: float | None = None) -> np.ndarray:
+        """위에서 잡는 방향. 손으로 적은 회전은 IK 가 못 푼다 — 찾아 둔 해의 것을 쓴다(`sim_demo`).
+        `yaw` 는 자세에서 읽히는 그 값이다. 기운 채로 수직 축만 돌린다."""
         from app.services.sim_demo import grasp_rotation
+        from piper_robot import kinematics as K
 
-        return grasp_rotation(self.model)
+        R = grasp_rotation(self.model)
+        return R if yaw is None else rot(0.0, 0.0, yaw - float(K.rpy_from_matrix(R)[2])) @ R
 
     def down_min_z(self) -> float | None:
         """아래를 볼 때 집게 중심이 내려갈 수 있는 가장 낮은 z(mm). 방향이 같으면 어디서나 같다. 바닥이 꺼져 있으면 None."""
@@ -230,7 +240,7 @@ class GoalMotion:
                 if self.model.ik_far(at @ self.tool_inv, self.model.home()).ok:
                     pose = pose_dict(at)
                     out.append(({"orient": f"{DEMO}{len(out) + 1}", "used": used,
-                                 "tilt_deg": round(math.degrees(math.acos(min(1.0, max(-1.0, -R[2, 2]))))),
+                                 "tilt_deg": round(tilt_deg(R)),
                                  **{k: pose[k] for k in _RPY}}, R))
             if out:
                 return out
@@ -258,8 +268,8 @@ class GoalMotion:
             if any(k in given for k in a) and any(k in given for k in b):
                 raise Rejected("bad_request", "절대값과 상대값을 한 자세에 섞을 수 없습니다", at)
         turns = [k for k in (*_RPY, *_DRPY) if k in given]
-        if "orient" in given and turns:
-            raise Rejected("bad_request", "orient 와 각도를 한 자세에 섞을 수 없습니다", at)
+        if "orient" in given and turns and not (given["orient"] == "down" and turns == ["yaw"]):
+            raise Rejected("bad_request", 'orient 와 같이 줄 수 있는 각도는 "down" 의 yaw 뿐입니다', at)
         if "gripper" in given and not 0.0 <= given["gripper"] <= 100.0:
             raise Rejected("bad_request", "gripper 는 0(닫힘)~100(열림)입니다", at)
         T = base.copy()
@@ -269,7 +279,7 @@ class GoalMotion:
             elif d in given:
                 T[i, 3] += given[d] / 1000.0
         if "orient" in given:
-            T[:3, :3] = self.down() if given["orient"] == "down" else self._demo_rotation(given["orient"], T, at)
+            T[:3, :3] = self.down(given.get("yaw")) if given["orient"] == "down" else self._demo_rotation(given["orient"], T, at)
         elif any(k in given for k in _RPY):
             now = pose_dict(base)
             T[:3, :3] = rot(*(given.get(k, now[k]) for k in _RPY))
@@ -303,13 +313,17 @@ class GoalMotion:
             moves = any(spec.get(k) is not None for k in POSE_KEYS - {"gripper", "far"})
             if not moves and grip is None:
                 raise Rejected("bad_request", "자세가 비어 있습니다 — 갈 곳이나 gripper 를 주세요", at)
-            path, via, note = self._route(q, base, T, spec.get("orient"), bool(spec.get("far")), at) if moves \
+            # 이름 붙은 방향은 각도 상한을 안 받는다 — 찾아 둔 해라 잘못 계산한 숫자일 수 없고, 접힌 팔에서는 100° 넘게 돈다.
+            # 이미 아래를 보는데 yaw 를 적었으면 그 숫자만큼 도는 것이라 상한을 받는다
+            named = spec.get("orient") is not None and not (spec.get("yaw") is not None
+                                                            and tilt_deg(base[:3, :3]) <= DOWN_TILT_DEG)
+            path, via, note = self._route(q, base, T, named, bool(spec.get("far")), at) if moves \
                 else (q[None].copy(), "", "")
             legs.append(Leg(T, path, None if grip is None else float(grip), at, via, note))
             q = path[-1]
         return legs
 
-    def _route(self, q, base: np.ndarray, T: np.ndarray, orient: str | None, far: bool,
+    def _route(self, q, base: np.ndarray, T: np.ndarray, named: bool, far: bool,
                at: int) -> tuple[np.ndarray, str, str]:
         """`(경유점, 길을 낸 것, 길 모델을 못 쓴 까닭)`."""
         p0, p1 = base[:3, 3] * 1000.0, T[:3, 3] * 1000.0
@@ -322,15 +336,14 @@ class GoalMotion:
         if mm > self.limits.step_mm + 0.5 and not far:
             raise Rejected("too_far", f"한 걸음은 {self.limits.step_mm:.0f}mm 까지입니다 — {mm:.0f}mm 떨어져 있습니다. "
                                       "사이에 자세를 더 넣어 나누세요", at)
-        # 이름 붙은 방향은 각도 상한을 안 받는다 — 찾아 둔 해라 잘못 계산한 숫자일 수 없고, 접힌 팔에서는 100° 넘게 돈다
-        if deg > self.limits.step_deg + 0.5 and not orient and not far:
+        if deg > self.limits.step_deg + 0.5 and not named and not far:
             raise Rejected("too_far", f"한 걸음에 도는 각도는 {self.limits.step_deg:.0f}° 까지입니다 — {deg:.0f}° 입니다. "
-                                      "나누어 돌리세요", at)
+                                      "나누어 돌리거나, 둘레가 비었으면 far 로 한 번에 도세요", at)
         if mm < 0.05 and deg < 0.05:
             return np.asarray(q, float)[None].copy(), "", ""
         edge = max(out0, out1) + BULGE_MM
         # `far` 여도 한 걸음 안이면 곧게 간다 — 적어 둔 것이 가까운 이동의 모양을 바꾸지 않는다
-        if mm <= self.limits.step_mm + 0.5 and (deg <= self.limits.step_deg + 0.5 or orient):
+        if mm <= self.limits.step_mm + 0.5 and (deg <= self.limits.step_deg + 0.5 or named):
             path = self._straight(q, base, T, mm, deg)
             if path is not None:
                 self._check_path(path, edge, at)
@@ -339,7 +352,7 @@ class GoalMotion:
         for shape in ("demo", "joint"):
             got = self.full.plan_to(T @ self.tool_inv, q, floor_m=None, shape=shape)
             if not got.ok:
-                raise Rejected("unreachable", self._why_unreachable(q, T, orient), at,
+                raise Rejected("unreachable", self._why_unreachable(q, T), at,
                                orients=[i for i, _ in self.orients(T)], note=self._unknown_place(T))
             try:
                 # 멀리 가면 많이 도는 것이 정상이다 (시연 자세 사이에서도 2% 가 120° 를 넘는다)
@@ -387,15 +400,32 @@ class GoalMotion:
             out.append(sol.q)
         return np.asarray(out)
 
-    def _why_unreachable(self, q, T, orient: str | None) -> str:
+    def _reach_z(self, q, T: np.ndarray) -> int | None:
+        """같은 x·y·방향으로 닿는 가장 높은 z(mm, 10 단위). 아래를 보는 `T` 보다 낮은 데서 찾는다."""
+        lower, least = T.copy(), math.ceil(self.down_min_z() or 1.0)       # 바닥에 걸릴 높이를 권하지 않는다
+        for z in range(math.ceil(T[2, 3] * 100.0 - 1e-6) * 10 - 10, least - 1, -10):
+            lower[2, 3] = z / 1000.0
+            if self.model.ik_far(lower @ self.tool_inv, q).ok:
+                return z
+        return None
+
+    def _why_unreachable(self, q, T) -> str:
         p = T[:3, 3] * 1000.0
-        if orient == "down":
-            # 아래를 보는 자세는 낮은 데서만 풀린다. 얼마나 내려야 하는지를 같이 말해야 다음 부름이 맞는다
-            lower = T.copy()
-            for z in range(int(p[2] // 10) * 10 - 10, 0, -10):
-                lower[2, 3] = z / 1000.0
-                if self.model.ik_far(lower @ self.tool_inv, q).ok:
-                    return (f"아래를 보는 자세로는 거기 못 닿습니다. 같은 x·y 에서 z {z}mm 이하면 닿습니다")
+        # 방향을 이름으로 줬든 이어받았든 같다 — 아래를 보는 자세는 낮은 데서만 풀린다. 얼마나 내려야 하는지를 같이 말해야
+        # 다음 부름이 맞는다
+        if tilt_deg(T[:3, :3]) <= DOWN_TILT_DEG:
+            z = self._reach_z(q, T)
+            if z is not None:
+                return f"아래를 보는 자세로는 거기 못 닿습니다. 같은 x·y 에서 z {z}mm 이하면 닿습니다"
+            # 손목이 거기까지 안 도는 각도다. 집게는 반 바퀴 돌려도 같은 것을 같은 면으로 문다
+            half, now = T.copy(), pose_dict(T)["yaw"]
+            yaw = round(now + (180.0 if now <= 0 else -180.0))        # 말해 줄 숫자 그대로 확인한다
+            half[:3, :3] = rot(0.0, 0.0, yaw - now) @ T[:3, :3]
+            half[2, 3] += 0.010                           # 청한 높이부터 본다
+            z = self._reach_z(q, half)
+            if z is not None:
+                return (f"손목이 그 각도까지 안 돕니다. 반 바퀴 돌린 yaw {yaw} 를 far 와 같이 주면 같은 면을 물고, "
+                        f"z {min(z, math.floor(p[2]))}mm 이하에서 닿습니다")
         return f"그 자세로는 거기 못 닿습니다 (x {p[0]:.0f}, y {p[1]:.0f}, z {p[2]:.0f}mm) — 가까이 하거나 방향을 바꾸세요"
 
     def _timed(self, path: np.ndarray, far: bool = False) -> np.ndarray:

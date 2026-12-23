@@ -93,6 +93,46 @@ def test_looking_down_too_high_says_how_low_it_must_go():
     assert m.plan([{"x": 225, "y": 0, "z": z, "orient": "down"}]), "말해 준 높이로도 못 간다"
 
 
+def test_the_height_hint_comes_with_an_inherited_direction_too(motion):
+    """방향을 안 적고 이어받은 채 올라가도 같은 말을 듣는다. 옆으로 돌린 채여도."""
+    for spec in ({"z": 190}, {"z": 190, "yaw": 115}):
+        r = _reject(motion, spec)
+        assert r.code == "unreachable" and "이하면 닿습니다" in r.reason
+        z = int(r.reason.split("z ")[1].split("mm")[0])
+        assert 110 <= z < 190 and motion.plan([{**spec, "z": z}])
+
+
+def test_looking_down_can_be_turned_in_the_same_pose(motion):
+    """`yaw` 는 자세에서 읽히는 그 값이다 — 기운 것은 그대로 두고 수직 축만 돈다."""
+    base = motion.fk(motion.q)
+    plain = G.pose_dict(motion.target({"orient": "down"}, base, 1))
+    assert round(plain["yaw"]) == 93, "도구 설명에 적힌 숫자다 (mcp.py MOVE_DESCRIPTION)"
+    T = motion.target({"orient": "down", "yaw": 123}, base, 1)
+    assert G.pose_dict(T) == {**plain, "yaw": 123.0}
+    assert G.step_size(motion.target({"orient": "down", "yaw": plain["yaw"]}, base, 1), motion.target({"orient": "down"}, base, 1))[1] < 0.1
+    assert motion.plan([{"orient": "down", "yaw": 120}])
+    for bad in ({"orient": "down", "dyaw": 10}, {"orient": "down", "yaw": 100, "roll": 180}, {"orient": "demo1", "yaw": 100}):
+        assert _reject(motion, bad).code == "bad_request"
+
+
+def test_a_written_turn_keeps_the_angle_cap_once_looking_down(motion):
+    r = _reject(motion, {"orient": "down", "yaw": 140})
+    assert r.code == "too_far" and "far 로" in r.reason
+    assert motion.plan([{"orient": "down", "yaw": 140, "far": True}]), "말해 준 대로 했는데 안 된다"
+    folded = G.GoalMotion(ArmModel.load("piper"), _rad(PARKED), 0.0, floor_cm=-1.5)
+    [leg] = folded.plan([{"x": 220, "y": 0, "z": 120, "orient": "down", "yaw": 140, "far": True}])
+    assert G.pose_dict(folded.fk(leg.q[-1]))["yaw"] == pytest.approx(140, abs=1.5), "접힌 팔에서는 한 번에 간다"
+
+
+def test_an_angle_the_wrist_cannot_make_comes_back_half_a_turn_away():
+    m = G.GoalMotion(ArmModel.load("piper"), _rad(PARKED), 0.0, floor_cm=-1.5)
+    spec = {"x": 220, "y": 0, "z": 120, "orient": "down", "yaw": -37, "far": True}
+    r = _reject(m, spec)
+    assert r.code == "unreachable" and "yaw 143 " in r.reason
+    z = int(r.reason.split("z ")[1].split("mm")[0])
+    assert z <= 120 and m.plan([{**spec, "yaw": 143, "z": z}])
+
+
 def test_the_floor_is_checked_along_the_way(over_q):
     m = G.GoalMotion(ArmModel.load("piper"), over_q, 100.0, floor_cm=5.0)
     r = _reject(m, {"z": 105}, {"z": 80})

@@ -30,7 +30,8 @@ router = APIRouter(prefix="/api/leader/goal", tags=["goal-leader"])
 
 class PoseSpec(BaseModel):
     """자세 하나. 안 준 값은 앞 자세의 것이다. mm·도, 팔 기준(x 앞·y 왼쪽·z 위), 집게 중심.
-    `orient` 는 `down` 이나 `demo1`~`demo3`(그 자리에서 사람이 쓴 방향, 많이 쓴 것부터)."""
+    `orient` 는 `down` 이나 `demo1`~`demo3`(그 자리에서 사람이 쓴 방향, 많이 쓴 것부터).
+    `down` 에는 `yaw` 를 같이 줄 수 있다 — 아래를 본 채 그 yaw 로."""
 
     model_config = {"extra": "forbid"}
 
