@@ -19,6 +19,7 @@ type Grip = { commanded: number; opening_mm: number; holding: boolean }
 type Spec = Record<string, number | string | boolean>
 type Call = {
   t: number; call: string; code: string; reason: string; at?: number; elapsed_s?: number; via?: string[]; note?: string
+  also?: { at: number; code: string; reason: string }[]
   args: { path?: Spec[]; cameras?: string[] | null; cam?: string; u?: number; v?: number; cam2?: string; u2?: number; v2?: number }
   found?: { x: number; y: number; z: number; gap_mm?: number }
 }
@@ -259,7 +260,7 @@ function Calls({ calls }: { calls: Call[] }) {
                     {c.args.cam} ({c.args.u}, {c.args.v}){c.args.cam2 && <> · {c.args.cam2} ({c.args.u2}, {c.args.v2})</>}
                   </span></>
                 ) : (c.args.path ?? []).map((p, k) => (
-                  <div key={k} className={`font-mono ${c.code !== 'ok' && c.code !== 'going' && c.at === k + 1 ? 'text-red-300' : ''}`}>
+                  <div key={k} className={`font-mono ${c.code !== 'ok' && c.code !== 'going' && (c.at === k + 1 || c.also?.some((a) => a.at === k + 1)) ? 'text-red-300' : ''}`}>
                     {specText(p, t)}
                     {WAYS[c.via?.[k] ?? ''] && c.via?.[k] !== 'line' && <span className="text-neutral-400"> ({t(WAYS[c.via![k]])})</span>}
                   </div>
@@ -268,6 +269,7 @@ function Calls({ calls }: { calls: Call[] }) {
               <td className="px-2 py-1.5">
                 <span className={c.code === 'ok' ? 'text-emerald-300' : c.code === 'going' ? 'text-amber-300' : 'text-red-300'}>{t(CODES[c.code] ?? c.code)}</span>
                 {c.reason && <div className="text-neutral-400">{tb(c.reason)}</div>}
+                {c.also?.map((a, k) => <div key={k} className="text-neutral-400">{t('{n}번째 자세', { n: a.at })}: {tb(a.reason)}</div>)}
                 {c.found && <div className="font-mono text-neutral-400">x {c.found.x} · y {c.found.y} · z {c.found.z}</div>}
                 {c.note && <div className="text-amber-300">{tb(c.note)}</div>}
               </td>

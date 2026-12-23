@@ -125,7 +125,7 @@ class GoalError(RuntimeError):
 
 class Rejected(Exception):
     """안 가는 이유. `at` 은 몇 번째 자세인가(1부터), `more` 는 다음 부름에 쓸 것 —
-    `orients`(그 자리에 닿는 사람이 쓴 방향들)·`note`."""
+    `orients`(그 자리에 닿는 사람이 쓴 방향들)·`note`·`also`(같은 부름에서 더 걸린 것들)."""
 
     def __init__(self, code: str, reason: str, at: int = 1, **more) -> None:
         super().__init__(reason)
@@ -313,22 +313,57 @@ class GoalMotion:
             moves = any(spec.get(k) is not None for k in POSE_KEYS - {"gripper", "far"})
             if not moves and grip is None:
                 raise Rejected("bad_request", "자세가 비어 있습니다 — 갈 곳이나 gripper 를 주세요", at)
-            # 이름 붙은 방향은 각도 상한을 안 받는다 — 찾아 둔 해라 잘못 계산한 숫자일 수 없고, 접힌 팔에서는 100° 넘게 돈다.
-            # 이미 아래를 보는데 yaw 를 적었으면 그 숫자만큼 도는 것이라 상한을 받는다
-            named = spec.get("orient") is not None and not (spec.get("yaw") is not None
-                                                            and tilt_deg(base[:3, :3]) <= DOWN_TILT_DEG)
-            path, via, note = self._route(q, base, T, named, bool(spec.get("far")), at) if moves \
-                else (q[None].copy(), "", "")
+            try:
+                path, via, note = self._route(q, base, T, self._named(spec, base), bool(spec.get("far")), at) if moves \
+                    else (q[None].copy(), "", "")
+            except Rejected as r:
+                also = self._also(r, specs, q, base, T)
+                if also:
+                    r.more["also"] = also
+                raise
             legs.append(Leg(T, path, None if grip is None else float(grip), at, via, note))
             q = path[-1]
         return legs
 
-    def _route(self, q, base: np.ndarray, T: np.ndarray, named: bool, far: bool,
-               at: int) -> tuple[np.ndarray, str, str]:
-        """`(경유점, 길을 낸 것, 길 모델을 못 쓴 까닭)`."""
-        p0, p1 = base[:3, 3] * 1000.0, T[:3, 3] * 1000.0
-        ok, why = self.box.contains(*p1)
-        out0, out1 = self.box.excursion(*p0), self.box.excursion(*p1)
+    @staticmethod
+    def _named(spec: dict, base: np.ndarray) -> bool:
+        """각도 상한을 안 받나. 이름 붙은 방향은 찾아 둔 해라 잘못 계산한 숫자일 수 없고, 접힌 팔에서는 100° 넘게 돈다.
+        이미 아래를 보는데 yaw 를 적었으면 그 숫자만큼 도는 것이라 상한을 받는다."""
+        return spec.get("orient") is not None and not (spec.get("yaw") is not None and tilt_deg(base[:3, :3]) <= DOWN_TILT_DEG)
+
+    def _also(self, first: Rejected, specs: list[dict], q, base: np.ndarray, T: np.ndarray) -> list[dict]:
+        """걸린 자세의 **다른** 까닭과 그 뒤 자세들의 까닭. 하나씩 말하면 하나를 고칠 때마다 다음이 걸린다 — 들고 가는
+        길 하나에 네다섯 번을 거절당했다(§7-3). 자리만 본다: 사이의 길은 앞 자세를 고치면 달라지므로 말하지 않는다."""
+        out: list[Rejected] = []
+        for at in range(first.at, len(specs) + 1):
+            spec = specs[at - 1]
+            try:
+                if at > first.at:
+                    T = self.target(spec, base, at)
+                self._check_step(base, T, self._named(spec, base), bool(spec.get("far")), at)
+            except Rejected as r:
+                out.append(r)
+                if r.code not in ("too_far", "out_of_box"):
+                    break                                  # 어디로 가라는 것인지 모르면 그 뒤도 모른다
+            known = at == first.at and first.code == "unreachable"            # 이미 말한 것을 다시 풀지 않는다
+            stays = max(step_size(base, T)) < 0.05                            # 집게만 여닫는 자세는 볼 것이 없다
+            if not known and not stays and self.box.contains(*(T[:3, 3] * 1000.0))[0]:
+                sol = self.model.ik_far(T @ self.tool_inv, q)
+                if not sol.ok:
+                    out.append(Rejected("unreachable", self._why_unreachable(q, T), at))
+                else:
+                    try:
+                        self._check_floor(np.stack([q, sol.q]), at)
+                    except Rejected as r:
+                        out.append(r)
+                    q = sol.q
+            base = T
+        return [{"at": r.at, "code": r.code, "reason": r.reason} for r in out if (r.at, r.code) != (first.at, first.code)]
+
+    def _check_step(self, base: np.ndarray, T: np.ndarray, named: bool, far: bool, at: int) -> tuple[float, float]:
+        """상자와 한 걸음 상한. `(mm, 도)`."""
+        ok, why = self.box.contains(*(T[:3, 3] * 1000.0))
+        out0, out1 = (self.box.excursion(*(X[:3, 3] * 1000.0)) for X in (base, T))
         # 밖에서 시작했으면 돌아오는 쪽은 받는다 — 막으면 영영 못 빠져나온다 (`endpose.step_target` 과 같은 규칙)
         if not ok and not (out0 > 0 and out1 < out0):
             raise Rejected("out_of_box", why, at)
@@ -339,9 +374,15 @@ class GoalMotion:
         if deg > self.limits.step_deg + 0.5 and not named and not far:
             raise Rejected("too_far", f"한 걸음에 도는 각도는 {self.limits.step_deg:.0f}° 까지입니다 — {deg:.0f}° 입니다. "
                                       "나누어 돌리거나, 둘레가 비었으면 far 로 한 번에 도세요", at)
+        return mm, deg
+
+    def _route(self, q, base: np.ndarray, T: np.ndarray, named: bool, far: bool,
+               at: int) -> tuple[np.ndarray, str, str]:
+        """`(경유점, 길을 낸 것, 길 모델을 못 쓴 까닭)`."""
+        mm, deg = self._check_step(base, T, named, far, at)
         if mm < 0.05 and deg < 0.05:
             return np.asarray(q, float)[None].copy(), "", ""
-        edge = max(out0, out1) + BULGE_MM
+        edge = max(self.box.excursion(*(X[:3, 3] * 1000.0)) for X in (base, T)) + BULGE_MM
         # `far` 여도 한 걸음 안이면 곧게 간다 — 적어 둔 것이 가까운 이동의 모양을 바꾸지 않는다
         if mm <= self.limits.step_mm + 0.5 and (deg <= self.limits.step_deg + 0.5 or named):
             path = self._straight(q, base, T, mm, deg)

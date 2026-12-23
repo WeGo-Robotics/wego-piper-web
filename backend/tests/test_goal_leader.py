@@ -102,6 +102,27 @@ def test_the_height_hint_comes_with_an_inherited_direction_too(motion):
         assert 110 <= z < 190 and motion.plan([{**spec, "z": z}])
 
 
+def test_a_refusal_names_everything_wrong_in_the_path(motion):
+    """들고 가는 길 — 하나를 고치면 다음이 걸리는 일이 없게, 한 번 듣고 다 고칠 수 있어야 한다."""
+    path = [{"z": 190}, {"x": 340, "y": -80, "z": 190}, {"x": 350, "y": -170, "z": 190}]
+    r = _reject(motion, *path)
+    assert (r.at, r.code) == (1, "unreachable")
+    told = {1: r.reason, **{a["at"]: a["reason"] for a in r.more["also"]}}
+    assert set(told) == {1, 2, 3} and {a["code"] for a in r.more["also"]} == {"unreachable"}
+    motion.plan([{**p, "z": int(told[i].split("z ")[1].split("mm")[0])} for i, p in enumerate(path, 1)])
+
+
+def test_a_refusal_also_says_the_other_things_wrong_with_that_pose(motion):
+    r = _reject(motion, {"z": 30}, {"z": 190}, {"gripper": 0}, {"x": 600})
+    assert (r.at, r.code) == (2, "too_far")
+    assert [(a["at"], a["code"]) for a in r.more["also"]] == [(2, "unreachable"), (4, "out_of_box")]
+
+
+def test_one_thing_wrong_says_nothing_more(motion):
+    assert "also" not in _reject(motion, {"y": 60}, {"x": 90}, {"x": 300, "far": True}).more
+    assert "also" not in _reject(motion, {"y": -150}).more
+
+
 def test_looking_down_can_be_turned_in_the_same_pose(motion):
     """`yaw` 는 자세에서 읽히는 그 값이다 — 기운 것은 그대로 두고 수직 축만 돈다."""
     base = motion.fk(motion.q)

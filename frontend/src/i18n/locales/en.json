@@ -869,6 +869,7 @@
     "other": "{n} episodes"
   },
   "{n}개 중 {seen}개를 봤다. 홀수는 시연 속 이동, 짝수는 시연에 없는 이동이다.": "Viewed {seen} of {n}. Odd numbers are moves from the demos, even numbers are moves the demos never made.",
+  "{n}번째 자세": "Pose {n}",
   "{n}번째 카메라 항목의 {cname} 값이 숫자가 아닙니다": "Camera entry {n}: the value of {cname} is not a number",
   "{n}번째 카메라 항목의 {field} 모양이 올바르지 않습니다": "Camera entry {n}: {field} has the wrong shape",
   "{n}번째 카메라 항목의 {f} 값이 숫자가 아닙니다": "Camera entry {n}: the value of {f} is not a number",
