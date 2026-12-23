@@ -79,6 +79,8 @@ backend/data/derived_pretrained/
 # 데이터셋 고르는 창의 카드 그림 — 영상에서 다시 만들 수 있다 (services/dataset_thumbnail.py)
 backend/data/thumbnails/
 backend/data/goal_models/
+# 직접 조종 세션의 저널 (feature/llm-direct-control.md §5-8)
+backend/data/motion_sessions/
 dist/
 .hostside/
 # 길 모델(8MB) — git 이 아니라 릴리스 이미지에 싣는다. 옆의 .json(무엇으로 구웠나 · sha256)은 추적한다

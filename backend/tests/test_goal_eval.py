@@ -4,6 +4,7 @@
 """
 
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -43,3 +44,30 @@ def test_a_run_that_never_reached_the_model_is_not_a_failure(tmp_path):
 def test_wilson_stays_inside_zero_and_one():
     assert G.wilson(20, 20)[1] <= 1.0 + 1e-9 and G.wilson(0, 20)[0] >= -1e-9
     assert G.wilson(20, 20)[0] == pytest.approx(0.839, abs=0.001)
+
+
+# ── 장면 ──
+
+def _at(spec) -> dict:
+    return {o["id"]: o for o in spec["objects"]}
+
+
+def test_the_same_spot_is_always_the_same_scene():
+    xy = G.spots(3)[2]
+    assert G.scene("hard", 2, xy) == G.scene("hard", 2, xy) != G.scene("hard", 3, xy)
+    turn, hard = (_at(G.scene(n, 2, xy))["cube"]["euler_deg"][2] for n in ("turn", "hard"))
+    assert turn == hard and 20 <= turn <= 70, "두 장면이 같은 만큼 돌아가 있어야 이웃과 칸막이의 몫이 보인다"
+    plain = _at(G.scene("plain", 2, xy))
+    assert plain["cube"]["pos"][:2] == list(xy) and plain["cube"]["euler_deg"] == [0, 0, 0] and set(plain) == {"cube", "bin"}
+
+
+def test_nothing_starts_touching_in_the_hard_scene():
+    """처음부터 닿아 있으면 모델이 안 건드려도 밀린다. 큐브 반대각 28mm, 블럭 28mm, 기둥 15mm."""
+    for i, xy in enumerate(G.spots(50)):
+        o = _at(G.scene("hard", i, xy))
+        p = {k: v["pos"][:2] for k, v in o.items()}
+        assert math.dist(p["cube"], p["block"]) > 0.08 and math.dist(p["cube"], p["post"]) > 0.08
+        assert math.dist(p["block"], p["post"]) > 0.05
+        assert min(p[k][1] for k in ("cube", "block", "post")) > -0.08, "칸막이(-0.115)에 붙었다"
+        assert p["wall"][1] + 0.01 < -0.10 and p["wall"][1] - 0.01 > G.BIN_XY[1] + G.BIN_HALF, "칸막이가 통에 붙었다"
+        assert o["wall"]["movable"] and o["post"]["movable"], "고정물이면 밀어도 표가 안 난다"
