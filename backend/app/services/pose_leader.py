@@ -51,6 +51,7 @@ import time
 
 import numpy as np
 
+from app.services.guarded_writer import held as guard_held
 from app.services.one_euro import OneEuro
 
 logger = logging.getLogger(__name__)
@@ -622,7 +623,7 @@ class PoseLeaderSession:
                         self._trigger(rec)
                     goal = m.step(rec, age, t0)
                     writer.publish(goal)
-                    engaged, blocked = m.engaged, bool(m.engaged and m.blocked)
+                    engaged, blocked = m.engaged, bool(m.engaged and (m.blocked or guard_held(self.follower)))
                 if self._feedback is not None:
                     self._feedback.set(engaged, blocked)
                 if t0 - last_check > 0.5:

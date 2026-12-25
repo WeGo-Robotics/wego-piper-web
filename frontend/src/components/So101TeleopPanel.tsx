@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../services/api'
 import { useT } from '../i18n'
+import TeleopGuard from './GuardBanner'
 
 type RelayStatus = {
   running: boolean; leader: string | null; follower: string | null
@@ -111,6 +112,7 @@ export default function So101TeleopPanel({ arm, side, followers, onClose }: {
 
         {running && st && (
           <div className="space-y-3">
+            <TeleopGuard arms={[st.follower]} />
             <div className="text-xs text-neutral-300 space-y-1">
               <p>{st.leader} → {st.follower} · {st.mode === 'joint' ? t('관절 매칭') : t('말단 POSE')}
                 {st.flipped && <span className="ml-1 text-amber-300">{t('· ↻ 180° 거치')}</span>}</p>

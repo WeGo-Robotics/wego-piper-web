@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../services/api'
 import { useT, msg } from '../i18n'
+import TeleopGuard from '../components/GuardBanner'
 
 /**
  * 조종 창 — 별도 브라우저 창 (feature/web-leader.md §5).
@@ -471,6 +472,7 @@ export default function TeleopWindowPage() {
           </div>
         )}
       </div>
+      {st.running && <TeleopGuard arms={[st.follower]} />}
       <div className="px-3 py-1.5 text-[11px] font-mono bg-neutral-900 border-t border-neutral-800 flex flex-wrap items-center gap-x-4 gap-y-1">
         {['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6', 'gripper'].map((j, i) => (
           <span key={j} className={st.selected === j ? 'text-blue-300' : 'text-neutral-300'}>

@@ -193,3 +193,122 @@ def test_release_eases_from_where_the_arm_stood_but_not_the_grip():
     assert ease(sent, goal, 0.0) == {"joint1.pos": 10.0, "gripper.pos": 80.0}
     assert 10 < ease(sent, goal, RELEASE_S / 2)["joint1.pos"] < 20
     assert ease(sent, goal, RELEASE_S) == goal
+
+
+# ── 텔레옵 (services/guarded_writer.py) ──
+
+Q = {f"joint{i}": 0.0 for i in range(1, 7)} | {"gripper": 50.0}
+
+
+class _Inner:
+    def __init__(self):
+        self.got, self.closed = [], False
+
+    def publish(self, q):
+        self.got.append((time.monotonic(), dict(q)))
+        return len(self.got)
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def teleop(bus, monkeypatch):
+    from app.services import guarded_writer as G
+
+    monkeypatch.setattr(G, "GREET_S", 0.0)
+    w = G.GuardedWriter(_Inner(), ARM, dict(Q), bus)
+    yield w
+    w.close()
+
+
+def _until(f, s=1.0):
+    end = time.monotonic() + s
+    while not f() and time.monotonic() < end:
+        time.sleep(0.005)
+    return f()
+
+
+def _pull(w, goal, s):
+    """30Hz 릴레이처럼 끈다."""
+    end = time.monotonic() + s
+    while time.monotonic() < end:
+        w.publish(goal)
+        time.sleep(1 / 30)
+
+
+def _fastest(got, j="joint1", over=0.1):
+    t, x = [a for a, _ in got], [q[j] for _, q in got]
+    return max((abs(x[k] - x[i]) / (t[k] - t[i]) for i in range(len(t)) for k in range(i + 1, len(t)) if over <= t[k] - t[i] < 2 * over), default=0.0)
+
+
+def test_teleop_without_a_watch_passes_every_goal_untouched(teleop, bus):
+    far = Q | {"joint1": 80.0}
+    teleop.publish(far)
+    assert [q for _, q in teleop._inner.got] == [far] and teleop.state() is None
+    assert _until(lambda: bus.guard_reader(ARM)) and bus.guard_reader(ARM)["can"] == "slow+hold"
+
+
+def test_teleop_holds_and_then_walks_to_where_the_leader_went(teleop, bus):
+    """세운 동안 사람은 리더를 계속 옮긴다 — 풀리는 순간 그 차이를 한 번에 따라가면 팔이 튄다."""
+    bus.put_guard(ARM, True, "팔뚝 ↔ 주변 12mm", "E", ttl_ms=5000)
+    assert _until(lambda: teleop.guard.held)
+    far = Q | {"joint1": 60.0, "gripper": 0.0}
+    _pull(teleop, far, 0.3)
+    assert {q["joint1"] for _, q in teleop._inner.got} == {0.0} and {q["gripper"] for _, q in teleop._inner.got} == {50.0}, "쥔 그리퍼째로 선다"
+    assert teleop.state()["hold"] and teleop.state()["why"] == "팔뚝 ↔ 주변 12mm"
+    for let_go in (lambda: bus.put_guard(ARM, False, "", "E", ttl_ms=5000), lambda: bus.drop_guard(ARM)):      # 풀든 감시를 끄든
+        bus.put_guard(ARM, True, "", "E", ttl_ms=5000)
+        assert _until(lambda: teleop.guard.held)
+        _pull(teleop, far, 0.1)
+        n = len(teleop._inner.got)
+        let_go()
+        _pull(teleop, far, 0.6)
+        v = _fastest(teleop._inner.got[n:])
+        assert 10 < v < 40, v
+
+
+def test_teleop_keeps_up_with_the_leader_while_the_watch_says_fine(teleop, bus):
+    bus.put_guard(ARM, False, "", "E", ttl_ms=5000)
+    assert _until(lambda: teleop.guard.touched)
+    t0 = time.monotonic()
+    while (x := (time.monotonic() - t0) * 50) < 50:
+        teleop.publish(Q | {"joint1": x})
+        time.sleep(1 / 30)
+    assert abs(teleop._inner.got[-1][1]["joint1"] - x) < 5, "감시가 켜져 있다고 뒤처지면 안 된다"
+
+
+def test_teleop_slows_by_the_scale_along_a_straight_way(teleop, bus):
+    bus.put_guard(ARM, False, "가깝다", "E", ttl_ms=5000, scale=0.4)
+    assert _until(lambda: teleop.guard.scale < 1)
+    _pull(teleop, Q | {"joint1": 60.0, "joint2": -30.0}, 0.6)
+    got = teleop._inner.got
+    assert 5 < _fastest(got) < 16
+    assert all(abs(q["joint2"] + q["joint1"] / 2) < 1e-6 for _, q in got), "관절을 같은 비율로"
+    assert teleop.state() == {"why": "가깝다", "by": "E", "stale": False, "arm": ARM, "hold": False, "scale": 0.4}
+
+
+def test_teleop_goes_quiet_with_its_leader_so_the_deadman_still_works(teleop, bus):
+    bus.put_guard(ARM, False, "", "E", ttl_ms=5000)
+    assert _until(lambda: teleop.guard.touched)
+    teleop.publish(Q | {"joint1": 90.0})
+    time.sleep(0.5)
+    n = len(teleop._inner.got)
+    time.sleep(0.2)
+    assert len(teleop._inner.got) == n
+
+
+def test_teleop_stops_when_the_watch_dies_and_closing_never_waits_for_the_bus(teleop, bus, monkeypatch):
+    bus.put_guard(ARM, False, "", "E", ttl_ms=60)
+    assert _until(lambda: teleop.guard.touched)
+    assert _until(lambda: teleop.guard.held) and teleop.state()["stale"]
+    monkeypatch.setattr(teleop.guard, "close", lambda: time.sleep(1))
+    t0 = time.monotonic()
+    teleop.close()
+    assert time.monotonic() - t0 < 0.1 and teleop._inner.closed, "E-stop 이 지나는 길이다"
+
+
+def test_every_teleop_path_goes_through_the_guarded_door():
+    for f in ("relay", "jog"):
+        src = code_only((_REPO / "backend" / "app" / "services" / f"{f}.py").read_text())
+        assert "ActionWriter(" not in src and "open_action_writer(" in src

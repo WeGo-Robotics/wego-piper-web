@@ -38,6 +38,7 @@ def session(monkeypatch):
     from piper_shm import arm as shm_arm
 
     monkeypatch.setattr(shm_arm, "ActionWriter", _FakeWriter)
+    monkeypatch.setattr("app.services.guarded_writer.GuardedWriter", lambda w, *a: w)      # 감시 문은 test_space_guard.py 가 본다
     monkeypatch.setattr(shm_arm, "list_segments", lambda: [])
     monkeypatch.setattr(shm_arm, "unlink", lambda name: True)
     # ⚠ CAN 상태는 **conftest 의 `healthy_can`** 이 막는다. 여기서

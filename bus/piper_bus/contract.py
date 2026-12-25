@@ -232,12 +232,15 @@ def vision_meta_key(publisher: str) -> str:
 def vision_meta_name(key: str) -> str:
     return key[len(VISION_META_PREFIX) + 1:]
 
-# ── 가드 — 밖의 감시가 도는 추론을 세운다 (feature/space-middleware.md) ──────────────
+# ── 가드 — 밖의 감시가 도는 추론·텔레옵을 늦추고 세운다 (feature/space-middleware.md) ──────────────
 #
 # 일시정지·유지와 **따로 논다**: 감시가 사람의 일시정지를 풀거나 사람이 감시의 정지를 모르고 풀면 안 된다.
-#   lease   {"hold","why","by"} — 감시가 계속 새로 쓴다. TTL 이 지나면 사라진다. "괜찮다"(hold=false)도 마찬가지
+#   lease   {"hold","why","by","scale"} — 감시가 계속 새로 쓴다. TTL 이 지나면 사라진다. "괜찮다"(hold=false)도 마찬가지.
+#           scale(0~1)은 지금 빠르기의 몇 할까지 — `can` 에 slow 가 있는 쪽만 듣는다
 #   on      감시가 손을 대고 있다는 표시(TTL 없음). 이것이 있는데 lease 가 없으면 감시가 죽은 것이다 → 선다
-#   reader  추론이 "지금 세울 수 있다" 고 알리는 키. 없으면 감시는 세울 길이 없는 줄 안다
+#   reader  {"can","held","latency_ms","goal"} — 팔을 움직이는 쪽이 "지금 세울 수 있다" 고 알린다. can 은 "hold" · "slow+hold",
+#           latency_ms 는 세우라고 쓰고 팔이 서기까지, goal 은 지금 가려는 관절(정규화, 텔레옵의 리더 — 선 팔을 물리는 것을
+#           감시가 알아본다). 키가 없으면 감시는 세울 길이 없는 줄 안다
 GUARD_TTL_MS: Final = 500
 GUARD_READER_TTL_MS: Final = 1000
 

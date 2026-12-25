@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSystemMessage } from './SystemMessages'
 import { api } from '../services/api'
 import { useT } from '../i18n'
+import TeleopGuard from './GuardBanner'
 import { usePedalKey } from '../hooks/usePedalKey'
 
 /**
@@ -160,6 +161,7 @@ export default function PoseTeleopPanel({ followers, onClose }: {
         </p>
       )}
 
+      {mine.length > 0 && <TeleopGuard arms={mine.map((x) => x.follower)} />}
       {followers.map((f) => {
         const s = mine.find((x) => x.follower === f.iface)
         const side = f.side === 'left' ? t('왼팔') : f.side === 'right' ? t('오른팔') : ''

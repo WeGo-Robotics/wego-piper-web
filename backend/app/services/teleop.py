@@ -84,11 +84,14 @@ class TeleopSession:
         self.stop()
 
     def to_dict(self) -> dict:
+        from app.services.guarded_writer import states
+
         arms = [{"iface": i, "mode": m, "started": t} for i, (m, t) in list(self.held.items())]
         # `iface`·`mode` 는 한 팔 시절의 모양 — 옛 화면이 읽는다
         first = arms[0] if arms else {}
         return {"running": bool(arms), "arms": arms, "iface": first.get("iface"),
-                "mode": first.get("mode", ""), "started": first.get("started")}
+                "mode": first.get("mode", ""), "started": first.get("started"),
+                "guards": states()}               # 밖의 공간 감시가 늦추거나 세우고 있는 팔
 
 
 teleop_session = TeleopSession()
@@ -158,7 +161,31 @@ def open_action_writer(iface: str, deadman_ms: int):
             raise ArmBusyError(
                 f"{iface} 의 명령 세그먼트가 남아 있는데 지울 수 없습니다 — "
                 f"호스트에서 `sudo rm /dev/shm/piper.arm.{name}` 로 지우세요")
-    return shm_arm.ActionWriter(iface, deadman_ms=deadman_ms)
+    writer = shm_arm.ActionWriter(iface, deadman_ms=deadman_ms)
+    try:
+        from piper_bus import Bus
+
+        from app.services.guarded_writer import GuardedWriter
+
+        return GuardedWriter(writer, iface, _pose_now(iface), Bus())
+    except Exception as exc:
+        # 감시는 곁다리다 — 못 붙여도 조종은 된다
+        logger.warning("%s 에 공간 감시를 못 붙였습니다: %s", iface, exc)
+        return writer
+
+
+def _pose_now(iface: str) -> dict[str, float] | None:
+    from piper_shm import arm as shm_arm
+
+    try:
+        reader = shm_arm.StateReader(iface)
+        try:
+            rec = reader.read()
+        finally:
+            reader.close()
+        return dict(rec["values"]) if rec and time.time_ns() - rec["can_wall_ns"] < 5e8 else None
+    except Exception:
+        return None
 
 
 def require_healthy_bus(iface: str) -> None:

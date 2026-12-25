@@ -48,6 +48,7 @@ def pool(monkeypatch):
 
     monkeypatch.setattr(shm_arm, "ActionWriter", _Writer)
     monkeypatch.setattr(shm_arm, "StateReader", _Reader)
+    monkeypatch.setattr("app.services.guarded_writer.GuardedWriter", lambda w, *a: w)      # 감시 문은 test_space_guard.py 가 본다
     monkeypatch.setattr(shm_arm, "list_segments", lambda: [])
     monkeypatch.setattr(shm_arm, "unlink", lambda name: True)
     monkeypatch.setattr(teleop, "enable_torque", lambda iface: None)

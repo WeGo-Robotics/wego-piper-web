@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSystemMessage } from './SystemMessages'
 import { api } from '../services/api'
 import { useT } from '../i18n'
+import TeleopGuard from './GuardBanner'
 
 /**
  * 양팔 리더 조종 — 녹화 없이 두 쌍을 함께 (feature/bimanual.md §8).
@@ -93,6 +94,7 @@ export default function BimanualRelayPanel({ onClose }: { onClose: () => void })
         <button onClick={onClose} className="text-xs text-neutral-400 hover:text-white">{t('닫기')}</button>
       </div>
 
+      {running.length > 0 && <TeleopGuard arms={running} />}
       {pairs.map((p) => {
         const st = stateOf(p)
         return (

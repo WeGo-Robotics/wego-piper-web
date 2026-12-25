@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import EndPosePanel from './EndPosePanel'
+import TeleopGuard from './GuardBanner'
 import ManualControlPanel from './ManualControlPanel'
 import { useSystemMessage } from './SystemMessages'
 import { api } from '../services/api'
@@ -224,6 +225,7 @@ export default function JogPanel({ iface, commandable, reason, leader, side }: P
 
   return (
     <div className="space-y-2">
+      {(running || relaying) && <TeleopGuard arms={[iface]} />}
       {/* 리더 릴레이 — 같은 명령 경로를 쓰므로 조그와 **동시에 못 켠다**.
           백엔드의 teleop 세션이 그걸 지키고, 여기서는 서로 가려 둔다. */}
       {/* ⚠ **텔레오퍼레이션은 같은 쪽 리더로만 한다.** 좌우가 뒤집히면 조작자의
