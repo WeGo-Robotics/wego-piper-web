@@ -122,6 +122,7 @@ _jump_repair = JumpRepair()
 # 여러 정책 (policy_slots.py, feature/multi-policy.md) — 이름 → 올린 정책. 버스 `policy` 로 바꾸고 `hold` 로
 # 마지막 액션을 유지한다. 정책이 하나면 이름 하나짜리 표일 뿐 아무것도 달라지지 않는다.
 from policy_slots import PolicySwitch, action_dim, parse_extra
+from space_guard import RELEASE_S, SpaceGuard, ease
 _slots: dict[str, Any] = {}
 
 # MPS(Mac) — 3차원 입력 linear 를 2차원으로 펴서 곱한다 (mps_linear.py, feature/mac-host.md §2). mps 일 때만 건다
@@ -635,6 +636,16 @@ def main() -> None:
         target=param_listener, args=(policy, Bus()), daemon=True)
     param_thread.start()
 
+    # 밖의 감시가 세우는 자리 (space_guard.py) — 초기 자세로 갈 때부터 듣는다
+    guard = SpaceGuard(Bus(), [p.strip() for p in args.robot_ports.split(",")] if args.robot_ports else [args.robot_port]).start()
+    guard_sent: dict[str, float] | None = None       # 가드가 세운 동안 다시 보낼 명령
+    guard_was = False
+    guard_from: tuple[float, dict[str, float]] | None = None       # (풀린 때, 선 자리) — 천천히 이어 간다
+
+    def _tell_guard(now: dict) -> None:
+        print(json.dumps({"t": "telemetry", "step": 0, "fps": 0, "inference_ms": 0, "joints": [], "action": [],
+                          "task": _current_task, "paused": _paused, "guard": now}, ensure_ascii=False), flush=True)
+
     # ── 5. 추론 루프 ──
     running = True
 
@@ -1013,7 +1024,9 @@ def main() -> None:
     try:
         # 초기 자세 — 정책을 다 읽은 뒤, 첫 관측 전. 정지 신호가 오면 그 자리에 서고 아래 파킹으로 간다
         if _start_pose is not None:
-            _run_record.update(start_pose_reached=start_pose.go(robot, _start_pose, stop=lambda: not running))
+            _run_record.update(start_pose_reached=guard.move(
+                lambda stop: start_pose.go(robot, _start_pose, stop=stop),
+                lambda held: start_pose.walk(robot, _start_pose, held, lambda: running, _tell_guard), lambda: running))
 
         while running:
             start_time = time.monotonic()
@@ -1067,6 +1080,7 @@ def main() -> None:
                     _effective_chunk_len = 1
                     _queue_step = -1
                 _action_filter.reset()
+                guard_sent = guard_from = None           # 복귀 전에 보낸 것이다 — 다시 보내면 팔이 되돌아간다
                 try:
                     policy.reset()
                 except Exception as e:
@@ -1079,7 +1093,10 @@ def main() -> None:
                 }), flush=True)
                 # 복귀 (단계별 파킹, 블로킹 ~수초)
                 try:
-                    start_pose.home(robot, _slots[_switch.active].start_pose, stop=lambda: not running)
+                    guard.move(
+                        lambda stop: start_pose.home(robot, _slots[_switch.active].start_pose, stop=stop),
+                        lambda held: start_pose.walk(robot, _slots[_switch.active].start_pose, held, lambda: running, _tell_guard),
+                        lambda: running)
                 except Exception as e:
                     logger.warning("Reset homing failed: %s", e)
                 # 첫 추론처럼 새로 시작: step=0 → (재개되면) 다음 이터레이션 첫 추론 트리거.
@@ -1102,6 +1119,7 @@ def main() -> None:
                 with _action_lock:
                     if _te_active and len(_ensembler):
                         _ensembler.clear(step)
+                guard_sent = guard_from = None           # 그 사이 사람이 팔을 옮길 수 있다
                 if _manual_action:
                     robot.send_action(_manual_action)
                 obs = robot.get_observation()
@@ -1146,11 +1164,23 @@ def main() -> None:
             # 5b. 관절값 추출 (텔레메트리용)
             state_values = [float(v) for k, v in obs.items() if isinstance(v, (int, float))]
 
+            # 가드 — 이 스텝 동안은 한 값만 본다. 풀리면 다음 스텝에 정책을 처음부터(서 있는 동안의 예측은 낡았다)
+            held = guard.now
+            if held is None and guard_was:
+                _switch.restart()
+                guard_from = None
+                if guard_sent is not None:               # 새 청크가 올 때까지는 선 자리를 — 옛 목표로 끌고 가지 않는다
+                    guard_from = (start_time, dict(guard_sent))
+                    with _action_lock:
+                        _latest_action_dict = dict(guard_sent)
+                        _latest_action_np = np.array([guard_sent[m] for m in motor_names], dtype=np.float32)
+            guard_was = held is not None
+
             # 5c. 액션 큐에서 순서대로 꺼내서 로봇에 전송
             with _action_lock:
                 # 큐가 비어 직전 액션을 유지해도 이 스텝은 지나간 것이다
                 _queue_step = step
-                if _switch.holding:
+                if _switch.holding or held is not None:
                     # 유지 — 큐·앙상블을 꺼내지 않고 마지막 액션을 다시 보낸다(쥐라는 지령째로). 새 추론은 아래에서 막힌다
                     action_np, action_dict = _latest_action_np, _latest_action_dict
                     qsize_after = len(_ensembler) if _te_active else len(_action_queue)
@@ -1184,7 +1214,7 @@ def main() -> None:
             # 연산 중 플래그에 걸려 끝나는 대로 다음 것을 돌린다.
             # 정책을 바꾸는 중이거나 유지 중이면 띄우지 않는다 — 바꿀 것은 돌던 추론이 끝나야 갈아끼운다
             if (_te_active or qsize_after <= _refill_lead) and not _obs_event.is_set() and not _inference_in_flight \
-                    and not _switch.blocks():
+                    and not _switch.blocks() and held is None:
                 # RTC 이어 받기는 관측과 같은 순간의 큐에서 뜬다. 델타 체크포인트는 앵커가 관측마다 달라
                 # 이전 청크의 원본(델타)을 새 청크 공간으로 옮길 수 없다 — RTC 를 안 건다.
                 rtc = None
@@ -1197,11 +1227,22 @@ def main() -> None:
                 _obs_event.set()
 
             filtered = None
-            if action_dict is not None:
+            if held is not None:
+                # 정책의 목표가 아니라 마지막으로 **보낸** 명령을 — 목표를 다시 보내면 필터가 거기까지 마저 끌고 간다
+                filtered = guard_sent
+                if filtered is not None:
+                    robot.send_action(filtered)
+            elif action_dict is not None:
                 # 현재 관절 상태 (속도 제한용)
                 current_state = {k: v for k, v in obs.items() if isinstance(v, (int, float))}
+                if guard_from is not None:
+                    if start_time - guard_from[0] < RELEASE_S:
+                        action_dict = ease(guard_from[1], action_dict, start_time - guard_from[0])
+                    else:
+                        guard_from = None
                 filtered = _action_filter.apply(action_dict, current_state)
                 robot.send_action(filtered)
+                guard_sent = filtered
 
             step += 1
             elapsed = time.monotonic() - start_time
@@ -1259,6 +1300,8 @@ def main() -> None:
                 telemetry["policy"] = _switch.active
             if _switch.holding:
                 telemetry["holding"] = True
+            if held is not None:
+                telemetry["guard"] = held
             print(json.dumps(telemetry), flush=True)
 
             # CSV 로그
@@ -1320,6 +1363,7 @@ def main() -> None:
         inference_thread.join(timeout=3)
         if _delta is not None:
             logger.info("Delta clamp hit on %d steps", _delta.clipped_steps)
+        guard.close()
         logger.info("Returning to home position...")
         ctrl = ParkingController(robot)
         try:

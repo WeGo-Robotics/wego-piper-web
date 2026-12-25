@@ -189,7 +189,7 @@ def test_the_step_marker_follows_the_queue_and_resets():
     src = code_only(_WRAPPER)
     # 꺼내는 락 안에서, 모드와 상관없이 — 앙상블에서 큐로 돌아온 뒤에도 낡은 값이 남지 않게.
     # 갈래(유지·앙상블·큐)보다 먼저 찍는다 — 유지 중에도 스텝은 지나간다 (feature/multi-policy.md)
-    assert re.search(r"with _action_lock:\s*_queue_step = step\s*if _switch\.holding:[\s\S]*?elif _te_active:", src)
+    assert re.search(r"with _action_lock:\s*_queue_step = step\s*if _switch\.holding or held is not None:[\s\S]*?elif _te_active:", src)
     start = src.index("if _reset_requested:")
     reset = src[start:src.index("if _paused", start)]      # 일시정지 분기(목표 대기도 같이 탄다) 앞까지
     assert "_queue_step = -1" in reset

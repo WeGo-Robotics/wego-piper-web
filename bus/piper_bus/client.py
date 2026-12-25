@@ -324,6 +324,38 @@ class Bus:
             C.light_name(k) for k in self.r.scan_iter(match=C.LIGHT_PATTERN)
         )
 
+    # ── 가드 (밖의 감시 → 도는 추론, feature/space-middleware.md) ──
+
+    def put_guard(self, arm: str, hold: bool, why: str = "", by: str = "", ttl_ms: int = C.GUARD_TTL_MS) -> None:
+        """세우거나(`hold`) 괜찮다고 한다. `ttl_ms` 안에 다시 안 쓰면 추론은 팔을 세운다."""
+        p = self.r.pipeline()
+        p.set(C.guard_key("lease", arm), json.dumps({"hold": bool(hold), "why": why, "by": by}, ensure_ascii=False), px=ttl_ms)
+        p.set(C.guard_key("on", arm), by or "?")
+        p.execute()
+
+    def drop_guard(self, arm: str) -> None:
+        """손을 뗀다 — 이제 안 써도 서지 않는다."""
+        self.r.delete(C.guard_key("on", arm), C.guard_key("lease", arm))
+
+    def guard(self, arm: str) -> dict | None:
+        """None 이면 아무도 손을 안 댔다. `stale` 이면 손을 대던 감시가 끊겼다(`hold` 는 True)."""
+        on, lease = self.r.mget(C.guard_key("on", arm), C.guard_key("lease", arm))
+        if on is None:
+            return None
+        if lease is None:
+            return {"hold": True, "why": "감시가 끊겼습니다", "by": on, "stale": True}
+        return {**json.loads(lease), "stale": False}
+
+    def put_guard_reader(self, arm: str, info: dict) -> None:
+        self.r.set(C.guard_key("reader", arm), json.dumps(info), px=C.GUARD_READER_TTL_MS)
+
+    def guard_reader(self, arm: str) -> dict | None:
+        raw = self.r.get(C.guard_key("reader", arm))
+        return json.loads(raw) if raw else None
+
+    def drop_guard_reader(self, arm: str) -> None:
+        self.r.delete(C.guard_key("reader", arm))
+
     # ── 플러그인 상태 (plugin → 화면) ──
 
     def put_plugin_state(self, name: str, state: dict) -> None:

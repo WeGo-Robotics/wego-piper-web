@@ -85,3 +85,49 @@ def home(robot: Any, pose: dict[str, float] | None, stop: Callable[[], bool] | N
     from parking_controller import ParkingController
 
     ParkingController(robot).run(stop=stop)
+
+
+WALK_RATE = 25.0      # 정규화 눈금/초 — joint1 38°/초, joint2 23°/초
+WALK_DT = 0.05
+
+
+def walk(robot: Any, pose: dict[str, float] | None, held: Callable[[], Any], running: Callable[[], bool],
+         tell: Callable[[Any], None] | None = None) -> bool:
+    """`go`·`home` 과 같은 길(팔을 먼저 들고 나서 전체)을 천천히 — 공간 감시가 켜져 있을 때 (space_guard.py).
+
+    `held()` 가 참이면 그 자리에 서서 기다리고, 풀리면 **거기서** 이어 간다. 처음부터 다시 가면 팔이 오르내리기만 한다.
+    """
+    import time
+
+    from lerobot_robot_piper.motors.tables import INITIALIZE_POSITION
+    from parking_controller import LIFT_JOINTS, ParkingController
+
+    try:
+        arms = ParkingController(robot).arms
+        if not all(a.check_healthy()[0] for a in arms):
+            logger.warning("관절 이상 감지 — 이동하지 않는다")
+            return False
+        goals = [{**INITIALIZE_POSITION, **t} for t in (split(robot, pose) if pose else [{} for _ in arms])]
+        at = [{**g, **(a.read_joints() or {})} for a, g in zip(arms, goals)]
+        logger.info("Walking to the %s pose (guarded)", "start" if pose else "home")
+        for lift in (True, False):
+            ends = [{**p, **{j: (INITIALIZE_POSITION if j == "joint2" else g)[j] for j in LIFT_JOINTS}} if lift else g
+                    for p, g in zip(at, goals)]
+            while any(abs(e[k] - p[k]) > 1e-6 for p, e in zip(at, ends) for k in p):
+                if not running():
+                    return False
+                if (now := held()) is None:
+                    step = WALK_RATE * WALK_DT
+                    at = [{k: v + max(-step, min(step, e[k] - v)) for k, v in p.items()} for p, e in zip(at, ends)]
+                elif tell is not None:
+                    tell(now)
+                for a, p in zip(arms, at):
+                    a.move_to(p, hold_current=False)
+                time.sleep(WALK_DT)
+        time.sleep(0.3)
+        far = max(gap(g, a.read_joints() or {}) for g, a in zip(goals, arms))
+    except Exception as e:
+        logger.warning("Guarded move failed: %s", e)
+        return False
+    logger.info("At the pose (max joint error %.1f)", far)
+    return far <= REACH_TOL

@@ -232,6 +232,21 @@ def vision_meta_key(publisher: str) -> str:
 def vision_meta_name(key: str) -> str:
     return key[len(VISION_META_PREFIX) + 1:]
 
+# ── 가드 — 밖의 감시가 도는 추론을 세운다 (feature/space-middleware.md) ──────────────
+#
+# 일시정지·유지와 **따로 논다**: 감시가 사람의 일시정지를 풀거나 사람이 감시의 정지를 모르고 풀면 안 된다.
+#   lease   {"hold","why","by"} — 감시가 계속 새로 쓴다. TTL 이 지나면 사라진다. "괜찮다"(hold=false)도 마찬가지
+#   on      감시가 손을 대고 있다는 표시(TTL 없음). 이것이 있는데 lease 가 없으면 감시가 죽은 것이다 → 선다
+#   reader  추론이 "지금 세울 수 있다" 고 알리는 키. 없으면 감시는 세울 길이 없는 줄 안다
+GUARD_TTL_MS: Final = 500
+GUARD_READER_TTL_MS: Final = 1000
+
+
+def guard_key(kind: str, arm: str) -> str:
+    """`kind` 는 lease · on · reader."""
+    return _k("guard", kind, arm)
+
+
 # ── 플러그인 상태 (plugin → 게이트웨이 화면, feature/plugins.md §7) ──────────
 #
 # 플러그인이 루프마다 갱신하는 자기 상태 KV(`phase`·fps·…). 최신값 하나만 의미가

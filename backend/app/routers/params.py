@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -138,3 +140,22 @@ async def hold_inference(body: Hold):
         raise HTTPException(409, "추론이 돌고 있지 않습니다")
     await param_bridge.send_params({"hold": body.on})
     return {"status": "holding" if body.on else "released"}
+
+
+# ── 가드 — 밖의 공간 감시가 세운 추론 (feature/space-middleware.md "세우기") ──
+
+@router.delete("/guard/{arm}")
+async def drop_dead_guard(arm: str):
+    """끊긴 감시를 지우고 감시 없이 계속한다. 살아 있는 감시는 그쪽 화면에서 끈다 — 여기서 풀면 바로 다시 세운다."""
+    def drop() -> str:
+        from piper_bus import Bus
+
+        bus = Bus()
+        g = bus.guard(arm)
+        if g is not None and not g["stale"]:
+            return "감시가 살아 있습니다 — 감시 화면에서 끄십시오"
+        bus.drop_guard(arm)
+        return ""
+    if why := await asyncio.to_thread(drop):
+        raise HTTPException(409, why)
+    return {"status": "dropped", "arm": arm}

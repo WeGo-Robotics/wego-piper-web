@@ -155,7 +155,7 @@ def test_no_new_inference_while_swapping_or_holding():
 
 def test_hold_resends_the_last_action_instead_of_taking_from_the_queue():
     src = _src()
-    hold = src.index("if _switch.holding:", src.index("_queue_step = step"))
+    hold = src.index("if _switch.holding or held is not None:", src.index("_queue_step = step"))
     assert "action_np, action_dict = _latest_action_np, _latest_action_dict" in src[hold:hold + 200]
     assert hold < src.index("ensembled = _ensembler.pop(step)"), "유지 중에 앙상블을 꺼낸다"
 

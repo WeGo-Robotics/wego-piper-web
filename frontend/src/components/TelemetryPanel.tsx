@@ -19,6 +19,8 @@ export type TelemetryData = {
   stage?: string
   /** 그 단계의 확률(0~1). 낮으면 모델이 헷갈리는 중이다. */
   stage_p?: number
+  /** 밖의 공간 감시(Elbowroom 등)가 팔을 세우고 있다. 일시정지·유지와 따로다 — 풀리면 정책이 처음부터 다시 돈다. */
+  guard?: { why: string; by: string; stale: boolean; arm: string }
 }
 
 

@@ -151,7 +151,9 @@ class ArmController:
         stable = 0
         elapsed = 0.0
         while elapsed < timeout:
-            time.sleep(poll_interval)
+            until = time.monotonic() + poll_interval
+            while (left := until - time.monotonic()) > 0 and not (stop is not None and stop()):
+                time.sleep(min(left, 0.02))           # 서라는 말은 폴링보다 자주 듣는다
             elapsed += poll_interval
             if stop is not None and stop():
                 self.move_to({}, hold_current=True)

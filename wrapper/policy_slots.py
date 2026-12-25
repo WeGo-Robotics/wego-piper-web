@@ -108,6 +108,12 @@ class PolicySwitch:
             return True
         return False
 
+    def restart(self) -> None:
+        """지금 정책을 처음부터 — 가드가 세웠다 풀 때. 갈아끼울 것이 이미 있으면 그쪽이 어차피 처음부터다."""
+        with self._lock:
+            if self._pending is None:
+                self._pending = self.active
+
     def pending(self) -> str | None:
         with self._lock:
             return self._pending

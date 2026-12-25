@@ -573,6 +573,14 @@ export default function InferencePage() {
       notify({ level: 'error', text: e instanceof Error ? e.message : t('알 수 없는 오류'), source: t('추론') })
     }
   }
+  const dropGuard = async (arm: string) => {
+    try {
+      await api.delete(`/params/guard/${encodeURIComponent(arm)}`)
+    } catch (e) {
+      setLogs((prev) => [...prev, `[ERROR] ${e instanceof Error ? e.message : String(e)}`])
+    }
+  }
+
   const setHold = async (on: boolean) => {
     try {
       await api.post('/params/hold', { on })
@@ -1038,6 +1046,18 @@ export default function InferencePage() {
         <span>{t.rich('모델: {span}', { span: <span className="text-blue-400">{selectedModel}</span> })}</span>
         <span>{t.rich('카메라: {span}', { span: <span className="text-blue-400">{Object.values(cameraMapping).join(', ')}</span> })}</span>
       </div>
+
+      {/* 공간 감시가 세웠다 — 까닭을 말하지 않으면 팔이 멈춘 것이 고장으로 보인다 */}
+      {telemetry?.guard && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-red-500/50 bg-red-500/10 px-4 py-2 text-xs text-red-300">
+          <span className="font-semibold">{t('공간 감시가 팔을 세웠습니다')}</span>
+          <span>{telemetry.guard.by && `${telemetry.guard.by} — `}{t(telemetry.guard.why)}</span>
+          {telemetry.guard.stale
+            ? <button type="button" onClick={() => dropGuard(telemetry.guard!.arm)}
+                className="rounded border border-red-500/60 px-3 py-1 font-medium hover:bg-red-500/20">{t('감시 없이 계속')}</button>
+            : <span className="text-neutral-400">{t('걸린 것을 치우면 스스로 이어 갑니다')}</span>}
+        </div>
+      )}
 
       {/* 정책을 여럿 올렸을 때만 — 하나면 바꿀 것이 없다 */}
       {loadedPolicies.length > 1 && (
