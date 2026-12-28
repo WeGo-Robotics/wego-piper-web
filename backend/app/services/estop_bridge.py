@@ -10,11 +10,18 @@ E-stop 감시 자체는 **독립 프로세스**(`daemons/estopd.py`)가 한다. 
 
 버스가 없어도 게이트웨이는 떠야 한다 — Redis 미실행 시 조용히 비활성으로 동작하고
 `bus_available=False` 로 알린다.
+
+⚠ **`bus_available` 은 지금 값이다.** 한동안 기동 때 한 번 본 값이라, 도는 중에 버스가 끊겨도
+대시보드는 "정상" 이고 비상 정지는 성공이라 답했다 — 팔의 힘을 끊는 것은 버스 알림을 듣는
+robotd 라 실제로는 아무도 못 들었다(.117 의 2026-12-08 고장을 재현해 확인).
 """
 
+import asyncio
 import logging
 import time
 import os
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from app.core.config import settings
 from app.services import exclusivity
@@ -57,6 +64,22 @@ class EstopBridge:
     @property
     def available(self) -> bool:
         return self._available
+
+    def probe(self) -> bool:
+        """지금 버스가 답하나. 기동 때 못 붙었으면 여기서 다시 붙는다 (`device_watch` 가 2초마다 부른다)."""
+        if self._bus is None:
+            if self.connect():
+                self.sync_activities()
+            return self._available
+        ok = self._bus.ping()
+        if ok != self._available:
+            self._available = ok
+            if ok:
+                logger.info("버스가 돌아왔습니다")
+                self.sync_activities()      # 끊긴 동안 바뀐 PID·armed 를 다시 올린다
+            else:
+                logger.error("버스가 끊겼습니다 — 비상 정지로 팔의 힘을 끊을 수 없습니다")
+        return ok
 
     # ── 게이트웨이 → 버스 ──
 
@@ -178,8 +201,9 @@ class EstopBridge:
             try:
                 armed = self._bus.is_armed()
                 last = self._bus.last_estop()
+                self._available = True
             except Exception:
-                pass
+                self._available = False
         return {
             "bus_available": self._available,
             "armed": armed,
@@ -188,24 +212,69 @@ class EstopBridge:
             "heartbeat_interval_ms": settings.estop_heartbeat_interval_ms,
         }
 
-    async def trigger_manual(self) -> list[str]:
-        """수동 E-stop.
+    async def trigger_manual(self) -> dict:
+        """수동 E-stop. `{status, stopped, torque_off, error}`.
 
         게이트웨이가 살아 있는 경우이므로 여기서 바로 죽인다 (버스 왕복을 기다리지 않는다).
-        버스에도 기록해 estopd 와 UI 가 같은 것을 본다.
+        **팔의 힘은 여기서 못 끊는다** — 버스 알림을 들은 robotd 가 끊는다. 그래서 알림이 못 나갔으면
+        `torque_off=False` 로 말한다. 프로세스만 멎고 팔은 힘을 쥔 채인데 성공이라 답하면 사람이 믿는다.
         """
-        stopped = await exclusivity.estop_all()
-        if self._bus:
-            try:
-                from piper_bus import contract as C
+        stopped = [a.value for a in await exclusivity.estop_all()]
+        error = await asyncio.to_thread(self._announce_estop, stopped)
+        if error:
+            logger.error("비상 정지: %s", error)
+        return {"status": "incomplete" if error else "stopped", "stopped": stopped,
+                "torque_off": error is None, "error": error}
 
-                self._bus.record_estop(
-                    C.ESTOP_REASON_MANUAL, [a.value for a in stopped], []
-                )
-                self.sync_activities()
+    def _announce_estop(self, stopped: list[str]) -> str | None:
+        """버스에 알린다. 못 알렸으면 사람이 읽을 이유."""
+        from piper_bus import contract as C
+
+        # 두 번 — Redis 가 막 다시 떴으면 쥐고 있던 연결의 첫 명령만 실패한다. 알림은 겹쳐도 해가 없다.
+        for _ in range(2):
+            try:
+                if self._bus is None and not self.connect():
+                    continue
+                self._bus.record_estop(C.ESTOP_REASON_MANUAL, stopped, [])
+                break
             except Exception as e:
-                logger.debug("E-stop 기록 실패: %s", e)
-        return [a.value for a in stopped]
+                logger.warning("E-stop 알림 실패: %s", e)
+        else:
+            self._available = False
+            return ("비상 정지 신호가 로봇팔에 전달되지 않았습니다 — Redis 연결이 끊겨 있습니다. "
+                    "팔에 힘이 그대로 들어가 있을 수 있습니다 — 위험하면 팔을 받치고 전원을 직접 끄세요.")
+        self._available = True
+        self.sync_activities()
+        if _can_arms_without_robotd():
+            return ("비상 정지 신호를 받을 로봇 데몬(piper-robotd)이 떠 있지 않습니다. "
+                    "팔에 힘이 그대로 들어가 있을 수 있습니다 — 위험하면 팔을 받치고 전원을 직접 끄세요.")
+        return None
+
+
+def _can_arms_without_robotd() -> bool:
+    """실물 팔을 쓰기로 해 뒀는데 그 팔의 힘을 끊을 robotd 가 없나."""
+    from app.services import robot_manager as rm
+
+    if not any(a.ready and a.transport == "can" for a in rm.robot_manager.arms.values()):
+        return False
+    return not rm.robotd_available()
+
+
+def bus_mount_is_stale() -> bool:
+    """컨테이너가 **지워진 옛 소켓 폴더**를 쥐고 있나.
+
+    Redis 가 다시 뜨면 systemd 가 `/run/redis` 를 지우고 새로 만든다. 바인드 마운트는 옛 폴더에
+    묶인 채라 새 소켓이 영영 안 보인다 — 게이트웨이 프로세스만 다시 띄워서는 안 풀리고 컨테이너를
+    다시 띄워야 한다. 지워진 폴더는 링크 수가 0 이다."""
+    from piper_bus import client
+
+    u = urlsplit(client.url())
+    if u.scheme != "unix":
+        return False
+    try:
+        return os.stat(Path(u.path).parent).st_nlink == 0
+    except OSError:
+        return False
 
 
 def _pid_of(activity: Activity) -> int | None:

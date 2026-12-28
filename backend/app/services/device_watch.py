@@ -133,7 +133,7 @@ def _survey_cameras() -> tuple[set[str], set[str]]:
 
 @dataclass(frozen=True)
 class Alert:
-    kind: str        # "robot" | "camera" | "usb"
+    kind: str        # "robot" | "camera" | "usb" | "gateway"
     ident: str       # iface 또는 cam_id
     name: str        # 사람이 알아볼 이름 (별칭·역할)
     reason: str      # "device_gone" | "daemon_down"
@@ -188,6 +188,31 @@ def _usb_stuck(text: str) -> Alert:
     return Alert("usb", "kernel", "USB", "kernel_stuck", text)
 
 
+# ── 게이트웨이 자신의 고장 — 장치도 케이블도 데몬도 아니다 ──
+# .117 에서 두 번 겪었다(2026-12-08 버스, 12-15 GPU). 화면에는 장치가 사라진 것으로만 보여 케이블을 의심했고,
+# [게이트웨이 재시작]은 컨테이너를 그대로 두므로 눌러도 안 풀렸다.
+
+def _bus_down(stale_mount: bool) -> Alert:
+    if stale_mount:
+        return Alert("gateway", "bus", "Redis", "bus_stale",
+                     "Redis 연결이 끊겼습니다. 로봇팔·카메라가 안 보이고 비상 정지로 팔의 힘을 끊을 수 없습니다. "
+                     "장치나 케이블 고장이 아닙니다 — 호스트의 Redis 가 다시 시작됐는데 컨테이너가 옛 연결을 쥐고 있습니다. "
+                     "호스트에서 컨테이너를 다시 띄우세요: docker restart piper-web-backend")
+    return Alert("gateway", "bus", "Redis", "bus_down",
+                 "Redis 가 응답하지 않습니다. 로봇팔·카메라가 안 보이고 비상 정지로 팔의 힘을 끊을 수 없습니다. "
+                 "장치나 케이블 고장이 아닙니다 — 게이트웨이 기계에서 Redis 가 떠 있는지 확인하세요 (Linux: systemctl status redis-server)")
+
+
+def _gpu_down(kind: str, detail: str) -> Alert:
+    if kind == "lost":
+        return Alert("gateway", "gpu", "GPU", "gpu_lost",
+                     "컨테이너가 GPU 를 잃었습니다. 추론·학습·검출을 새로 시작하면 실패합니다. "
+                     "GPU 고장이 아닙니다 — 하던 작업을 끝내고 호스트에서 컨테이너를 다시 띄우세요: "
+                     "docker restart piper-web-backend")
+    return Alert("gateway", "gpu", "GPU", "gpu_error",
+                 f"GPU 를 쓸 수 없습니다. 추론·학습·검출을 새로 시작하면 실패합니다. nvidia-smi 의 답: {detail}")
+
+
 def _daemon_down(kind: str, daemon: str) -> Alert:
     what = "로봇팔" if kind == "robot" else "카메라"
     return Alert(kind, f"daemon:{daemon}", daemon, "daemon_down",
@@ -202,6 +227,7 @@ class DeviceWatch:
 
     _seen: set[tuple[str, str]] = field(default_factory=set)
     _alerts: list[Alert] = field(default_factory=list)
+    _bus_fails: int = 0
 
     def alerts(self) -> list[dict]:
         return [a.to_dict() for a in self._alerts]
@@ -288,7 +314,16 @@ class DeviceWatch:
     # ── 무엇이 사라졌나 ──
 
     def _collect(self) -> list[Alert]:
-        out: list[Alert] = []
+        out: list[Alert] = self._gpu()
+        # ⚠ **버스가 끊겼으면 아래를 안 본다.** 데몬의 생존 표시도 버스에 있어서, 멀쩡한 데몬이 전부
+        #   "응답하지 않습니다" 로 나온다 — 원인은 하나인데 엉뚱한 경보가 셋 뜬다.
+        from app.services import estop_bridge as eb
+
+        if not eb.estop_bridge.probe():
+            self._bus_fails += 1
+            # 한 번은 흘려보낸다 — Redis 가 다시 뜨는 1초를 고장이라 하지 않는다
+            return list(self._alerts) if self._bus_fails < 2 else [_bus_down(eb.bus_mount_is_stale()), *out]
+        self._bus_fails = 0
         # USB 가 커널에서 멈췄으면 **먼저** 말한다 — 아래 경보들은 그 증상이다.
         out += self._usb()
         out += self._robots()
@@ -303,6 +338,12 @@ class DeviceWatch:
         except Exception as exc:
             logger.debug("조명 경보 합류 실패: %s", exc)
         return out
+
+    def _gpu(self) -> list[Alert]:
+        from app.services import resources
+
+        fault = resources.gpu_fault()
+        return [_gpu_down(*fault)] if fault else []
 
     # 이 간격보다 자주 안 묻는다. robotd 의 RPC 는 한 줄로 직렬이라(팔 제어와 같은 길) 매 틱
     # 부르면 그 길을 쓸데없이 점유한다. 연속 관찰이 목적이라 4초 간격이면 충분하다.

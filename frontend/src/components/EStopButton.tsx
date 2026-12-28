@@ -1,17 +1,22 @@
-import { useEffect, useCallback, useRef } from 'react'
+import { useEffect, useCallback, useRef, useState } from 'react'
 import { api } from '../services/api'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { useT } from '../i18n'
+import EStopFailure from './EStopFailure'
 
 export default function EStopButton() {
   const t = useT()
+  const [failed, setFailed] = useState<string | null>(null)
+  // ⚠ **못 멈췄으면 말한다.** 예전에는 실패를 삼켜서, 버스가 끊겨 팔의 힘이 안 끊겼는데도 눌린 것처럼 보였다.
+  //   알림함(`SystemMessages`)을 안 쓰는 이유: 이 버튼은 `Layout` 밖(조작판 창)에도 있고, 토스트는 2초면 사라진다.
   const triggerEstop = useCallback(async () => {
     try {
-      await api.post('/estop/trigger')
+      const r = await api.post<{ torque_off: boolean; error: string | null }>('/estop/trigger', undefined, { timeoutMs: 8000 })
+      setFailed(r.torque_off ? null : r.error)
     } catch {
-      // 네트워크 에러여도 최선을 다해 시도
+      setFailed(t('비상 정지가 됐는지 확인하지 못했습니다 — 게이트웨이가 답하지 않습니다. 위험하면 팔을 받치고 전원을 직접 끄세요.'))
     }
-  }, [])
+  }, [t])
 
   // Escape 키로 E-stop 트리거
   useEffect(() => {
@@ -89,6 +94,8 @@ export default function EStopButton() {
   //
   //   상태바는 `shrink-0` 인 `header` 라 어느 페이지에서도 스크롤과 무관하게 보인다.
   return (
+    <>
+    {failed && <EStopFailure text={failed} onClose={() => setFailed(null)} />}
     <button
       onClick={triggerEstop}
       className="shrink-0 h-9 px-4 rounded-md bg-red-600 hover:bg-red-500 active:bg-red-700 text-white font-bold text-xs tracking-wide shadow-md shadow-red-900/40 transition-colors select-none"
@@ -96,5 +103,6 @@ export default function EStopButton() {
     >
       E-STOP
     </button>
+    </>
   )
 }

@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { api } from '../services/api'
 import type { DeviceAlert } from '../types/ws'
@@ -6,7 +6,7 @@ import { useSystemMessage } from './SystemMessages'
 import { useT } from '../i18n'
 
 /**
- * 장치 경보를 **시스템 메시지로 흘려보낸다.** 자기 UI 는 없다.
+ * 장치 경보를 **시스템 메시지로 흘려보낸다.** 자기 UI 는 하나뿐이다 — 게이트웨이 자신의 고장 띠.
  *
  * 예전에는 자기 배너를 `Layout` 안 문서 흐름에 그렸는데, 수집 페이지처럼 긴 화면에서는
  * 스크롤을 올려야 보였다 — 정작 그 경보가 필요한 순간에 안 보였다.
@@ -15,6 +15,10 @@ import { useT } from '../i18n'
  * ⚠ **문구는 백엔드가 만든다.** "장치가 빠졌다"와 "데몬이 내려갔다"와 "꽂혀 있는데
  * 발행이 멈췄다"를 가르는 판정이 거기 있다 — 화면이 문장을 조립하면 한쪽만 고쳐져
  * 어긋난다(`usb_warning` 과 같은 규칙).
+ *
+ * ⚠ **`gateway` 경보(버스 끊김·GPU 잃음)만 띠로 남긴다.** 토스트는 2초면 사라지는데, 이 고장은 장치가
+ * 통째로 안 보이고 비상 정지가 팔에 안 닿는 상태라 놓치면 안 된다. `Layout` 이 상태바 바로 아래(스크롤
+ * 밖)에 두므로 긴 페이지에서도 보인다.
  */
 
 const PREFIX = 'device:'
@@ -22,11 +26,14 @@ const PREFIX = 'device:'
 export default function DeviceAlerts() {
   const t = useT()
   const { notify, clear } = useSystemMessage()
+  const [gateway, setGateway] = useState<DeviceAlert[]>([])
 
   const apply = (alerts: DeviceAlert[]) => {
     // 사라진 경보는 걷어낸다 — 장치가 돌아왔는데 경고가 남으면 아무도 안 믿는다
     clear(PREFIX)
+    setGateway(alerts.filter((a) => a.kind === 'gateway'))
     for (const a of alerts) {
+      if (a.kind === 'gateway') continue
       notify({
         id: `${PREFIX}${a.id}`,
         // `daemon_down`·`stalled` 는 사람이 고칠 수 있는 것이라 경고,
@@ -57,5 +64,10 @@ export default function DeviceAlerts() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connected])
 
-  return null
+  if (gateway.length === 0) return null
+  return (
+    <div role="alert" className="shrink-0 space-y-1 border-b border-red-600 bg-red-950 px-4 py-2 text-sm text-red-100">
+      {gateway.map((a) => <p key={a.id} className="select-text break-words">⚠ {a.text}</p>)}
+    </div>
+  )
 }

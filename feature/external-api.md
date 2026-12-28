@@ -66,7 +66,7 @@
 | `POST` | `/api/ext/v1/vision/start` | detectord 기동 (`{"cams": {...}, "model", "conf"}`) |
 | `POST` | `/api/ext/v1/vision/stop` | detectord 정지 |
 | `POST` | `/api/ext/v1/heartbeat` | 데드맨 생존 신호 — **미션·직접 조종 중 의무** |
-| `POST` | `/api/ext/v1/estop` | 긴급 정지 |
+| `POST` | `/api/ext/v1/estop` | 긴급 정지. `torque_off=false` 면 프로세스만 멎고 **팔의 힘은 못 끊은 것**이다 — 이유는 `error` |
 | `GET` | `/api/ext/v1/diag/context` | 에이전트용 컨텍스트 꾸러미 — 버전·유닛·활동·E-stop·장치·경고 이상 저널·미션 저널 (markdown, `format=json`) — [agent-cli.md §4-4](agent-cli.md) |
 | `GET` | `/api/ext/v1/datasets` | 로컬 데이터셋 목록 — 이름·에피소드·프레임·fps·카메라·구운 사본·노트 (`features`·경로는 안 낸다) |
 | `GET` | `/api/ext/v1/datasets/{id}/episodes/{ep}` | 에피소드 요약 — 길이·task·페이즈 구간(이름)·노트. 분석 전이면 `phases: null` |

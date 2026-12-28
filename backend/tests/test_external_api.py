@@ -203,11 +203,11 @@ def test_heartbeat_reaches_bridge(client, authed, monkeypatch):
 
 def test_estop_reaches_bridge(client, authed, monkeypatch):
     async def fake_trigger():
-        return ["inference"]
+        return {"status": "stopped", "stopped": ["inference"], "torque_off": True, "error": None}
 
     monkeypatch.setattr(ext_mod.estop_bridge, "trigger_manual", fake_trigger)
     r = client.post("/api/ext/v1/estop", headers=AUTH)
-    assert r.status_code == 200 and r.json()["stopped"] == ["inference"]
+    assert r.status_code == 200 and r.json()["stopped"] == ["inference"] and r.json()["torque_off"] is True
 
 
 # ── 플러그인 직접 제어 (6단계) ──

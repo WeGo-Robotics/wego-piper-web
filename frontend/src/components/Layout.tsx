@@ -36,6 +36,9 @@ export default function Layout() {
     <AgentChatProvider>
     <div data-app-shell className="h-screen flex flex-col bg-neutral-900 text-neutral-100">
       <StatusBar />
+      {/* 장치 경보를 시스템 메시지로 흘려보낸다. 게이트웨이 자신의 고장만 여기 띠로 남는다 — 스크롤되는
+          본문 밖이라 긴 페이지에서도 보인다. */}
+      <DeviceAlerts />
       <div className="flex flex-1 min-h-0">
         <Sidebar collapsed={collapsed} onToggle={toggle} />
         {/* ⚠ 본문에 `max-w` 를 두지 않는다. 사이드바가 왼쪽을 먹은 뒤에도 가운데
@@ -46,10 +49,8 @@ export default function Layout() {
         {/* 우측 열 — 모달이 아니다. 본문을 가리지 않고 heartbeat 를 막지 않는다 (feature/agent-cli.md §4-6) */}
         <AgentChatDrawer />
       </div>
-      {/* 장치 경보를 시스템 메시지로 흘려보낸다 (자기 UI 없음).
-          ⚠ 문서 흐름에 배너를 두면 긴 페이지에서 스크롤을 올려야 보인다 —
+      {/* ⚠ 본문 흐름에 배너를 두면 긴 페이지에서 스크롤을 올려야 보인다 —
           수집 페이지에서 안 보인다는 지적이 그거였다. 호스트는 `fixed` 다. */}
-      <DeviceAlerts />
       <LoadAlerts />
       {/* 빌린 GPU 가 관리 밖에서 돌고 있다 — **돈이 나가는 상태**라 클라우드 페이지를
           열어야 보이면 늦는다. 여기에 두면 어느 페이지에 있든 알림함에 쌓인다. */}

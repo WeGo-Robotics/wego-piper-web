@@ -69,7 +69,8 @@ export const LOCAL_JOB_ID = 'local'
 /** 장치가 사라졌다/돌아왔다. 문구는 **백엔드가 만든다** — 화면이 문장을 조립하면
  *  한쪽만 고쳐져 어긋난다 (`usb_warning` 과 같은 규칙). */
 export type DeviceAlert = {
-  kind: 'robot' | 'camera' | 'usb'
+  /** `gateway` = 장치가 아니라 게이트웨이 자신(버스·GPU)의 고장 — 풀릴 때까지 띠로 남는다. */
+  kind: 'robot' | 'camera' | 'usb' | 'gateway'
   id: string
   name: string
   /** `device_gone` = 그 장치의 USB / `daemon_down` = 데몬이 내려갔다 /
@@ -77,6 +78,7 @@ export type DeviceAlert = {
    *  안 가르면 데몬이 죽었을 때 USB 를 확인하러 가게 만든다. */
   /** `kernel_stuck` = USB 가 커널 안에서 멈췄다 — 프로그램으로는 못 풀고 **재부팅**이다. */
   reason: 'device_gone' | 'daemon_down' | 'all_gone' | 'stalled' | 'kernel_stuck'
+    | 'bus_down' | 'bus_stale' | 'gpu_lost' | 'gpu_error'
   text: string
 }
 

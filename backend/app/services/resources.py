@@ -9,7 +9,9 @@
 자원 표시가 없는 것과 웹이 안 뜨는 것은 비교할 일이 아니다.
 """
 
+import errno
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -22,6 +24,34 @@ NVIDIA_SMI_TIMEOUT_S = 3.0
 
 _FIELDS = ("name", "utilization.gpu", "memory.used", "memory.total",
            "temperature.gpu", "driver_version")
+
+
+# 마지막 `gpus()` 가 본 고장. (종류, 원문) — `lost`(이 컨테이너만 권한을 잃음) | `error`(드라이버).
+# 한 번은 흘려보낸다: 두 번 이어질 때만 고장이다.
+_gpu_fault: tuple[str, str] | None = None
+_gpu_fails = 0
+
+
+def gpu_fault() -> tuple[str, str] | None:
+    """GPU 가 있어야 하는데 못 쓰는 상태인가. 새로 재지 않는다 — 샘플러(trends)가 4초마다 부르는 결과다."""
+    return _gpu_fault if _gpu_fails >= 2 else None
+
+
+def _note_gpu(returncode: int, output: str) -> None:
+    global _gpu_fault, _gpu_fails
+    if returncode == 0:
+        _gpu_fault, _gpu_fails = None, 0
+        return
+    # 호스트에서 `systemctl daemon-reload` 가 돌면(snapd 자동 갱신 등) 떠 있던 컨테이너가 GPU 장치 권한을
+    # 잃는다 — 노드는 보이는데 열면 EPERM 이다. ⚠ nvidia-smi 가 **이미 실패했을 때만** 연다.
+    lost = False
+    try:
+        os.close(os.open("/dev/nvidiactl", os.O_RDWR))
+    except OSError as e:
+        lost = e.errno == errno.EPERM
+    lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+    _gpu_fault = ("lost" if lost else "error", lines[0] if lines else f"nvidia-smi {returncode}")
+    _gpu_fails += 1
 
 
 def cuda_present() -> bool:
@@ -54,18 +84,21 @@ def mps_present() -> bool:
 def gpus() -> list[dict]:
     """GPU 목록. nvidia-smi 가 없거나 멈추면 **빈 목록**이다."""
     try:
-        out = subprocess.run(
+        r = subprocess.run(
             ["nvidia-smi", f"--query-gpu={','.join(_FIELDS)}",
              "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=NVIDIA_SMI_TIMEOUT_S).stdout
+            capture_output=True, text=True, timeout=NVIDIA_SMI_TIMEOUT_S)
     except FileNotFoundError:
         return []                      # GPU 없는 기계 — 정상이다
     except (subprocess.SubprocessError, OSError) as e:
         logger.warning("nvidia-smi 실패 (자원 표시만 빠진다): %s", e)
         return []
 
+    _note_gpu(r.returncode, r.stdout + r.stderr)
+    if r.returncode != 0:
+        return []
     rows = []
-    for line in out.strip().splitlines():
+    for line in r.stdout.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
         if len(parts) != len(_FIELDS):
             continue

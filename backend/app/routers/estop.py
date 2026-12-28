@@ -36,9 +36,8 @@ async def heartbeat(info: HeartbeatInfo | None = None):
 
 @router.post("/trigger")
 async def trigger():
-    """수동 E-stop."""
-    stopped = await estop_bridge.trigger_manual()
-    return {"status": "stopped", "stopped": stopped}
+    """수동 E-stop. ⚠ `torque_off=false` 면 프로세스는 멎었어도 **팔의 힘은 못 끊었다** — 이유는 `error`."""
+    return await estop_bridge.trigger_manual()
 
 
 @router.get("/status")
