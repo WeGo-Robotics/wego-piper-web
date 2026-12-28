@@ -360,6 +360,43 @@ def test_a_follower_that_goes_silent_gets_no_more_commands_this_session():
     assert len(arm._piper.joint_cmds) == 1
 
 
+def test_reading_behind_is_not_a_silent_arm(monkeypatch, caplog):
+    """낡은 까닭이 **우리 쪽 읽기 밀림**이면 조작을 끊지 않는다 (2026-12-28 실측: CPU 가 1초쯤 0.4GHz 로 떨어지면
+    읽기가 0.5초까지 밀려, 200Hz 로 보내고 있는 팔을 꺼진 것으로 봤다)."""
+    from piper_robot import publish
+    from piper_robot.publish import ArmBridge
+
+    arm = _fake_arm()
+    bridge = ArmBridge(arm)
+    monkeypatch.setattr(publish, "joint_feedback_arrives", lambda iface: True)     # 버스에는 오고 있다
+
+    arm.feedback_age = publish.FEEDBACK_STALE_S + 0.1
+    bridge._send(dict(HOME))
+    bridge._send(dict(HOME))
+    assert len(arm._piper.joint_cmds) == 2, "살아 있는 팔의 조작을 끊었다"
+    assert sum("밀렸습니다" in r.message for r in caplog.records) == 1, "명령마다 같은 줄이 쌓인다"
+
+    arm.feedback_age = publish.READ_LAG_MAX_S + 0.1        # 이만큼 낡은 자세로는 검사가 안 된다 — 그동안만 쉰다
+    bridge._send(dict(HOME))
+    assert len(arm._piper.joint_cmds) == 2
+    arm.feedback_age = 0.0
+    bridge._send(dict(HOME))
+    assert len(arm._piper.joint_cmds) == 3, "따라잡았는데 이어 가지 않는다"
+
+    monkeypatch.setattr(publish, "joint_feedback_arrives", lambda iface: False)    # 이번에는 정말 꺼졌다
+    arm.feedback_age = publish.FEEDBACK_STALE_S + 0.1
+    bridge._send(dict(HOME))
+    arm.feedback_age = 0.0
+    bridge._send(dict(HOME))
+    assert len(arm._piper.joint_cmds) == 3
+
+
+def test_a_bus_we_cannot_hear_counts_as_silent():
+    from piper_robot.can import joint_feedback_arrives
+
+    assert joint_feedback_arrives("can_none", 0.01) is False
+
+
 def test_only_a_new_consumer_clears_the_silence():
     """풀리는 곳은 소비자가 새로 붙는 순간 하나다 — 조작을 다시 시작해야 한다."""
     import ast

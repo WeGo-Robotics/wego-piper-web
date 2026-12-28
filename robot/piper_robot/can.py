@@ -258,6 +258,27 @@ def sniff_can_ids(iface: str, duration: float = 1.2) -> dict:
     return sniff_result(iface, ids)
 
 
+def joint_feedback_arrives(iface: str, timeout_s: float = 0.05) -> bool:
+    """**지금** 이 버스에 관절 피드백(0x2A5)이 들어오고 있는가. 새 소켓으로 직접 듣는다.
+
+    SDK 가 들고 있는 피드백이 낡은 까닭은 둘이고 겉으로는 똑같다 — 팔이 조용해졌거나, **우리가 읽기를 밀렸거나.**
+    새 소켓에는 붙은 뒤에 온 프레임만 들어오므로 밀린 것과 섞이지 않는다. 살아 있는 팔이면 5ms 안에 돌아온다(200Hz).
+
+    못 들으면(소켓이 없는 macOS 포함) False — 팔이 조용한 것으로 보고 멈추는 쪽이 안전하다.
+    """
+    import socket
+    import struct
+
+    try:
+        with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as s:
+            s.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER, struct.pack("=II", 0x2A5, 0x7FF))
+            s.bind((iface,))
+            s.settimeout(timeout_s)
+            return len(s.recv(16)) == 16
+    except (OSError, AttributeError):
+        return False
+
+
 def id_group(cid: int) -> str:
     """PIPER CAN ID 의 무리 — `sniff_can_ids` 의 규약."""
     if 0x2A1 <= cid <= 0x2A8:
