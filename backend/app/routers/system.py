@@ -313,9 +313,32 @@ async def control_service(body: ControlRequest):
     return {"status": body.action, "name": body.name}
 
 
+@router.get("/restart")
+async def restart_state():
+    """재시작이 끝났나, 끝난 뒤 멀쩡한가 — 화면이 누르기 전과 뒤에 부른다.
+
+    `started` 가 바뀌었으면 새로 뜬 것이다(pid 로는 모른다 — 컨테이너에서는 늘 1 이다). `gpu` 는 4초마다 도는
+    샘플러의 결과라 막 떴을 때는 `unknown` 이다."""
+    from app.services import resources as res
+    from app.services.estop_bridge import estop_bridge
+
+    return {"started": units.gateway_status()["since"], "mode": units.restart_mode(),
+            "bus": await asyncio.to_thread(estop_bridge.probe), "gpu": res.gpu_state()}
+
+
+def _dies_with_the_container() -> list[str]:
+    """컨테이너가 다시 뜨면 같이 꺼지는 활동의 이름. 컨테이너 배포에서는 학습·플러그인도 이 안의 자식이다."""
+    from app.services import exclusivity as ex
+    from app.services.training import train_manager
+
+    # 원격 학습은 다른 기계에서 돌고 다시 뜬 뒤 재부착된다 — 몇 시간짜리라 막으면 고칠 길이 없다
+    return [ex.LABELS.get(a, a.value) for a in ex.running()
+            if not (a is Activity.TRAINING and not train_manager.uses_local_gpu)]
+
+
 @router.post("/restart")
 async def restart_gateway():
-    """게이트웨이(이 프로세스)를 다시 띄운다.
+    """게이트웨이(이 프로세스)를 다시 띄운다. 컨테이너 배포에서는 **컨테이너째** 다시 뜬다 (`units.restart_mode`).
 
     ⚠ **응답을 보낸 뒤에** 자신을 갈아탄다. 먼저 죽으면 브라우저는 "요청 실패"만
     보고, 재시작이 된 건지 터진 건지 알 수 없다.
@@ -324,18 +347,26 @@ async def restart_gateway():
     그대로** 다시 실행한다. 새로 뜨는 것이 아니라 이 프로세스가 갈아입는 것이다.
     """
     require_idle(Activity.CAMERA_ACCESS)
+    mode = units.restart_mode()
+    if mode == "container" and (busy := _dies_with_the_container()):
+        raise HTTPException(409, f"{', '.join(busy)} 중에는 게이트웨이를 재시작할 수 없습니다 — 같이 꺼집니다. 끝내고 다시 누르세요")
     argv = units.respawn_argv()
-    if not argv:
+    if mode is None:
         raise HTTPException(400, "이 방식으로는 스스로 재시작할 수 없습니다")
 
     async def _respawn():
         # 응답이 소켓을 빠져나갈 틈을 준다. 짧게 — 사용자는 기다리고 있다.
         await asyncio.sleep(0.5)
-        logger.warning("게이트웨이 재시작: execv %s", argv)
-        try:
-            os.execv(argv[0], argv)
-        except Exception as exc:               # pragma: no cover - 되돌아올 수 없다
-            logger.error("재시작 실패 — 이 프로세스는 그대로 돕니다: %s", exc)
+        if mode == "container":
+            logger.warning("게이트웨이 재시작: 스스로 꺼집니다 — 도커가 컨테이너를 다시 띄웁니다")
+            # 정상 종료를 기다리지 않는다 — uvicorn 은 열린 영상 스트림이 끊길 때까지 90초도 기다린다
+            os._exit(0)
+        else:
+            logger.warning("게이트웨이 재시작: execv %s", argv)
+            try:
+                os.execv(argv[0], argv)
+            except Exception as exc:           # pragma: no cover - 되돌아올 수 없다
+                logger.error("재시작 실패 — 이 프로세스는 그대로 돕니다: %s", exc)
 
     asyncio.create_task(_respawn())
-    return {"status": "restarting", "pid": os.getpid()}
+    return {"status": "restarting", "pid": os.getpid(), "mode": mode}

@@ -143,6 +143,18 @@ def test_a_bus_that_is_simply_down_does_not_blame_the_container(watch):
     assert new[0].reason == "bus_down" and "docker" not in new[0].text
 
 
+def test_a_changed_cause_is_announced_again(watch):
+    """화면은 전이에서만 새 목록을 받는다 — 이유만 바뀐 것을 안 알리면 [게이트웨이 재시작] 버튼이 안 달린다."""
+    w, state = watch
+    state["bus"] = False
+    w.check()
+    w.check()
+    state["stale"] = True
+    new, gone = w.check()
+    assert [a.reason for a in new] == ["bus_stale"] and gone == []
+    assert w.check() == ([], [])
+
+
 def test_gpu_fault_becomes_an_alert(watch):
     w, state = watch
     state["gpu"] = ("lost", "Failed to initialize NVML: Unknown Error")

@@ -138,10 +138,11 @@ class Alert:
     name: str        # 사람이 알아볼 이름 (별칭·역할)
     reason: str      # "device_gone" | "daemon_down"
     text: str
+    action: str | None = None   # "restart_gateway" — 화면이 그 버튼을 경보 옆에 단다
 
     def to_dict(self) -> dict:
         return {"kind": self.kind, "id": self.ident, "name": self.name,
-                "reason": self.reason, "text": self.text}
+                "reason": self.reason, "text": self.text, "action": self.action}
 
 
 def _device_gone(kind: str, ident: str, name: str) -> Alert:
@@ -189,10 +190,20 @@ def _usb_stuck(text: str) -> Alert:
 
 
 # ── 게이트웨이 자신의 고장 — 장치도 케이블도 데몬도 아니다 ──
-# .117 에서 두 번 겪었다(2026-12-08 버스, 12-15 GPU). 화면에는 장치가 사라진 것으로만 보여 케이블을 의심했고,
-# [게이트웨이 재시작]은 컨테이너를 그대로 두므로 눌러도 안 풀렸다.
+# .117 에서 두 번 겪었다(2026-12-08 버스, 12-15 GPU). 화면에는 장치가 사라진 것으로만 보여 케이블을 의심했다.
+# 둘 다 컨테이너가 새로 떠야 풀린다. 옛 compose 로 뜬 컨테이너는 스스로 못 하므로 명령을 알려 준다.
+
+def _restart_fixes_it() -> bool:
+    from app.services import units
+
+    return units.restart_mode() == "container"
+
 
 def _bus_down(stale_mount: bool) -> Alert:
+    if stale_mount and _restart_fixes_it():
+        return Alert("gateway", "bus", "Redis", "bus_stale",
+                     "Redis 연결이 끊겼습니다. 로봇팔·카메라가 안 보이고 비상 정지로 팔의 힘을 끊을 수 없습니다. "
+                     "장치나 케이블 고장이 아닙니다 — 게이트웨이를 재시작하면 풀립니다.", "restart_gateway")
     if stale_mount:
         return Alert("gateway", "bus", "Redis", "bus_stale",
                      "Redis 연결이 끊겼습니다. 로봇팔·카메라가 안 보이고 비상 정지로 팔의 힘을 끊을 수 없습니다. "
@@ -204,6 +215,10 @@ def _bus_down(stale_mount: bool) -> Alert:
 
 
 def _gpu_down(kind: str, detail: str) -> Alert:
+    if kind == "lost" and _restart_fixes_it():
+        return Alert("gateway", "gpu", "GPU", "gpu_lost",
+                     "컨테이너가 GPU 를 잃었습니다. 추론·학습·검출을 새로 시작하면 실패합니다. "
+                     "GPU 고장이 아닙니다 — 하던 작업을 끝내고 게이트웨이를 재시작하면 풀립니다.", "restart_gateway")
     if kind == "lost":
         return Alert("gateway", "gpu", "GPU", "gpu_lost",
                      "컨테이너가 GPU 를 잃었습니다. 추론·학습·검출을 새로 시작하면 실패합니다. "
@@ -285,7 +300,9 @@ class DeviceWatch:
         # 누를 때만 갱신됐기 때문이다. 여기가 이미 알고 있으니 여기서 내린다.
         self._apply_to_managers(found)
         keys = {(a.kind, a.ident) for a in found}
-        new = [a for a in found if (a.kind, a.ident) not in self._seen]
+        # 이유가 바뀌어도 새로 알린다 — 할 일이 달라진다(Redis 를 살린다 → 게이트웨이를 재시작한다)
+        before = {(a.kind, a.ident): a.reason for a in self._alerts}
+        new = [a for a in found if before.get((a.kind, a.ident)) != a.reason]
         gone = [a for a in self._alerts if (a.kind, a.ident) not in keys]
         self._seen, self._alerts = keys, found
         return new, gone

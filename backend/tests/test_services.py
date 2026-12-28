@@ -111,10 +111,11 @@ def test_the_restart_dialog_does_not_block_the_event_loop():
 
     # ⚠ 주석을 걷어내고 본다 — **왜 안 쓰는지 적어둔 설명**이 이 검사에 걸리면
     #   안 된다 (이 저장소에서 두 번 났다).
-    src = (_SRC / "components" / "ServicesPanel.tsx").read_text()
-    assert "window.confirm" not in code_only(src)
-    assert "window.alert" not in code_only(src)
-    assert "await confirm(" in src
+    for path in (_SRC / "components" / "ServicesPanel.tsx", _SRC / "services" / "gatewayRestart.ts"):
+        src = path.read_text()
+        assert "window.confirm" not in code_only(src)
+        assert "window.alert" not in code_only(src)
+        assert "await confirm(" in src
 
 
 def test_the_settings_tabs_come_from_one_list():

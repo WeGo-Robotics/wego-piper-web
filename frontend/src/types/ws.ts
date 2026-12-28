@@ -80,6 +80,8 @@ export type DeviceAlert = {
   reason: 'device_gone' | 'daemon_down' | 'all_gone' | 'stalled' | 'kernel_stuck'
     | 'bus_down' | 'bus_stale' | 'gpu_lost' | 'gpu_error'
   text: string
+  /** 이 버튼을 누르면 풀린다 — 경보 옆에 단다. */
+  action?: 'restart_gateway' | null
 }
 
 export type DeviceAlertData = { alerts: DeviceAlert[]; added: DeviceAlert[]; cleared: DeviceAlert[] }

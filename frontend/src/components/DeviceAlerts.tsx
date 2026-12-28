@@ -4,6 +4,7 @@ import { api } from '../services/api'
 import type { DeviceAlert } from '../types/ws'
 import { useSystemMessage } from './SystemMessages'
 import { useT } from '../i18n'
+import { useGatewayRestart, useRestartPhase } from '../services/gatewayRestart'
 
 /**
  * 장치 경보를 **시스템 메시지로 흘려보낸다.** 자기 UI 는 하나뿐이다 — 게이트웨이 자신의 고장 띠.
@@ -27,6 +28,8 @@ export default function DeviceAlerts() {
   const t = useT()
   const { notify, clear } = useSystemMessage()
   const [gateway, setGateway] = useState<DeviceAlert[]>([])
+  const restart = useGatewayRestart()
+  const restarting = useRestartPhase().kind === 'busy'
 
   const apply = (alerts: DeviceAlert[]) => {
     // 사라진 경보는 걷어낸다 — 장치가 돌아왔는데 경고가 남으면 아무도 안 믿는다
@@ -64,10 +67,20 @@ export default function DeviceAlerts() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connected])
 
-  if (gateway.length === 0) return null
+  // 재시작하는 동안은 접는다 — 이미 손을 쓴 고장이고, 지금은 진행 띠를 봐야 한다
+  if (gateway.length === 0 || restarting) return null
   return (
     <div role="alert" className="shrink-0 space-y-1 border-b border-red-600 bg-red-950 px-4 py-2 text-sm text-red-100">
-      {gateway.map((a) => <p key={a.id} className="select-text break-words">⚠ {a.text}</p>)}
+      {gateway.map((a) => (
+        <div key={a.id} className="flex items-start gap-3">
+          <p className="min-w-0 flex-1 select-text break-words">⚠ {a.text}</p>
+          {a.action === 'restart_gateway' && (
+            <button onClick={restart} className="shrink-0 rounded bg-red-700 px-3 py-1 text-xs text-white hover:bg-red-600">
+              {t('게이트웨이 재시작')}
+            </button>
+          )}
+        </div>
+      ))}
     </div>
   )
 }

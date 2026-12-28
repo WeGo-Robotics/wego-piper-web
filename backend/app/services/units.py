@@ -328,8 +328,21 @@ def gateway_status() -> dict:
         "code_mtime": code or None,
         "stale": bool(started and code and code > started + _GRACE_S),
         "age_s": round(time.time() - started) if started else None,
-        "restartable": _can_self_restart(),
+        "restartable": restart_mode() is not None,
+        "restart_mode": restart_mode(),
     }
+
+
+def restart_mode() -> str | None:
+    """[게이트웨이 재시작]이 무엇을 하나. `container` | `exec` | None(못 한다).
+
+    `container` — 스스로 꺼지고 도커가 컨테이너를 다시 띄운다. 끊긴 버스 소켓(옛 `/run/redis`)과 잃은 GPU 권한은
+    컨테이너에 붙은 것이라 프로세스만 갈아입어서는(`exec`) 안 풀린다 — .117 에서 두 번 겪었다.
+    ⚠ 되살려 줄 사람이 있다는 것은 안에서 알 수 없다. compose 가 `restart:` 옆에 적어 준 약속만 믿는다 —
+    `/.dockerenv` 로 짐작하면 재시작 정책 없이 띄운 컨테이너가 꺼진 채로 남는다."""
+    if os.environ.get("PIPER_GATEWAY_RESPAWN") == "container":
+        return "container"
+    return "exec" if _can_self_restart() else None
 
 
 def respawn_argv() -> list[str] | None:

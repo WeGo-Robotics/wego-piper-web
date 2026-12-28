@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useSystemMessage } from './SystemMessages'
 import { api } from '../services/api'
+import { useGatewayRestart, useRestartPhase } from '../services/gatewayRestart'
 import { useT, tr, msg } from '../i18n'
 
 /**
@@ -101,22 +102,10 @@ export default function ServicesPanel({ onShowLog }: { onShowLog?: (unit: string
     } finally { setBusy(null) }
   }
 
-  const restartGateway = async () => {
-    // ⚠ `window.confirm` 을 쓰지 않는다 — 이벤트 루프를 막아 E-stop heartbeat 가
-    //   끊긴다. 논블로킹 모달이다.
-    const yes = await confirm(
-      t('게이트웨이를 재시작합니다.\n\n몇 초 동안 화면이 끊기고, 그동안 들어온 요청은 실패합니다.\n돌고 있는 학습·정책서버는 별도 유닛이라 영향받지 않습니다.'))
-    if (!yes) return
-    setBusy('gateway')
-    try {
-      await api.post('/system/restart', {})
-      notify({ level: 'warn', source: t('서비스'),
-        text: t('게이트웨이를 재시작하는 중입니다 — 잠시 뒤 새로고침하세요.') })
-    } catch (e) {
-      notify({ level: 'error', source: t('서비스'),
-        text: e instanceof Error ? e.message : t('재시작 실패') })
-    } finally { setBusy(null) }
-  }
+  const restartGateway = useGatewayRestart()
+  const restart = useRestartPhase()
+  // 새로 뜬 뒤에는 기동 시각·"코드가 더 새것" 이 바뀐다
+  useEffect(() => { if (restart.kind === 'ok' || restart.kind === 'failed') refresh() }, [restart.kind, refresh])
 
   const staleCount = units.filter((u) => u.stale).length + (gateway?.stale ? 1 : 0)
   const noUnitd = units.length > 0 && units.every((u) => !u.controllable)
@@ -165,7 +154,7 @@ export default function ServicesPanel({ onShowLog }: { onShowLog?: (unit: string
           <Row
             name={t('게이트웨이 (웹 서버)')} active stale={gateway.stale}
             detail={t('pid {pid} · {age} 전 기동', { pid: gateway.pid, age: age(gateway.age_s) })}
-            busy={busy === 'gateway'}
+            busy={restart.kind === 'busy'}
             restartDisabled={!gateway.restartable}
             onRestart={restartGateway}
           />

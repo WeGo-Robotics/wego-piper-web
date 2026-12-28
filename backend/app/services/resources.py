@@ -30,6 +30,13 @@ _FIELDS = ("name", "utilization.gpu", "memory.used", "memory.total",
 # 한 번은 흘려보낸다: 두 번 이어질 때만 고장이다.
 _gpu_fault: tuple[str, str] | None = None
 _gpu_fails = 0
+_gpu_last = "unknown"      # ok | none(nvidia-smi 가 없는 기계) | unknown(아직 안 쟀거나 답이 없다)
+
+
+def gpu_state() -> str:
+    """`ok | none | lost | error | unknown`. `gpu_fault()` 처럼 새로 재지 않는다."""
+    fault = gpu_fault()
+    return fault[0] if fault else _gpu_last
 
 
 def gpu_fault() -> tuple[str, str] | None:
@@ -38,10 +45,11 @@ def gpu_fault() -> tuple[str, str] | None:
 
 
 def _note_gpu(returncode: int, output: str) -> None:
-    global _gpu_fault, _gpu_fails
+    global _gpu_fault, _gpu_fails, _gpu_last
     if returncode == 0:
-        _gpu_fault, _gpu_fails = None, 0
+        _gpu_fault, _gpu_fails, _gpu_last = None, 0, "ok"
         return
+    _gpu_last = "unknown"      # 한 번 실패 — 다음 견본이 가른다
     # 호스트에서 `systemctl daemon-reload` 가 돌면(snapd 자동 갱신 등) 떠 있던 컨테이너가 GPU 장치 권한을
     # 잃는다 — 노드는 보이는데 열면 EPERM 이다. ⚠ nvidia-smi 가 **이미 실패했을 때만** 연다.
     lost = False
@@ -83,15 +91,18 @@ def mps_present() -> bool:
 
 def gpus() -> list[dict]:
     """GPU 목록. nvidia-smi 가 없거나 멈추면 **빈 목록**이다."""
+    global _gpu_last
     try:
         r = subprocess.run(
             ["nvidia-smi", f"--query-gpu={','.join(_FIELDS)}",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=NVIDIA_SMI_TIMEOUT_S)
     except FileNotFoundError:
+        _gpu_last = "none"
         return []                      # GPU 없는 기계 — 정상이다
     except (subprocess.SubprocessError, OSError) as e:
         logger.warning("nvidia-smi 실패 (자원 표시만 빠진다): %s", e)
+        _gpu_last = "unknown"
         return []
 
     _note_gpu(r.returncode, r.stdout + r.stderr)

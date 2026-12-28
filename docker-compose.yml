@@ -67,6 +67,10 @@ services:
       - PIPER_REDIS_URL=unix:///run/redis/redis-server.sock?db=0
       - PIPER_LOCAL_PYTHON=/opt/venv/bin/python
       - PIPER_GRPC_PYTHON=/opt/venv/bin/python
+      # ⚠ **아래 `restart: unless-stopped` 와 한 묶음이다.** "꺼지면 도커가 다시 띄운다" 는 약속이고, 이걸 보고
+      # 화면의 [게이트웨이 재시작]이 스스로 꺼진다 — 컨테이너가 새로 떠야 끊긴 버스 소켓과 잃은 GPU 가 돌아온다.
+      # `restart` 를 빼려면 이 줄도 뺀다. 이것만 남으면 버튼을 누른 게이트웨이가 꺼진 채로 남는다.
+      - PIPER_GATEWAY_RESPAWN=container
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=all                        # compute+video (NVDEC/torchcodec)
     # GPU (nvidia-container-toolkit). 아래가 안 되면 `runtime: nvidia` 로 대체.

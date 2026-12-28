@@ -527,3 +527,18 @@ def test_camera_listing_does_not_block_the_event_loop_while_a_daemon_is_slow(mon
     ticks = asyncio.run(scenario())
     # 0.5초 동안 50ms 주기면 ~10 번. 루프가 막혔다면 0~1 번이다.
     assert ticks >= 5, f"느린 데몬이 이벤트 루프를 막았다 (heartbeat {ticks}회)"
+
+
+def test_a_camera_the_daemon_still_publishes_comes_back_connected(tmp_path, monkeypatch):
+    """게이트웨이만 다시 떴다 — 데몬은 계속 발행 중인데 "연결 안 됨" 으로 보여 사람이 [연결]을 다시 눌렀다."""
+    from app.services import camera_manager as CM
+
+    _session(monkeypatch, tmp_path)
+    _mgr(_registered("rs:1:color", "D435 Color", "top"), _registered("rs:2:color", "D405 Color", "hand")).save_session()
+    m = CameraManager()
+    live, closed = _cam("rs:1:color", "D435 Color"), _cam("rs:2:color", "D405 Color")
+    _scan_returns(monkeypatch, m, live, closed)
+    monkeypatch.setattr(CM, "_is_fresh", lambda cid: cid == "rs:1:color")
+    monkeypatch.setattr(CameraInfo, "connect", lambda *a, **k: pytest.fail("기동하면서 장치를 열었다"))
+    assert m.restore_session() is True
+    assert live.connected is True and closed.connected is False

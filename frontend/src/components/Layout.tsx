@@ -3,6 +3,7 @@ import { Outlet } from 'react-router-dom'
 import AgentChatDrawer, { AgentChatProvider } from './AgentChatDrawer'
 import CloudOrphanAlerts from './CloudOrphanAlerts'
 import DeviceAlerts from './DeviceAlerts'
+import GatewayRestartStatus from './GatewayRestartStatus'
 import LoadAlerts from './LoadAlerts'
 import Sidebar from './Sidebar'
 import StatusBar from './StatusBar'
@@ -39,6 +40,7 @@ export default function Layout() {
       {/* 장치 경보를 시스템 메시지로 흘려보낸다. 게이트웨이 자신의 고장만 여기 띠로 남는다 — 스크롤되는
           본문 밖이라 긴 페이지에서도 보인다. */}
       <DeviceAlerts />
+      <GatewayRestartStatus />
       <div className="flex flex-1 min-h-0">
         <Sidebar collapsed={collapsed} onToggle={toggle} />
         {/* ⚠ 본문에 `max-w` 를 두지 않는다. 사이드바가 왼쪽을 먹은 뒤에도 가운데

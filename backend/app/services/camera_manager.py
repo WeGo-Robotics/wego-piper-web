@@ -1018,8 +1018,13 @@ class CameraManager:
         # 재시작하면 데몬은 카메라를 쥔 채 옛(규칙) 이름으로 발행 중이고, 이쪽은 방금 복원한
         # 새 이름을 찾는다. 알리면 발행 중인 세그먼트가 그 이름으로 옮겨진다. 데몬이 없거나
         # 옛 코드면 규칙 이름 그대로 두고 넘어간다(연결 때 다시 시도한다).
+        #
+        # 데몬이 아직 발행 중이면 **열려 있는 것이다.** 안 적으면 게이트웨이를 재시작할 때마다 멀쩡히 도는 카메라가
+        # "연결 안 됨" 으로 보여 사람이 [연결]을 다시 눌렀다. 장치는 건드리지 않는다 — 세그먼트만 본다.
         for cam, _ in pairs:
             cam.push_stream()
+            if _is_fresh(cam.id):
+                cam.connected = True
 
         logger.info("Camera session restored: %d/%d cameras", restored, len(data))
         return restored > 0
