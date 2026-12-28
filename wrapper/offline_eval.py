@@ -34,6 +34,7 @@ from pathlib import Path
 
 import numpy as np
 
+from constant_state import hold_constant_state
 from policy_registry import policy_imports
 
 
@@ -78,6 +79,7 @@ def load_policy(checkpoint: str, device: str):
         preprocessor_overrides={"device_processor": {"device": device}},
         postprocessor_overrides={"device_processor": {"device": "cpu"}},
     )
+    hold_constant_state(pre, _log)
     return ptype, policy, pre, post
 
 

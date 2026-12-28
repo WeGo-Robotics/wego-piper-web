@@ -35,6 +35,8 @@ from lerobot.async_inference.helpers import RemotePolicyConfig
 from lerobot.policies.factory import get_policy_class, make_pre_post_processors
 from lerobot.transport import services_pb2
 
+from constant_state import hold_constant_state
+
 
 class CachedPolicyServer(PolicyServer):
     """모델이 변경되지 않으면 재로딩을 건너뛰는 PolicyServer."""
@@ -95,6 +97,7 @@ class CachedPolicyServer(PolicyServer):
             },
             postprocessor_overrides={"device_processor": device_override},
         )
+        hold_constant_state(self.preprocessor, self.logger.warning)
         elapsed = time.perf_counter() - start
 
         self._loaded_path = policy_specs.pretrained_name_or_path

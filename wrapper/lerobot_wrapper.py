@@ -49,6 +49,7 @@ from typing import Any
 
 import numpy as np
 from piper_bus.client import Bus
+from constant_state import hold_constant_state
 from policy_registry import policy_imports
 
 # root logger에 stdout handler만 설정 (중복 방지)
@@ -350,6 +351,8 @@ def _load_policy(name: str, policy_path: str, device_name: str, use_amp: bool) -
         logger.info("Preprocessor/Postprocessor loaded via make_pre_post_processors")
     except Exception as e:
         logger.warning("Failed to load pre/post processors: %s (falling back to manual)", e)
+    if preprocessor is not None:
+        hold_constant_state(preprocessor, logger.warning)
 
     # preprocessor의 rename_map 추출 (fallback용)
     rename_map = {}
