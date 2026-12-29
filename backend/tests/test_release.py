@@ -829,8 +829,60 @@ def test_the_tool_can_write_the_rule_for_this_machine():
     """
     tool = (REPO / "deploy" / "udev" / "list-can-adapters.py").read_text()
     assert "--write-rule" in tool, "규칙 생성 기능이 없다"
-    assert "can_arm" in tool, "역할을 임의로 정하고 있다"
     assert "--watch" in tool, "어느 팔인지 확인할 방법을 안 가리킨다"
+
+
+def _can_tool(monkeypatch, tmp_path, adapters):
+    """`adapters` = {USB 자리: (시리얼, 지금 이름)} 인 기계에서 규칙 도구를 돌릴 준비."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "list_can_adapters", REPO / "deploy" / "udev" / "list-can-adapters.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for usb, (serial, _iface) in adapters.items():
+        d = tmp_path / usb
+        d.mkdir()
+        for name, text in (("idVendor", "1d50"), ("idProduct", "606f"), ("serial", serial)):
+            (d / name).write_text(text + "\n")
+    monkeypatch.setattr(mod, "USB", tmp_path)
+    return mod
+
+
+def test_the_can_rule_keeps_the_names_arms_are_registered_under(monkeypatch, tmp_path):
+    """⚠ 예전엔 `can_arm1` 을 지어냈다 — 등록·행정이 이름을 키로 쓰니 규칙을 까는 순간 전부 끊기고,
+    robotd 는 `canN` 만 자기 것으로 안다. (.117 에 깔기 전에 발견, 2026-12-29)"""
+    import re
+
+    mod = _can_tool(monkeypatch, tmp_path, {})
+    rows = [("1-2", "S2", "can2"), ("1-3", "S1", "can1"), ("1-4", "S9", "-"), ("1-5", "S3", "pcan3")]
+    assert mod._names(rows) == ["can2", "can1", "can0", "can3"]
+
+    rules = [ln for ln in mod._rule_text(rows).splitlines() if ln and not ln.startswith("#")]
+    assert len(rules) == 4
+    for rule, serial, name in zip(rules, ("S2", "S1", "S9", "S3"), ("can2", "can1", "can0", "can3")):
+        assert f'ATTRS{{serial}}=="{serial}"' in rule
+        assert f'KERNEL!="{name}"' in rule, "이미 맞는 이름까지 건드린다"
+        # 곧장 바꾸면 서로 뒤바뀐 둘은 커널이 거부한다(File exists) — 임시 이름을 거친다
+        assert f'NAME="p{name}"' in rule and f"ip link set p{name} name {name} " in rule
+        assert not re.search(r"(?<!\$)\$[i(]", rule), "udev 가 셸 변수를 자기 치환으로 읽는다"
+
+
+def test_the_can_rule_output_is_only_the_rule(monkeypatch, tmp_path, capsys):
+    """출력이 그대로 `sudo tee` 로 규칙 파일이 된다 — 어댑터 표가 섞이면 안 된다."""
+    mod = _can_tool(monkeypatch, tmp_path, {"1-2": ("AAA", ""), "1-3": ("BBB", "")})
+    monkeypatch.setattr("sys.argv", ["list-can-adapters.py", "--write-rule"])
+    assert mod.main() == 0
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln]
+    assert lines and all(ln.startswith(("#", "SUBSYSTEM==")) for ln in lines)
+
+
+def test_adapters_that_cannot_be_told_apart_get_no_rule(monkeypatch, tmp_path, capsys):
+    mod = _can_tool(monkeypatch, tmp_path, {"1-2": ("SAME", ""), "1-3": ("SAME", "")})
+    monkeypatch.setattr("sys.argv", ["list-can-adapters.py", "--write-rule"])
+    assert mod.main() == 1
+    out = capsys.readouterr()
+    assert out.out == "" and "시리얼" in out.err
 
 
 def test_apply_tells_you_to_make_the_rule_when_adapters_are_plugged_in():

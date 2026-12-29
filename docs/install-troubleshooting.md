@@ -200,13 +200,15 @@ python3 -c "import ensurepip" || sudo apt install python3-venv
 cd ~/piper-web-deploy/<버전>/udev
 python3 list-can-adapters.py --watch     # 팔을 움직여 어느 쪽이 어느 팔인지 확인
 python3 list-can-adapters.py --write-rule | sudo tee /etc/udev/rules.d/99-piper-can.rules
-sudo nano /etc/udev/rules.d/99-piper-can.rules   # can_arm1/2 → can_leader1/can_follower1
-sudo udevadm control --reload-rules              # 그 뒤 어댑터를 다시 꽂는다
+sudo udevadm control --reload-rules              # 다음에 꽂거나 켤 때부터 듣는다
 ```
 
-⚠ 이름(`can_arm1`)은 **임시다.** 어느 쪽이 어느 팔인지는 시리얼로도 펌웨어로도 알 수 없다 —
-움직여 본 사람만 안다. 그럴듯한 이름을 지어내는 것보다 임시 이름을 두고 고치게 하는 편이
-안전하다.
+규칙은 **지금 이름을 그대로** 어댑터 시리얼에 묶는다(`can0` 은 계속 `can0`) — 이미 등록한 팔의 설정이
+안 끊긴다. 그래서 만들기 전에 등록한 팔과 이름이 맞는지 `--watch` 로 본다. 이름이 뒤바뀐 채 만들었으면
+파일에서 두 줄의 시리얼을 서로 바꾼다.
+
+⚠ `pcan0` 처럼 `p` 가 붙은 이름이 남아 있으면 그 자리를 다른 어댑터가 쥐고 있는 것이다 — 규칙에 없는
+어댑터를 뽑고 다시 꽂는다. 반대 팔에 붙는 것보다 안 보이는 쪽을 고른 것이다.
 
 ## 10. GPU 하한 — 왜 드라이버를 올려도 안 되나
 
