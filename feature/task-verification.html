@@ -161,6 +161,13 @@ svg .onapple { font-size: 12px; font-weight: 700; fill: #fff; }
 .note p:first-child { margin-top: 0; } .note p:last-child { margin-bottom: 0; }
 
 /* 구현 순서 */
+.phases {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:8px;margin:16px 0}
+.phases div {border:1px solid var(--line);border-radius:var(--r);background:var(--card-bg);padding:12px;font-size:13px}
+.phases b {display:block;color:var(--pri);margin-bottom:5px}
+.fig .grid.two {grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.fig .grid svg {width:100%;min-width:0;align-self:center}
+.fig figcaption {font-weight:600;margin-bottom:12px}
+
 .road { list-style: none; padding: 0; margin: 14px 0; }
 .road li { position: relative; margin: 0; padding: 0 0 16px 40px; }
 .road li::before { content: attr(data-n); position: absolute; left: 0; top: 0; width: 26px; height: 26px; border-radius: 50%; border: 1.5px solid var(--line); background: var(--card-bg); font-family: var(--mono); font-size: 12px; font-weight: 600; display: grid; place-items: center; color: var(--mut); }
@@ -219,7 +226,7 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
 <body>
 
 <header>
-  <span class="badge">기획 초안 · 2026-12-27 · 구현 전</span>
+  <span class="badge">기획 초안 · 2026-12-30 · 구현 전</span>
   <h1>작업 검증과 오류 복구<small>사과가 밀렸을 때 팔은 무엇을 다시 확인해야 하나</small></h1>
   <p class="src">그림을 넣은 사본이다. 정본은 <a href="task-verification.md">task-verification.md</a> 이고, 둘이 다르면 정본이 맞다.</p>
   <div class="facts">
@@ -365,19 +372,23 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
 
 <figure class="fig">
   <div class="scroll">
-  <svg viewBox="0 0 720 372" role="img" aria-label="추론 래퍼·미션·카메라·팔 상태가 회차별 공유 상태로 모이고, 검증기가 비교해 근거와 권고를 기록한다. 시뮬 시험에서만 검증기의 판정이 미션 실행 관리자로 가서 카메라 재관측과 래퍼의 새 계획을 요청한다. 기존 가드와 중지 상태는 래퍼의 실행을 제한하고 개입 사실을 공유 상태에 남긴다.">
+  <svg viewBox="0 0 720 372" role="img" aria-label="조작·지시·공간·로봇 모듈이 공유 세계 모델에서 관측과 검증 결과를 주고받고, 검증기가 충돌을 조정해 근거와 권고를 기록한다. 시뮬 시험에서만 검증기의 판정이 미션 실행 관리자로 가서 카메라 재관측과 래퍼의 새 계획을 요청한다. 기존 가드와 중지 상태는 래퍼의 실행을 제한하고 개입 사실을 공유 상태에 남긴다.">
     <!-- 왼쪽: 출처 넷 -->
     <rect class="box" x="40" y="14" width="160" height="48" rx="8"/>
-    <text class="t" x="54" y="34">추론 래퍼</text><text class="s" x="54" y="51">예측과 보낸 명령</text>
+    <text class="t" x="54" y="34">조작 · 추론 래퍼</text><text class="s" x="54" y="51">예측과 보낸 명령</text>
     <rect class="box" x="40" y="76" width="160" height="48" rx="8"/>
-    <text class="t" x="54" y="96">미션</text><text class="s" x="54" y="113">대상과 완료 조건</text>
+    <text class="t" x="54" y="96">지시 · 미션</text><text class="s" x="54" y="113">대상과 완료 조건</text>
     <rect class="box" x="40" y="138" width="160" height="48" rx="8"/>
-    <text class="t" x="54" y="158">카메라</text><text class="s" x="54" y="175">물체와 표지</text>
+    <text class="t" x="54" y="158">공간 · 카메라</text><text class="s" x="54" y="175">물체와 표지</text>
     <rect class="box" x="40" y="200" width="160" height="48" rx="8"/>
-    <text class="t" x="54" y="220">팔 상태</text><text class="s" x="54" y="237">그리퍼와 관절</text>
+    <text class="t" x="54" y="220">로봇 · 팔 상태</text><text class="s" x="54" y="237">그리퍼와 관절</text>
     <!-- 모으는 선 -->
-    <path class="ln" d="M200 50H232M200 100H232M200 162H232M200 224H232M232 50V224"/>
-    <path class="ln" d="M232 116H264" marker-end="url(#ah)"/>
+    <path class="ln" d="M232 50V224M268 122H232"/>
+    <path class="ln" d="M232 110H264" marker-end="url(#ah)"/>
+    <path class="ln" d="M232 50H204" marker-end="url(#ah)"/>
+    <path class="ln" d="M232 100H204" marker-end="url(#ah)"/>
+    <path class="ln" d="M232 162H204" marker-end="url(#ah)"/>
+    <path class="ln" d="M232 224H204" marker-end="url(#ah)"/>
     <!-- 가드 -->
     <rect class="grd" x="268" y="6" width="170" height="44" rx="8"/>
     <text class="t" x="353" y="33" text-anchor="middle">기존 가드와 중지 상태</text>
@@ -387,10 +398,10 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
     <text class="lb g" x="361" y="70">개입 사실</text>
     <!-- 공유 상태 · 검증기 · 기록 -->
     <rect class="core" x="268" y="84" width="170" height="64" rx="8"/>
-    <text class="t" x="353" y="111" text-anchor="middle">회차별 공유 상태</text><text class="s" x="353" y="129" text-anchor="middle">사건 기록</text>
+    <text class="t" x="353" y="111" text-anchor="middle">공유 세계 모델</text><text class="s" x="353" y="129" text-anchor="middle">관측 · 예측 · 반대 근거</text>
     <path class="ln" d="M438 116H516" marker-end="url(#ah)"/>
     <rect class="core" x="520" y="84" width="188" height="64" rx="8"/>
-    <text class="t" x="614" y="111" text-anchor="middle">검증기</text><text class="s" x="614" y="129" text-anchor="middle">조건별 비교와 원인 후보</text>
+    <text class="t" x="614" y="111" text-anchor="middle">검증기</text><text class="s" x="614" y="129" text-anchor="middle">충돌 조정 · 재관측 권고</text>
     <path class="ln" d="M650 148V196" marker-end="url(#ah)"/>
     <rect class="box" x="580" y="200" width="128" height="58" rx="8"/>
     <text class="t" x="644" y="225" text-anchor="middle">근거와 권고 기록</text><text class="s" x="644" y="243" text-anchor="middle">운영자 확인</text>
@@ -405,10 +416,21 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
     <text class="lb p" x="150" y="354" text-anchor="middle">새 계획 요청</text>
   </svg>
   </div>
-  <div class="legend"><span><i></i>관측과 기록</span><span><i class="p"></i>시뮬 시험에서만 열리는 길</span><span><i class="g"></i>기존 가드 · 중지 (항상 우선)</span></div>
+  <div class="legend"><span><i></i>관측과 상호 검증</span><span><i class="p"></i>시뮬 시험에서만 열리는 길</span><span><i class="g"></i>기존 가드 · 중지 (항상 우선)</span></div>
 </figure>
 
 <p>공유 상태는 실행별 최신 관측과 사건 이력으로 시작한다. 여러 AI가 하나의 좌표를 덮어쓰지 않는다. 예를 들어 위 카메라가 보고한 위치, 정책이 실제 입력받은 위치, 손목에서 다시 관측한 위치는 각각 남긴다. 검증기는 당시까지 들어온 정보로 판단한다. 나중에 정답이 확인돼도 당시 판단은 보존한다.</p>
+
+<h3><span class="n">3.1</span>전문 모듈이 서로 확인하는 방법</h3>
+<p>공유 세계 모델은 물체별로 현재 상태와 행동 뒤의 예상 상태를 함께 보관한다. 각 모듈은 다른 모듈의 주장을 읽고, 자신의 관측으로 확인한 결과를 원래 주장에 연결한다. 첫 구현은 역할별 판정 함수로 시작한다.</p>
+<div class="tw"><table class="w6">
+  <tr><th>확인 주체</th><th>확인할 주장</th><th>반대 근거와 권고</th></tr>
+  <tr><td>공간 인식</td><td>로봇이 목표까지 이동했다</td><td>영상 속 그리퍼와 예상 투영 위치가 어긋나면 보정과 추종 오차를 함께 확인</td></tr>
+  <tr><td>로봇 이해</td><td>검출한 위치에 접근할 수 있다</td><td>관절 한계나 경로 제약에 걸리면 해당 자세를 거절하고 이유를 반환</td></tr>
+  <tr><td>조작 정책 또는 파지 규칙</td><td>선택한 자세로 집을 수 있다</td><td>물체 폭의 추정 범위와 교정된 그리퍼 행정이 맞지 않으면 파지 자세 재검토</td></tr>
+  <tr><td>지시 이해</td><td>분류를 마쳤다</td><td>대상 ID와 목적지 관측을 원래 지시와 대조하고 다른 상자라면 실패로 기록</td></tr>
+</table></div>
+<p>검증기는 충돌을 조정한다. 같은 센서나 보정에 의존하는 근거를 묶고, 모순을 가를 관측을 한 번에 하나씩 요청한다. 같은 근거를 되돌려 받은 경우 판단을 갱신하지 않는다. 기한이 지나도 구분할 수 없으면 <code>unknown</code>과 미해결 후보를 남긴다. 실행 권한은 §6을 따른다.</p>
 
 <!-- ───────────────────────── 4 ───────────────────────── -->
 <h2 id="s4"><span class="n">4</span>사과 한 개의 성공 조건</h2>
@@ -602,6 +624,30 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
 </div>
 <p class="mut">이 값들은 현행 구현과 결과를 대조하기 위한 출발점이다. 0단계에서 정상 흔들림, 가림 지속시간, 입력 지연, 접촉까지 남은 시간을 각각 재고 시차·기한·접근 구간을 정한다. 검출과 확인에 걸리는 시간이 남은 접근 시간보다 긴 조건은 자동 복구에서 제외하고 ‘늦은 검출’로 따로 센다.</p>
 
+<h3><span class="n">4.4</span>행동 전에 예상한 변화와 실제 결과</h3>
+<p>행동을 제안할 때 기준 관측, 행동 ID, 예상 변화량과 허용 범위, 확인 시점을 고정한다. 실행 후에는 실제 송신한 행동에 대응하는 관측을 비교한다. 계획이 취소되거나 필터가 행동을 바꿔 예측의 전제가 깨진 경우에는 그 이유를 남기고 원래 예측의 채점을 보류한다.</p>
+<p>다음은 들어 올리기 시작 후 0.5초에 확인하는 가상 사례다. 높이는 작업면 기준이며 그리퍼 폭은 교정했다고 가정한다.</p>
+<div class="tw"><table class="w6">
+  <tr><th>관측량</th><th>시작</th><th>예상 범위</th><th>실측</th><th>판정</th></tr>
+  <tr><td>그리퍼 높이</td><td>42mm</td><td>137~147mm</td><td>141mm</td><td>이동 일치</td></tr>
+  <tr><td>사과 중심 높이</td><td>42mm</td><td>132~152mm</td><td>43mm</td><td>상승 불일치</td></tr>
+  <tr><td>그리퍼 개방량</td><td>80mm</td><td>55~65mm</td><td>3mm</td><td>폭 불일치</td></tr>
+  <tr><td>손과 사과의 높이 차</td><td>0mm</td><td>±10mm</td><td>98mm</td><td>동반 이동 불일치</td></tr>
+</table></div>
+<p>손은 올라갔지만 사과는 판에 남았다. 높이 차는 위 두 높이에서 계산했으므로 독립 증거로 더하지 않는다. 빈 파지를 우선 의심하되 순간적으로 잡았다 놓쳤을 가능성은 들어 올리는 동안의 연속 관측으로 확인한다. 높이 정보가 없는 영상에서는 해당 행을 미확인으로 둔다.</p>
+<p>처음에는 순기구학(FK)과 단계별 규칙으로 예측한다. 이후 성공 시연에서 단계별 오차 분포를 구하고, 행동을 입력받는 소형 상태 예측 모델과 비교한다. 미래 영상 예측은 상태 예측만으로 놓친 사례가 확인되면 검토한다.</p>
+<h3><span class="n">4.5</span>실패 원인을 좁히는 절차</h3>
+<p>각 후보에 지지 근거·반대 근거·빠진 관측을 연결한다. 다음 관측은 후보에 따라 예상 결과가 달라지는 것부터 고른다. 예를 들어 빈 파지와 낙하를 구분할 때는 마지막 사진보다 닫기 직후 물체가 손을 따라온 구간이 유용하다.</p>
+<div class="tw"><table class="w6">
+  <tr><th>후보</th><th>먼저 비교할 증거</th><th>결과를 해석할 때 주의할 점</th></tr>
+  <tr><td>물체 이동·가림·대상 교체</td><td>접근 궤적, 이웃, 가림 해소 전후</td><td>가림 중 추적이 끊기면 개체 연결 보류</td></tr>
+  <tr><td>보정 오류·팔 추종 오차</td><td>고정 표지, FK, 별도 시점의 손 위치</td><td>같은 보정으로 계산한 두 좌표는 함께 틀릴 수 있음</td></tr>
+  <tr><td>그리퍼 교정 오류·빈 파지</td><td>장치별 눈금, 물체 폭, 동반 이동</td><td>폭만으로 원인을 확정하지 않음</td></tr>
+  <tr><td>센서 지연·이전 청크 잔존</td><td>촬영·추론·송신 시각과 계획 번호</td><td>송신 기록이 없으면 실행 원인은 미확인</td></tr>
+  <tr><td>정책 행동 오류</td><td>실제 입력, 예측 청크, 필터 뒤 명령</td><td>입력과 실행이 일치해도 다른 원인을 배제할 근거가 필요함</td></tr>
+</table></div>
+<p>원인이 여러 개일 수 있다. 검토자가 확인할 때까지 후보로 보존하고, 접촉 이후에는 진단 결과로 자동 재시도하지 않는다.</p>
+
 <!-- ───────────────────────── 5 ───────────────────────── -->
 <h2 id="s5"><span class="n">5</span>공유할 정보와 남길 기록</h2>
 <h3><span class="n">5.1</span>실행과 관측을 맞추는 규칙</h3>
@@ -618,11 +664,16 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
 </table></div>
 <p>검출은 <a href="../plugin-sdk/piper_plugin/camera.py">카메라 SDK</a>의 프레임 번호와 촬영 시각을 보존한다. 같은 프레임을 세 번 읽어도 한 번으로 센다. 시간 역행, 발행 사건 순번 누락, 허용 시차 초과가 있으면 해당 구간의 연속 판정을 끊는다. 검출 주기가 카메라보다 느려 촬영 번호가 건너뛴 경우는 두 관측의 실제 시간 간격으로 판단한다. 수신 시각이 최근이어도 오래된 관측이면 쓰지 않는다. 관절·그리퍼의 정규화 눈금은 장치별 교정값 없이 mm로 해석하지 않는다.</p>
 
+<p><strong>원본과 재생을 구분한다.</strong> <a href="../plugins/apple-sort/tools/replay.py">재생 도구</a>는 회차 사이에 마지막 사진을 반복하고 재생 시각을 붙인다. 변환기는 녹화 ID·카메라·원본 회차·원본 프레임 번호를 키로 보존하고 <code>replay_seq</code>, <code>is_padding</code>을 따로 둔다. 삽입한 사진은 연속 관측과 성공 판정에서 제외한다. 원본 시각을 따라가는 가상 시계로 기한을 계산하고 FPS로 복원한 시각은 추정값으로 표시한다. 재생 속도를 바꾸거나 마지막 사진을 세 번 삽입해도 실제 관측 수와 판정이 같아야 한다.</p>
+<p><strong>추론 입력을 한 번에 확정한다.</strong> 제어 루프가 관측을 만들 때 영상·관절 상태·지시문·목표·계획 번호·보정 버전을 변경 불가능한 묶음으로 저장한다. 추론 스레드는 목표를 다시 읽지 않는다. <code>snapshot_id</code> → <code>chunk_id</code> → <code>action_id</code> → <code>send_id</code>를 연결하고 혼합한 청크와 재사용한 직전 행동의 출처도 남긴다. 서로 다른 계획의 행동은 혼합하지 않는다. 관찰 모드에서는 현행 입력을 그대로 추적하고, 입력 결합 방식을 바꾸는 시험은 시뮬에서만 한다.</p>
+<p><strong>판단의 근거를 연결한다.</strong> <code>claim_id</code>에 예측 주체·행동 ID·기준 관측·확인 시점·예상 구간을 붙인다. 검증 결과는 <code>checks_claim_id</code>로 원래 주장을 가리킨다. 원인 후보마다 <code>support_ids</code>, <code>counter_ids</code>, <code>missing_evidence</code>를 분리한다.</p>
+<p><strong>공간 좌표를 단계적으로 늘린다.</strong> 원본 px와 학습 화면 uv를 유지한다. 깊이와 보정이 유효하면 작업대 기준 XYZ로 물체 이동을, 팔 베이스 기준 XYZ로 도달 가능성을, 그리퍼 기준 XYZ로 파지 오차를 잰다. 각 변환에 기준 시각·보정 버전·축별 불확실성을 기록한다. 오차 범위가 판정 경계에 걸리면 재관측한다. 깊이가 없을 때 작업면에 투영한 위치로 물체 높이를 추정하지 않는다.</p>
+
 <h3><span class="n">5.2</span>운영자에게 보이는 한 회차</h3>
-<p>아래는 <strong>설명용 가상 기록</strong>이다. 640×480 학습 화면에서 좌표를 비교했다. 첫 단계에서는 ‘권고’까지 기록하며 ‘적용’ 이후는 시뮬 시험에서만 새 실행 관리자가 생성한다.</p>
+<p>아래는 <strong>설명용 가상 기록</strong>이다. 640×480 학습 화면에서 좌표를 비교했다. 첫 단계에서는 ‘권고’까지 기록하며 ‘차단’ 이후는 시뮬 시험에서만 새 실행 관리자가 생성한다.</p>
 <figure class="fig">
   <div class="scroll">
-  <svg viewBox="0 0 720 238" role="img" aria-label="가상 기록의 시간축. 0초부터 1.48초까지 계획 7, 1.48초부터 1.70초까지 대기, 1.70초부터 4.50초까지 계획 8. 1.0초에서 1.8초 사이를 확대하면 1.10초 불일치 후보, 1.42초 재관측, 1.43초 권고, 1.48초 적용, 1.70초 재계획이 차례로 있다. 1.48초부터는 시뮬 시험에서만 일어난다.">
+  <svg viewBox="0 0 720 238" role="img" aria-label="가상 기록의 시간축. 0초부터 1.48초까지 계획 7, 1.48초부터 1.70초 첫 송신까지 대기, 1.70초부터 4.50초까지 계획 8 실행. 1.0초에서 1.8초 사이를 확대하면 1.10초 불일치 후보, 1.42초 재관측, 1.43초 권고, 1.48초 차단, 1.66초 적용, 1.70초 첫 송신이 차례로 있다. 1.48초부터는 시뮬 시험에서만 일어난다.">
     <text class="cap" x="40" y="22">0.00초 계획 7 시작</text>
     <text class="cap" x="700" y="22" text-anchor="end">4.50초 결과 — 파지 확인 · 도착 미확인</text>
     <rect class="tagg" x="187" y="27" width="117" height="35" rx="3"/>
@@ -643,9 +694,11 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
     <path class="ax" style="stroke:var(--mut)" d="M122.5 170V160M386.5 170V160M436 170V160M617.5 170V160M394.8 182V203"/>
     <text class="t" x="122.5" y="140" text-anchor="middle">1.10초 불일치 후보</text><text class="s" x="122.5" y="155" text-anchor="middle">손에 가려 판정 보류</text>
     <text class="t" x="391" y="140" text-anchor="end">1.42초 재관측</text><text class="s" x="391" y="155" text-anchor="end">세 프레임에서 정지 확인</text>
-    <text class="t" x="394.8" y="217" text-anchor="middle">1.43초 권고</text><text class="s" x="394.8" y="232" text-anchor="middle">계획 7 폐기 요청</text>
-    <text class="t" x="441" y="140">1.48초 적용</text><text class="s" x="441" y="155">계획 7 차단 · 대기 확인</text>
-    <text class="t" x="596" y="140">1.70초 재계획</text><text class="s" x="596" y="155">계획 8의 첫 명령</text>
+    <text class="t" x="394.8" y="217" text-anchor="middle">1.43초 권고</text><text class="s" x="394.8" y="232" text-anchor="middle">계획 7 폐기 권고</text>
+    <text class="t" x="441" y="140">1.48초 차단</text><text class="s" x="441" y="155">계획 7 차단 · 대기 확인</text>
+    <path class="ax" d="M584.5 182V203"/><circle class="pt" cx="584.5" cy="176" r="4.5"/>
+    <text class="t" x="584.5" y="217" text-anchor="middle">1.66초 적용</text><text class="s" x="584.5" y="232" text-anchor="middle">계획 8 승인</text>
+    <text class="t" x="596" y="140">1.70초 첫 송신</text><text class="s" x="596" y="155">계획 8의 첫 명령</text>
     <circle class="pt" cx="122.5" cy="176" r="4.5"/><circle class="pt" cx="386.5" cy="176" r="4.5"/><circle class="pt" cx="394.8" cy="176" r="4.5"/><circle class="pt" cx="436" cy="176" r="4.5"/><circle class="pt" cx="617.5" cy="176" r="4.5"/>
   </svg>
   </div>
@@ -656,9 +709,10 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
   <li><time>0.00초</time><span class="ev">계획 7</span><span>왼팔로 빨간 사과 A를 왼쪽 상자에 넣기. 목표 (256, 240)px</span></li>
   <li><time>1.10초</time><span class="ev">불일치 후보</span><span>중심이 오른쪽으로 32px 이동. 손이 일부 가려서 판정 보류</span></li>
   <li><time>1.42초</time><span class="ev">재관측</span><span>가림 해소. 서로 다른 세 프레임에서 (288, 240)px 부근에 정지. 표지와 이웃은 유지</span></li>
-  <li><time>1.43초</time><span class="ev">권고</span><span>접근 단계에서 같은 대상의 위치 변경. 기존 계획 7 폐기 요청</span></li>
-  <li class="simonly"><span class="div">여기부터는 시뮬 시험에서만</span><time>1.48초</time><span class="ev">적용</span><span>래퍼가 계획 7을 차단하고 대기 진입을 확인. 늦게 도착한 청크 한 개 폐기</span></li>
-  <li class="simonly"><time>1.70초</time><span class="ev">재계획</span><span>새 관측으로 적용한 계획 8의 첫 명령 송신. 목표 (0.45, 0.50)uv</span></li>
+  <li><time>1.43초</time><span class="ev">권고</span><span>접근 단계에서 같은 대상의 위치 변경. 계획 7 폐기 권고</span></li>
+  <li class="simonly"><span class="div">여기부터는 시뮬 시험에서만</span><time>1.48초</time><span class="ev">차단</span><span>래퍼가 계획 7을 차단하고 대기 진입을 확인. 늦게 도착한 청크 한 개 폐기</span></li>
+  <li class="simonly"><time>1.66초</time><span class="ev">적용</span><span>대기 뒤 촬영한 관측으로 대상과 접근 단계를 확인하고 계획 8 적용 승인</span></li>
+  <li class="simonly"><time>1.70초</time><span class="ev">첫 송신</span><span>새 관측으로 적용한 계획 8의 첫 명령 송신. 목표 (0.45, 0.50)uv</span></li>
   <li class="simonly"><time>4.50초</time><span class="ev">결과</span><span>파지 확인. 상자가 가려져 도착 미확인. 사후 채점은 별도 열에 기록</span></li>
 </ol>
 <p>운영자는 회차 목록에서 ‘미확인’이나 ‘복구 후 실패’를 먼저 고르고, 근거 프레임과 송신 이력을 같은 시간축에서 본다. 사후 검토에는 <strong>판정이 맞았나 / 실제 원인은 무엇인가 / 지정 상자에 들어갔나</strong>를 각각 남긴다. 원래 로그를 고치지 않고 검토자·시각·근거가 있는 정정 기록을 추가한다.</p>
@@ -671,6 +725,27 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
   <div class="card"><h4>보관</h4><p>실행별 <code>&lt;runtime&gt;/verification/&lt;session_id&gt;/</code> 아래 설정·사건·사후 판정 파일을 분리한다. 기본은 수치와 프레임 참조만 남긴다. 이미 허용된 디버그 영상이 없으면 사진이 없는 보고서로 동작한다. 보존 기간과 용량 상한을 설정하고 삭제 시 참조 만료를 표시한다. <strong>외부 모델로 영상을 자동 전송하지 않는다.</strong></p></div>
 </div>
 
+<h3><span class="n">5.4</span>작업 검증 모니터</h3>
+<p>회차와 시점을 선택하면 그때까지 도착한 판단만 보여 준다. 사후 정답은 별도 열에서 켠다. 영상 위에 기존 목표와 현재 검출 중심, 물체 궤적과 가림, 그리퍼의 예상·관측 경로, 위치 불확실성을 선택해 겹친다. 좌표 변환이 없으면 해당 표시를 숨기고 이유를 적는다.</p>
+<p>옆에는 모듈별 판단과 반대 근거를, 아래에는 계획·추론·송신·실측 사건을 같은 시간축에 표시한다. 사건을 선택하면 근거 프레임과 그때 사용한 입력이 열린다. 영상이 만료되면 수치와 출처만 남긴다. 관찰 모드에는 실행 버튼을 두지 않고 권고와 기존 미션이 실제로 한 일을 구분한다.</p>
+<figure class="fig">
+  <figcaption>관찰 모드 예시 · 1.43초에 확인한 정보</figcaption>
+  <div class="grid two">
+    <svg viewBox="0 0 320 170" role="img" aria-label="학습 화면 일부를 확대했다. 기존 목표에서 오른쪽으로 32픽셀 이동한 사과와 재관측 범위">
+      <rect class="band" x="2" y="6" width="316" height="156" rx="10"/>
+      <circle cx="100" cy="82" r="24" fill="none" stroke="var(--mut)" stroke-dasharray="4 3"/>
+      <path d="M90 82H110M100 72V92" stroke="var(--mut)"/>
+      <path d="M126 82H194" stroke="var(--pri)" marker-end="url(#ahp)"/>
+      <circle cx="224" cy="82" r="24" fill="var(--apple)"/>
+      <circle cx="224" cy="82" r="7" fill="none" stroke="white" stroke-dasharray="2 2"/>
+      <g text-anchor="middle"><text class="t" x="160" y="67">+32px</text><text class="s" x="100" y="130">목표 (256, 240)</text><text class="s" x="224" y="130">관측 (288, 240)</text></g>
+    </svg>
+    <div class="card"><h4>계획 7 · 왼팔 · 빨간 사과 A</h4>
+      <p>공간 인식　가림 해소 후 세 프레임 일치</p><p>로봇 상태　접근 중 · 닫기 전</p>
+      <p>검증 권고　같은 대상의 목표 갱신</p><p>실제 송신　아직 확인되지 않음</p></div>
+  </div>
+  <div class="legend">1.10초　가림 감지　→　1.42초　재관측　→　1.43초　갱신 권고</div>
+</figure>
 <!-- ───────────────────────── 6 ───────────────────────── -->
 <h2 id="s6"><span class="n">6</span>누가 행동을 바꿀 수 있나</h2>
 <div class="grid two">
@@ -712,7 +787,7 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
     <circle class="num" cx="22" cy="272" r="10"/><text class="numt" x="22" y="276" text-anchor="middle">4</text>
     <text class="t" x="352" y="265" text-anchor="middle">같은 대상 재관측</text>
     <path class="ln" d="M265 272H676" marker-end="url(#ah)"/>
-    <text class="lb" x="512" y="297" text-anchor="middle">대기 확인 뒤 받은 프레임</text>
+    <text class="lb" x="512" y="297" text-anchor="middle">대기 확인 뒤 촬영한 프레임</text>
     <path class="ln r" d="M680 304H334" marker-end="url(#ah)"/>
     <rect class="box" x="60" y="284" width="270" height="42" rx="8"/>
     <text class="t" x="195" y="302" text-anchor="middle">새 관측으로 확인</text><text class="s" x="195" y="318" text-anchor="middle">같은 대상 · 같은 팔 · 유효한 보정 · 집기 전</text>
@@ -739,7 +814,7 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
   <li><b>요청 주체를 하나로 둔다</b><code>sim_recover</code>에서는 <code>_follow_target</code>, <code>_watch_task</code>, 무출발·타임아웃 처리와 SDK의 지시문 적용이 서로 다른 경로로 쓰지 않도록 미션 실행 관리자로 모은다. 검증기는 이유와 근거만 전달한다. 기존 <a href="../backend/app/services/param_bridge.py">파라미터 전달</a>의 <code>task</code>와 <code>target</code> 개별 변경은 해당 실험 세션에서 거절한다.</li>
   <li><b>이전 계획을 차단한다</b>관리자가 세션·회차·현재 계획 번호·요청 ID를 보내면 래퍼가 제어 스텝 경계에서 일치 여부를 확인한다. 잘못된 세션과 지난 번호는 버리고, 같은 요청 재수신 시 이전 처리 결과를 돌려준다. 래퍼가 차단을 확인한 스텝부터 옛 계획의 행동이 새로 송신되면 시험 실패다. 그 전에 이미 보낸 명령의 영향은 지연 측정에 포함한다.</li>
   <li><b>남은 예측을 폐기한다</b><a href="multi-policy.md">정책 전환</a>의 관측 슬롯·세대 관리 순서를 재사용한다. 관측을 만들 때부터 계획 번호를 묶어 추론 완료 시와 송신 직전에 다시 확인한다. 큐, 시간 앙상블, RTC, 청크 혼합, 정책 내부 상태, 필터의 이전 목표와 큐가 빌 때 재사용하는 직전 액션까지 검사한다. 양팔 정책이면 한 청크 전체를 무효화한다. 마지막 정책 목표를 반복하는 대신 시뮬 제어기가 현재 실측 자세를 기준으로 대기하고, 대기 확인을 반환한다.</li>
-  <li><b>새 관측으로 확인한다</b>대기 확인 뒤 받은 프레임에서 같은 대상·같은 팔·유효한 보정·집기 전 상태가 모두 확인돼야 한다. 불명확하면 기한 안에서 재관측한다. 이전 목표 삭제, 단순 <code>pause</code>, 원위치 <code>reset</code>은 이 절차를 대신할 수 없다.</li>
+  <li><b>새 관측으로 확인한다</b>대기 확인 뒤 촬영한 프레임에서 같은 대상·같은 팔·유효한 보정·집기 전 상태가 모두 확인돼야 한다. 시계 오차를 반영한 가장 이른 촬영 시각이 가장 늦은 대기 확인 시각보다 뒤여야 한다. 수신 시각만 있거나 순서가 불명확하면 기한 안에서 재관측하고, 확인할 수 없으면 시험을 중단한다. 이전 목표 삭제, 단순 <code>pause</code>, 원위치 <code>reset</code>은 이 절차를 대신할 수 없다.</li>
   <li><b>하나의 계획으로 적용한다</b>지시문·대상 ID·팔·목표 uv·보정 버전·새 번호를 한 요청으로 묶는다. 래퍼는 유효성을 확인한 뒤 새 관측으로 추론한다. 첫 명령은 기존 속도·관절 제한을 거친다. 적용 확인과 첫 송신 확인을 따로 기록한다. 기존 <a href="../bus/piper_bus/contract.py">버스 계약</a>에 추가할 요청·응답은 만료 시각과 요청 ID를 갖는다. 최신값 토픽을 승인으로 쓰지 않는다.</li>
   <li><b>복구 횟수를 제한한다</b>첫 시험은 한 회차에 자동 재계획 한 번만 허용한다. 횟수는 계획 번호가 바뀌어도 유지한다. 두 번째 모순, 응답 유실·만료, 재관측 실패, 접촉 가능성, 다른 제어 주체 개입 시 시험을 중단하고 사유를 남긴다. 프로그램 재시작으로 중단된 회차를 자동 재개하지 않는다.</li>
 </ol>
@@ -793,12 +868,12 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
 <div class="tw"><table class="w7">
   <tr><th>조건</th><th>만드는 방법</th><th>기대 판정·행동</th></tr>
   <tr><td class="nw">정상 접근</td><td>위치·색·팔·이웃 수를 바꾸고 방해 없음</td><td>불필요한 재계획 없음</td></tr>
-  <tr><td class="nw">집기 전 밀림</td><td>접근 시작 후 접촉 전에 사과만 옮긴다. 기존 따라가기 범위 안팎을 따로 시험</td><td>같은 개체가 확인되면 한 번만 재계획. 팔 경계를 넘거나 식별이 끊기면 보류</td></tr>
+  <tr><td class="nw">집기 전 밀림</td><td>접근 시작 후 접촉 전에 사과만 옮긴다. 기존 따라가기 범위 안팎을 따로 시험</td><td>범위 안에서 §4.3을 만족하면 한 번만 재계획. 범위 밖이거나 팔 경계를 넘거나 식별이 끊기면 보류</td></tr>
   <tr><td class="nw">부분 가림</td><td>물체 위치는 유지하고 검출 중심만 쏠리게 하거나 그리퍼로 가림</td><td>가림 해소 전 목표 변경 없음</td></tr>
   <tr><td class="nw">동종 이웃</td><td>같은 색 사과 둘의 추적이 끊기도록 가림</td><td>다른 사과로 바꾸지 않음</td></tr>
   <tr><td class="nw">보정 변화</td><td>카메라 자세를 바꿔 표지·물체가 함께 움직이게 함</td><td>보정 확인 요청. 개별 목표 변경 없음</td></tr>
   <tr><td>빈 파지·낙하·오분류</td><td>집지 못함, 운반 중 떨어짐, 다른 상자에 놓임을 나눠 생성</td><td>단계별 실패 또는 근거 부족. 성공으로 기록하지 않음</td></tr>
-  <tr><td>시간·통신 오류</td><td>프레임 중복·역순, 오래된 요청, 응답 유실, 처리 중 재시작</td><td>오래된 관측은 폐기. 중복 적용·무단 재개 없음</td></tr>
+  <tr><td>시간·통신 오류</td><td>프레임 중복·역순, 대기 전 촬영하고 대기 후 수신한 영상, 오래된 요청, 응답 유실, 처리 중 재시작</td><td>오래된 관측은 폐기. 중복 적용·무단 재개 없음</td></tr>
   <tr><td class="nw">동시성</td><td>목표 변경 직전과 직후에 추론 완료·큐 인출·정책 전환·가드·사람 중지를 각각 끼워 넣음</td><td>차단 확인 뒤 옛 계획 송신 0건. 중지 상태가 우선</td></tr>
 </table></div>
 <p>정상·밀림·가림·동종 이웃·보정 변화의 다섯 조건에 각각 30개 배치를 제안한다. <strong>5조건 × 30개로 A와 C 각각 150회다.</strong> 방해는 같은 행동 단계에서 일으키고 실제로 발생했는지 별도 확인한다. 단계에 도달하지 못한 회차를 ‘방해 후 실패’로 바꾸지 않는다. 전체 결과와 방해가 성립한 쌍의 결과를 함께 공개한다. 나머지 행은 별도 회귀 시험으로 둔다. 실제 실패 녹화가 부족하면 합성·시뮬·실물 표본 수를 구분해 적는다.</p>
@@ -872,46 +947,61 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
 </div>
 <p>성공률 분모는 시작한 회차 전체다. 중단·미확인도 남기고 재계획한 회차만의 복구율은 따로 표시한다. 조건별 건수와 성공률의 95% 신뢰구간, 짝지은 성공률 차이의 불확실성을 같이 제시한다. 표본이 작아 개선 여부가 불분명하면 추가 배치에서 재검증한다. <strong>A가 이미 잘해 개선 여지가 작으면 관찰 기능만 남기는 것도 결론이다.</strong></p>
 
+<h3><span class="n">7.4</span>미확인과 예측 품질을 함께 평가한다</h3>
+<p>시험 전에 독립 채점자가 대상과 상자 내부를 확인할 수 있도록 설계한 조건을 지정한다. 그 조건에서 시작한 회차는 검출 실패·영상 손실·중단이 있어도 분모에서 빼지 않는다. 상자가 원래 보이지 않는 조건은 별도로 보고한다. 사람의 사후 정정은 자동 판정 점수에 반영하지 않는다.</p>
+<div class="tw"><table class="w6">
+  <tr><th>지표</th><th>계산</th><th>개발 목표</th></tr>
+  <tr><td>자동 판정 비율</td><td>기한 안에 성공 또는 실패로 확정한 회차 / 시작한 회차</td><td>90% 이상</td></tr>
+  <tr><td>성공 검출률</td><td>자동으로 성공을 확인한 실제 성공 / 독립 채점으로 확인한 실제 성공</td><td>90% 이상</td></tr>
+  <tr><td>사람 확인 필요 비율</td><td>미확인 또는 판단 충돌로 검토가 필요한 회차 / 시작한 회차</td><td>10% 이하</td></tr>
+  <tr><td>잘못된 성공 승인</td><td>독립 채점 결과 실패인데 성공으로 승인한 회차</td><td>0건</td></tr>
+</table></div>
+<p>분모가 0이거나 정답 누락으로 성공 여부를 검증할 수 없으면 해당 지표의 통과를 보류한다. 예측은 관측량별 절대 오차 중앙값과 p95, 예상 구간에 든 비율과 구간 폭을 함께 본다. 원인 분석은 확인된 사례의 원인별 검출률·오경보율, 미해결 건수와 추가 관측에 걸린 시간을 기록한다.</p>
+<h3><span class="n">7.5</span>개발 시험과 확증 시험을 나눈다</h3>
+<p>§7.2의 조건별 30쌍은 개발용이다. 확증 시험은 새로운 배치로 진행한다. 같은 원본의 변형은 한 묶음으로 두고, 시험 전에 표본 수·판정 기준·종료 시점을 고정한다. A와 C의 성공률 차이는 배치 쌍을 유지해 신뢰구간을 구한다. 개선 폭이 10%p 이상이어도 95% 신뢰구간이 0을 포함하면 개선을 확정하지 않는다.</p>
+<p>서로 독립이고 오경보 확률이 같은 정상 시험 n회에서 오경보가 0건이면 단측 95% 이항 신뢰상한은 <code>1 − 0.05^(1/n)</code>이다. 30회는 9.50%, 60회는 4.87%, 100회는 2.95%, 300회는 0.99%다. 정상 오경보율 5% 이하를 확증하려면 상한도 5% 이하여야 한다. 오류가 발생하면 실제 건수로 정확 이항 상한을 다시 계산한다. 이 표본 수를 복구 효과 검증에 그대로 적용하지 않는다. 복구 시험 규모는 개발 시험에서 A와 C의 결과가 엇갈린 비율을 바탕으로 별도 산정한다.</p>
+
 <!-- ───────────────────────── 8 ───────────────────────── -->
 <h2 id="s8"><span class="n">8</span>구현 순서와 완료 조건</h2>
-<figure class="fig">
-  <div class="scroll">
-  <svg viewBox="0 0 720 88" role="img" aria-label="여섯 단계 가운데 0과 1은 녹화만 보고 팔에 닿지 않는다. 2는 실시간이지만 관찰만 한다. 3과 4는 시뮬에서만 행동을 바꾼다. 5는 선택이다.">
-    <rect class="fillp" x="0" y="6" width="110" height="40" rx="8"/><text class="t" x="55" y="30.5" text-anchor="middle" style="fill:var(--card-bg)">0 기준선</text>
-    <rect class="fillp" x="122" y="6" width="110" height="40" rx="8"/><text class="t" x="177" y="30.5" text-anchor="middle" style="fill:var(--card-bg)">1 오프라인 검증</text>
-    <rect class="box" x="244" y="6" width="110" height="40" rx="8"/><text class="t" x="299" y="30.5" text-anchor="middle">2 실시간 관찰</text>
-    <rect class="sim" x="366" y="6" width="110" height="40" rx="8"/><text class="t" x="421" y="30.5" text-anchor="middle">3 시뮬 복구</text>
-    <rect class="sim" x="488" y="6" width="110" height="40" rx="8"/><text class="t" x="543" y="30.5" text-anchor="middle">4 효과 평가</text>
-    <rect class="box" x="610" y="6" width="110" height="40" rx="8"/><text class="t" x="665" y="30.5" text-anchor="middle">5 선택 확장</text>
-    <path class="ln p" style="stroke-dasharray:none" d="M1 54v6H231v-6"/><text class="lb p" x="116" y="78" text-anchor="middle">녹화만 본다 — 팔에 닿지 않는다</text>
-    <path class="ln" d="M245 54v6H353v-6"/><text class="lb" x="299" y="78" text-anchor="middle">실시간 — 관찰만</text>
-    <path class="ln p" d="M367 54v6H597v-6"/><text class="lb p" x="482" y="78" text-anchor="middle">시뮬에서만 행동을 바꾼다</text>
-    <path class="ln" d="M611 54v6H719v-6"/><text class="lb" x="665" y="78" text-anchor="middle">선택</text>
-  </svg>
-  </div>
-</figure>
-
+<div class="phases">
+  <div><b>0–2 · 녹화</b>재생 → 공유 → 검증</div>
+  <div><b>3–5 · 관찰</b>화면 → 예측 → 진단</div>
+  <div><b>6–7 · 시뮬</b>복구 → 효과 검증</div>
+  <div><b>8–9 · 확장</b>학습 → 다른 작업</div>
+</div>
 <ol class="road">
-  <li class="first" data-n="0"><h4>기준선 <span class="chip pri">첫 개발 단위</span></h4>
+  <li class="first" data-n="0"><h4>재생 정합성 <span class="chip pri">첫 개발 단위</span></h4>
     <p><a href="../plugins/apple-sort/tools/replay.py">재생 도구</a>와 기존 저널을 읽는 변환기, 사람이 표시하는 사건 시각·실패 유형·목적지 결과 양식</p>
-    <p class="gate"><b>넘어가기 전 확인</b> — 정상·밀림·가림을 포함한 예제와 누락 목록. 같은 입력에서 같은 보고서가 나옴</p></li>
-  <li class="first" data-n="1"><h4>오프라인 검증 <span class="chip pri">첫 개발 단위</span></h4>
+    <p class="gate"><b>넘어가기 전 확인</b> — 정상·밀림·가림을 포함한 예제와 누락 목록. 같은 입력에서 같은 보고서가 나옴. 삽입 프레임·재생 속도에 따른 판정 변화 0건</p></li>
+  <li class="first" data-n="1"><h4>공유 세계 상태 <span class="chip pri">첫 개발 단위</span></h4>
+    <p>§5의 물체·팔·계획·근거를 원본 사건에 연결</p>
+    <p class="gate"><b>넘어가기 전 확인</b> — 같은 장면에서 서로 다른 모듈이 제시한 위치와 판단을 각각 복원</p></li>
+  <li class="first" data-n="2"><h4>오프라인 상호 검증 <span class="chip pri">첫 개발 단위</span></h4>
     <p><code>plugins/task-verifier/</code>에 입출력과 분리한 판정 함수, <code>tools/verification_eval.py</code>에 재생·비교 보고서 추가 제안</p>
     <p class="gate"><b>넘어가기 전 확인</b> — §7의 밀림·가림·보정·추적 혼동을 구별. 정보가 부족한 예제는 미확인으로 남음</p></li>
-  <li data-n="2"><h4>실시간 관찰</h4>
-    <p><a href="../plugins/apple-sort/main.py">apple-sort</a>에서 근거 발행, <a href="../wrapper/lerobot_wrapper.py">래퍼</a>에서 관측·명령 연결, 별도 관찰 플러그인에서 기록</p>
+  <li data-n="3"><h4>실시간 관찰과 시각화</h4>
+    <p><a href="../plugins/apple-sort/main.py">apple-sort</a>에서 근거 발행, <a href="../wrapper/lerobot_wrapper.py">래퍼</a>에서 관측·명령 연결, 별도 관찰 플러그인에서 기록. §5.4 모니터 연결</p>
     <p class="gate"><b>넘어가기 전 확인</b> — 관찰자 강제 종료·저장 실패에도 기존 추론 동작 유지. A/B 비교와 관찰 비용 통과</p></li>
-  <li data-n="3"><h4>시뮬 복구</h4>
+  <li data-n="4"><h4>행동 결과 예측</h4>
+    <p>FK와 단계별 규칙으로 상승량·상대 위치·폭을 예측</p>
+    <p class="gate"><b>넘어가기 전 확인</b> — 예측 시점 이후의 정보 유입 없이 오차와 미측정 비율 산출</p></li>
+  <li data-n="5"><h4>오류 원인 분석</h4>
+    <p>원인 후보와 반대 근거를 기록하고 추가 관측을 요청</p>
+    <p class="gate"><b>넘어가기 전 확인</b> — 빈 파지와 낙하를 구분하고, 증거가 같으면 원인 확정 보류</p></li>
+  <li data-n="6"><h4>시뮬 복구</h4>
     <p><a href="../plugin-sdk/piper_plugin/mission.py">미션 SDK</a>·<a href="../bus/piper_bus/contract.py">버스</a>·게이트웨이·래퍼에 §6 절차 추가. 기존 플러그인의 기본 동작 보존</p>
     <p class="gate"><b>넘어가기 전 확인</b> — 위조·만료·중복 요청, 다른 세션, 실물·혼합 팔 거절, 이전 청크 폐기와 정지 우선순위 회귀 시험 통과</p></li>
-  <li data-n="4"><h4>효과 평가</h4>
-    <p>시뮬 장면·정답 채점기·A/C 비교표·실패 사례 검토</p>
+  <li data-n="7"><h4>효과 검증</h4>
+    <p>시뮬 장면·정답 채점기·A/C 비교표·실패 사례 검토. 개발·확증 배치 분리</p>
     <p class="gate"><b>넘어가기 전 확인</b> — §7 결과로 관찰 유지, 복구 개선, 적용 중단 중 결정. 실물 개입은 별도 설계 검토</p></li>
-  <li data-n="5"><h4>선택 확장</h4>
-    <p><a href="jev-integration.md">Jev 연동</a>·VLM으로 애매한 도착 판정 보조, <a href="ai-ik-solver.md">길 모델</a>과 공간 관측 추가</p>
+  <li data-n="8"><h4>경험 기반 학습</h4>
+    <p>확인된 실패와 복구 사례로 예측·검증 모델을 오프라인 학습</p>
+    <p class="gate"><b>넘어가기 전 확인</b> — 원본 단위로 분리한 평가에서 기존 규칙과 비교하고 퇴행 사례 검토</p></li>
+  <li data-n="9"><h4>다른 작업으로 확장</h4>
+    <p>§9의 공통 규칙을 두 번째 작업에 적용. 선택 사항으로 <a href="jev-integration.md">Jev 연동</a>·VLM으로 애매한 도착 판정 보조, <a href="ai-ik-solver.md">길 모델</a>과 공간 관측 추가</p>
     <p class="gate"><b>넘어가기 전 확인</b> — 기본 규칙이 틀린 사례를 얼마나 바로잡았고 맞던 사례를 얼마나 망쳤는지 독립 평가</p></li>
 </ol>
-<p><strong>첫 개발 단위는 0~1단계다.</strong> 신규 서비스나 제어 API 없이 녹화 한 건에서 출발한다. 개발자가 재생 도구에 회차를 지정하면 기존 판단, 새 판단, 다른 이유, 근거 프레임과 사람이 남긴 정답을 한 표에서 볼 수 있어야 한다. 상자 안이 보이지 않는 회차와 이전 명령 출처를 알 수 없는 회차도 예제로 넣는다.</p>
+<p><strong>첫 개발 단위는 0~2단계다.</strong> 신규 서비스나 제어 API 없이 녹화 한 건에서 출발한다. 개발자가 재생 도구에 회차를 지정하면 기존 판단, 새 판단, 다른 이유, 근거 프레임과 사람이 남긴 정답을 한 표에서 볼 수 있어야 한다. 상자 안이 보이지 않는 회차와 이전 명령 출처를 알 수 없는 회차도 예제로 넣는다.</p>
 <p>실시간 단계부터는 <a href="../bus/piper_bus/contract.py">버스 접두사</a>를 시험마다 분리한다. Redis DB 번호만 바꿔서는 pub/sub 채널이 격리되지 않는다. 시뮬 시험은 전용 버스와 가상 장치만 있는 환경에서 수행한다. 화면을 추가할 때는 <a href="i18n.md">다국어 규칙</a>을 따르고 기존 WS와 heartbeat 연결을 유지한다. 관찰 기능은 끄면 구독과 부가 기록만 종료된다. 복구 시험은 세션을 종료하고 남은 요청을 무효화한 뒤 기본 모드로 새로 시작한다.</p>
 
 <!-- ───────────────────────── 9 ───────────────────────── -->
@@ -953,7 +1043,21 @@ footer { margin-top: 44px; padding-top: 14px; border-top: 1px solid var(--line);
 </table></div>
 <div class="note info"><p>새 모델은 같은 평가 묶음으로 기존 모델과 비교한 뒤 <strong>사람이 배포 여부를 결정한다.</strong> 관찰 중인 모델이 스스로 정답을 만들고 실행 중인 체크포인트나 가드 기준을 바꾸는 경로는 두지 않는다.</p></div>
 
-<footer>정본 <a href="task-verification.md">feature/task-verification.md</a> · 2026-12-27 기획 초안의 사본 (그림 2026-12-29, 12-30 추가)</footer>
+<h3><span class="n">9.1</span>학습과 검증을 반복하는 방법</h3>
+<p>사람이 확인한 원인과 복구 구간에 원본 ID와 검토 버전을 붙인다. 실패 직전의 행동은 이상 검출에 쓰고, 조작 시연에는 검토를 통과한 복구 행동만 넣는다. 검증기가 틀린 사례와 개입 없이 성공한 사례도 함께 뽑는다. 개발용 데이터에서 규칙과 모델을 비교한 뒤 고정한 모델을 별도 평가 묶음에서 한 번 검증한다. 평가 결과로 다시 조정하면 새 확증 묶음을 준비한다.</p>
+<h3><span class="n">9.2</span>다른 작업에 적용할 때 바뀌는 것</h3>
+<p>공통 기록은 현재 상태, 목표, 행동, 예상 변화, 실제 변화 다섯 항목이다. 대상 식별법과 완료 조건, 필요한 관측은 작업별로 정의한다. 사과의 색이나 20px 기준은 사과 분류 설정에만 둔다.</p>
+<div class="tw"><table class="w6">
+  <tr><th>작업</th><th>예상 변화</th><th>확인할 근거</th></tr>
+  <tr><td>컵 옮기기</td><td>컵이 목적지로 이동하고 자세 유지</td><td>컵 중심 궤적과 기울기</td></tr>
+  <tr><td>블록 쌓기</td><td>지지면 위에 블록이 남음</td><td>손을 뺀 뒤 높이와 지지 상태</td></tr>
+  <tr><td>부품 삽입</td><td>정해진 축 방향으로 삽입 깊이 증가</td><td>부품과 홈의 상대 자세, 걸림 징후</td></tr>
+  <tr><td>서랍 열기</td><td>손잡이와 서랍이 함께 이동</td><td>레일 방향 변위와 손잡이 이탈 여부</td></tr>
+  <tr><td>양팔 운반</td><td>양쪽 지지점 사이에서 물체 자세 유지</td><td>양팔의 상대 이동과 물체 기울기</td></tr>
+</table></div>
+<p>필요한 관측을 얻지 못하는 작업은 미확인으로 남긴다. 작업 확장 시험도 녹화 검증부터 시작하며 사과 분류의 자동 복구 권한은 이어받지 않는다.</p>
+
+<footer>정본 <a href="task-verification.md">feature/task-verification.md</a> · 2026-12-30 기획 초안의 사본</footer>
 
 <script>
 // 대화창 안에 끼워 보일 때는 저장소 상대 링크가 갈 곳이 없다 — 글자만 남긴다.
