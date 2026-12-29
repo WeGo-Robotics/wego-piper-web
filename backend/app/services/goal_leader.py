@@ -1176,7 +1176,10 @@ class GoalSession:
             raise Rejected("no_view", f"{cam}: {view}")
         if not (0 <= u <= w and 0 <= v <= h):
             raise Rejected("bad_request", f"{cam} 화면은 {w}x{h} 입니다 — ({u:g}, {v:g}) 는 밖입니다")
-        return sight.ray(view, u, v, w, h)
+        try:
+            return sight.ray(view, u, v, w, h)
+        except ValueError as e:
+            raise Rejected("no_view", f"{cam}: {e}") from None
 
     def _require_open(self) -> None:
         if self._writer is None or self._stop.is_set():

@@ -4542,6 +4542,7 @@
   "화면": "Screen",
   "화면 보기": "Look",
   "화면 상태가 아니라 {b}을 읽어 담고, 활성으로 지정합니다.": "Captures {b}, not what is shown on screen, and sets the profile as active.",
+  "화면({w}x{h})이 렌즈 값의 크기({W}x{H})와 비율이 다릅니다": "the picture ({w}x{h}) does not have the same shape as the lens values ({W}x{H})",
   "화면에서": "From the UI",
   "화면에서 멈춤을 눌렀습니다": "Halt was pressed on the screen",
   "화면에서 오류가 났습니다": "An error occurred on this screen",

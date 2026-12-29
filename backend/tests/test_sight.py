@@ -46,6 +46,42 @@ def test_plane_finds_the_point_it_was_shown(views, cam):
     assert got["source"] == "plane" and [got[k] for k in "xyz"] == pytest.approx([360, 50, 40], abs=0.2)
 
 
+#: .117 위 카메라의 컬러 렌즈 (2026-12-29). 중심이 화면 한가운데에서 (-9, -4) 화소 비켜 있다
+LENS = {"width": 640, "height": 480, "fx": 614.127, "fy": 612.625, "cx": 310.815, "cy": 235.818}
+
+
+def real(views, cam="top"):
+    return {k: v for k, v in views[cam].items() if k != "fovy"} | {"lens": LENS}
+
+
+def shown(view, p, size) -> tuple[float, float]:
+    """점(m)이 `size` 로 줄인 화면의 어느 화소인가 — `ray` 와 따로 적는다."""
+    x, y, z = np.array(view["mat"]).reshape(3, 3).T @ (np.asarray(p) - view["pos"])
+    n = view["lens"]
+    return (n["cx"] - n["fx"] * x / z) * size[0] / n["width"], (n["cy"] + n["fy"] * y / z) * size[1] / n["height"]
+
+
+@pytest.mark.parametrize("size", [(640, 480), (512, 384), (300, 225)])
+def test_a_real_lens_is_not_centred_and_the_picture_may_be_shrunk(views, size):
+    v = real(views)
+    got = sight.plane(sight.ray(v, *shown(v, (0.36, 0.05, 0.04), size), *size), 40)
+    assert [got[k] for k in "xyz"] == pytest.approx([360, 50, 40], abs=0.2)
+
+
+def test_ignoring_where_the_lens_is_centred_misses_by_centimetres(views):
+    """렌즈 값을 화각 하나로 줄이면 얼마나 틀리나 — 이 칸이 있는 까닭."""
+    v = real(views)
+    f = {"pos": v["pos"], "mat": v["mat"], "fovy": math.degrees(2 * math.atan(LENS["height"] / 2 / LENS["fy"]))}
+    got = sight.plane(sight.ray(f, *shown(v, (0.36, 0.05, 0.0), SIZE), *SIZE), 0)
+    assert 7 < math.hypot(got["x"] - 360, got["y"] - 50) < 20
+
+
+def test_a_cropped_picture_is_refused_not_measured_wrong(views):
+    with pytest.raises(ValueError, match="비율"):
+        sight.ray(real(views), 10, 10, 640, 360)
+    sight.ray(real(views), 10, 10, 301, 225)       # 줄이며 반올림한 만큼은 괜찮다
+
+
 def test_a_point_off_the_table_is_not_pulled_back_onto_it(views):
     """시뮬 편집기의 `ray_to_table` 은 테이블 안으로 자른다. 재는 쪽이 자르면 틀린 답을 맞다고 한다."""
     got = sight.plane(see(views, "top", (1.4, 0.6, 0.0)), 0)

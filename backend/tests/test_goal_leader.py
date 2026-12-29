@@ -555,8 +555,16 @@ def test_a_point_is_measured_from_where_the_camera_was_when_it_saw_it(arm, beati
         for bad in ({"cam": "sim_top", "u": 101, "v": 5}, {"cam": "sim_top", "u": 5, "v": 5, "cam2": "sim_top", "u2": 5, "v2": 5},
                     {"cam": "sim_top", "u": 5, "v": 5, "cam2": "sim_wrist"}):
             assert s.locate(**bad)["code"] == "bad_request"
+        lens = {"width": 1000, "height": 1000, "fx": 500.0, "fy": 500.0, "cx": 400.0, "cy": 500.0}
+        now["sim_top"] = {k: v for k, v in _eye(0.0).items() if k != "fovy"} | {"lens": lens}      # 실물의 모양 — 화면은 줄어서 나간다
+        assert _wait(lambda: len(s.look()["images"]) == 2)
+        assert (s.locate("sim_top", 40, 50)["x"], s.locate("sim_top", 50, 50)["x"]) == (0, 100)
+        now["sim_top"]["lens"] = lens | {"height": 500}
+        s.look()
+        cut = s.locate("sim_top", 50, 50)
+        assert cut["code"] == "no_view" and "비율" in cut["reason"], "잘린 화면을 쟀다"
         assert s.moves == 0 and s.summary()["rejected"] == {}, "재기는 동작이 아니다"
-        assert [c["found"]["x"] for c in s.calls if c["call"] == "locate" and c["code"] == "ok"] == [300, 200]
+        assert [c["found"]["x"] for c in s.calls if c["call"] == "locate" and c["code"] == "ok"] == [300, 200, 0, 100]
         frozen.add("sim_wrist")
         s.look()
         assert "멎어" in s.locate("sim_wrist", 50, 50)["reason"], "멎은 화면은 언제의 자세인지 모른다"

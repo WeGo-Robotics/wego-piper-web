@@ -2,8 +2,14 @@
 
 순수 계산이다. 카메라의 자세(`view`)는 부르는 쪽이 준다 — 지금 그것을 아는 곳은 시뮬뿐이다(`World.camera_poses`).
 
-`view` 는 `{"pos": [x,y,z], "mat": [9], "fovy": 세로 화각(도)}`, 길이는 m. 카메라는 자기 -z 를 보고 +x 가 화면 오른쪽,
-+y 가 위다(MuJoCo 의 규칙). 화소는 왼쪽 위가 (0,0)이다. 답은 mm.
+`view` 는 `{"pos": [x,y,z], "mat": [9], 렌즈}`, 길이는 m. 카메라는 자기 -z 를 보고 +x 가 화면 오른쪽, +y 가 위다(MuJoCo 의
+규칙 — 광학 좌표(z 앞 · y 아래)의 자세는 y 와 z 열의 부호를 뒤집어 넣는다). 화소는 왼쪽 위가 (0,0)이다. 답은 mm.
+
+렌즈는 둘 중 하나다:
+- `"fovy": 세로 화각(도)` — 렌즈 중심이 화면 한가운데인 시뮬 카메라.
+- `"lens": {"width","height","fx","fy","cx","cy"}` — 실물. 중심이 한가운데가 아니다: 무시하면 .117 의 위 카메라가 탁자에서
+  11~15mm 틀린다(§7-4). 값은 **찍은 크기** 기준이고, 줄여 보낸 화면이면 여기서 비율을 맞춘다. 칸의 중심은 +0.5 다 —
+  중심을 정수로 세는 librealsense·OpenCV 의 cx·cy 는 0.5 를 더해 넣는다. 휜 렌즈(왜곡)는 안 편다.
 """
 
 from __future__ import annotations
@@ -19,9 +25,16 @@ MIN_SPREAD = 0.05
 
 
 def ray(view: dict, u: float, v: float, w: int, h: int) -> Ray:
-    """화소 → (카메라 자리, 단위 방향)."""
-    t = math.tan(math.radians(float(view["fovy"])) / 2)
-    d = np.asarray(view["mat"], float).reshape(3, 3) @ np.array([(u / w * 2 - 1) * t * w / h, (1 - v / h * 2) * t, -1.0])
+    """화소 → (카메라 자리, 단위 방향). 화면(`w`×`h`)의 비율이 렌즈의 것과 다르면 `ValueError` — 잘린 화면이면 답이 조용히 틀린다."""
+    if n := view.get("lens"):
+        W, H = float(n["width"]), float(n["height"])
+        if abs(w / h * H / W - 1) > 0.01:        # 줄이며 반올림한 몫은 봐준다
+            raise ValueError(f"화면({w}x{h})이 렌즈 값의 크기({W:g}x{H:g})와 비율이 다릅니다")
+        x, y = (u * W / w - n["cx"]) / n["fx"], (n["cy"] - v * H / h) / n["fy"]
+    else:
+        t = math.tan(math.radians(float(view["fovy"])) / 2)
+        x, y = (u / w * 2 - 1) * t * w / h, (1 - v / h * 2) * t
+    d = np.asarray(view["mat"], float).reshape(3, 3) @ np.array([x, y, -1.0])
     return np.asarray(view["pos"], float), d / np.linalg.norm(d)
 
 
