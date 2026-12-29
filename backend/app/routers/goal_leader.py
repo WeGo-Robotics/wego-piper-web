@@ -9,7 +9,8 @@
 | `POST /api/leader/goal/halt` | 그 자리에 선다. 세션은 살아 있다. **외부가 연 것도 선다** |
 | `GET /api/leader/goal/axes` | 카메라 화면에서 팔의 앞·왼쪽이 어느 쪽인가 (시뮬의 고정 카메라) |
 | `GET /api/leader/goal/look` | 카메라 화면과 팔 상태 |
-| `GET /api/leader/goal/locate` | 받은 화면의 한 점이 팔 기준 어디인가(mm) — 높이를 주거나 두 카메라로. 시뮬만(카메라 자세를 아는 곳) |
+| `GET /api/leader/goal/locate` | 받은 화면의 한 점이 팔 기준 어디인가(mm) — 높이를 주거나 두 카메라로. 카메라 자세를 아는 곳에서만 |
+| `GET /api/leader/goal/views` | 그 팔에서 본 카메라들의 자세와 렌즈, 또는 지금 못 믿는 까닭 — 읽기만 하고 실물 팔도 된다 |
 | `POST /api/leader/goal/stop` | 그 팔의 세션 — **외부가 연 것도 닫는다**(사람이 세우는 길) |
 | `GET /api/leader/goal/journal` · `/{id}` | 지난 세션들 · 그 세션의 호출 |
 
@@ -176,6 +177,11 @@ async def halt(body: StopRequest | None = None):
 async def axes(cameras: str):
     names = [c for c in cameras.split(",") if c.startswith(G.SIM_PREFIX)][:8]
     return {"axes": await asyncio.to_thread(G.camera_axes, names)}
+
+
+@router.get("/views")
+async def views(follower: str):
+    return {"views": await asyncio.to_thread(G.camera_views, follower)}
 
 
 @router.get("/look")

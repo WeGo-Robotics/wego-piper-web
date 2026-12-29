@@ -356,6 +356,17 @@ class Bus:
     def drop_guard_reader(self, arm: str) -> None:
         self.r.delete(C.guard_key("reader", arm))
 
+    # ── 카메라 자세 (보정한 쪽 → 좌표를 재는 쪽) ──
+
+    def put_cam_views(self, arm: str, cams: dict[str, dict], by: str = "") -> None:
+        """이 팔에서 본 카메라들. `CAM_VIEWS_TTL_MS` 안에 다시 안 쓰면 사라진다. 모양은 contract.py."""
+        self.r.set(C.cam_views_key(arm), json.dumps({"by": by, "cams": cams}, ensure_ascii=False), px=C.CAM_VIEWS_TTL_MS)
+
+    def cam_views(self, arm: str) -> dict[str, dict]:
+        """컬러 세그먼트 이름 → 카메라. 알리는 쪽이 없으면 빈 dict."""
+        raw = self.r.get(C.cam_views_key(arm))
+        return json.loads(raw)["cams"] if raw else {}
+
     # ── 플러그인 상태 (plugin → 화면) ──
 
     def put_plugin_state(self, name: str, state: dict) -> None:

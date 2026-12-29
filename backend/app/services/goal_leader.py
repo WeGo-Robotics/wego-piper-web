@@ -695,8 +695,8 @@ class _Cameras:
     뒤에 멎은 것은 놓지 않는다: 그건 카메라가 죽은 것이고, 나이로 보여 준다.
     """
 
-    def __init__(self, prefix: str) -> None:
-        self.prefix = prefix
+    def __init__(self, prefix: str, follower: str) -> None:
+        self.prefix, self.follower = prefix, follower
         self._subs: dict = {}
         #: 마지막으로 **내보낸** 화면이 찍힐 때의 카메라 — 이름 → (폭, 높이, 자세 또는 못 재는 이유)
         self.seen: dict[str, tuple[int, int, dict | str]] = {}
@@ -762,7 +762,7 @@ class _Cameras:
                     out.append({"camera": n, "width": img.shape[1], "height": img.shape[0],
                                 "age_s": round(max(0.0, (time.time_ns() - got[2]) / 1e9), 2),
                                 "jpeg_b64": base64.b64encode(jpg).decode()})
-        views = camera_views() if out else {}
+        views = camera_views(self.follower) if out else {}
         for s in out:
             n = s["camera"]
             self.seen[n] = (s["width"], s["height"], "그 카메라의 화면이 멎어 있습니다" if n in frozen else
@@ -789,12 +789,32 @@ class _Cameras:
             self._subs.clear()
 
 
-def camera_views() -> dict[str, dict]:
-    """세그먼트 이름 → 카메라 자세 (`sight.ray` 가 읽는 모양). 아는 곳은 시뮬뿐이다. 못 물으면 비운다 — 화면은 그래도 나가야 한다."""
-    from app.services import sim_robot_client as sim
+def camera_views(follower: str) -> dict[str, dict | str]:
+    """세그먼트 이름 → 그 팔에서 본 카메라 자세(`sight.ray` 가 읽는 모양) 또는 지금 못 믿는 까닭.
 
-    got = sim.call("camera_poses", default=None, timeout=2)
-    return {f"{SIM_PREFIX}{n}": v for n, v in got.items()} if isinstance(got, dict) else {}
+    시뮬은 simd 가 안다. 실물은 보정한 쪽이 버스에 알린다(`Bus.put_cam_views`). 못 물으면 비운다 — 화면은 그래도 나가야 한다.
+    """
+    if follower.startswith(SIM_PREFIX):
+        from app.services import sim_robot_client as sim
+
+        got = sim.call("camera_poses", default=None, timeout=2)
+        return {f"{SIM_PREFIX}{n}": v for n, v in got.items()} if isinstance(got, dict) else {}
+    from app.services.robot_manager import _bus
+
+    try:
+        return {n: _real_view(v) for n, v in _bus().cam_views(follower).items()}
+    except Exception as exc:
+        logger.warning("%s 의 카메라 자세를 못 물었다: %s", follower, exc)
+        return {}
+
+
+def _real_view(v: dict) -> dict | str:
+    """버스의 모양(광학 좌표 · 화소 중심이 정수) → `sight` 의 모양(-z 를 본다 · 화소 중심이 +0.5)."""
+    if v.get("why"):
+        return str(v["why"])
+    T, n = np.asarray(v["T_arm_cam"], float).reshape(4, 4), v["lens"]
+    return {"pos": T[:3, 3].tolist(), "mat": (T[:3, :3] * (1, -1, -1)).ravel().tolist(),
+            "lens": {**{k: float(n[k]) for k in ("width", "height", "fx", "fy")}, "cx": n["cx"] + 0.5, "cy": n["cy"] + 0.5}}
 
 
 def camera_axes(names: list[str]) -> dict[str, dict[str, list[float]]]:
@@ -828,7 +848,7 @@ class GoalSession:
         self.follower, self.owner, self.name = follower, owner, leader_name(follower)
         self.id = f"{datetime.now():%Y%m%d-%H%M%S}-{follower}"
         self.motion: GoalMotion | None = None
-        self.cameras = _Cameras(SIM_PREFIX)
+        self.cameras = _Cameras(SIM_PREFIX, follower)
         self.started = 0.0                 # 벽시계
         self.ended = ""
         self.calls: deque = deque(maxlen=30)

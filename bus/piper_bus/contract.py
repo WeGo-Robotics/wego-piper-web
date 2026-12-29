@@ -250,6 +250,21 @@ def guard_key(kind: str, arm: str) -> str:
     return _k("guard", kind, arm)
 
 
+# ── 카메라 자세 — 팔 기준으로 카메라가 어디서 어디를 보나 (feature/space-middleware.md) ──────────────
+#
+# 보정한 쪽이 팔마다 하나를 계속 새로 쓴다: {"by", "cams": {컬러 세그먼트 이름: 카메라}}. TTL 이 지나면 사라진다 — 카메라가
+# 밀렸는지 보던 쪽이 죽으면 자세도 못 믿는다. 카메라는 둘 중 하나다:
+#   {"T_arm_cam": 4x4, "lens": {"width","height","fx","fy","cx","cy"}}
+#       팔 받침에서 본 **컬러** 카메라의 자세(m, 광학 좌표 — x 오른쪽 · y 아래 · z 앞). 렌즈는 화소 중심이 정수인
+#       librealsense 규약(`piper.depth.*` 와 같다)이고 펴진 영상의 것이다
+#   {"why": 까닭}     지금은 믿으면 안 된다 — 밀렸다 · 보정이 어긋났다. 화면과 모델에게 그대로 보인다
+CAM_VIEWS_TTL_MS: Final = 3000
+
+
+def cam_views_key(arm: str) -> str:
+    return _k("cam_views", arm)
+
+
 # ── 플러그인 상태 (plugin → 게이트웨이 화면, feature/plugins.md §7) ──────────
 #
 # 플러그인이 루프마다 갱신하는 자기 상태 KV(`phase`·fps·…). 최신값 하나만 의미가

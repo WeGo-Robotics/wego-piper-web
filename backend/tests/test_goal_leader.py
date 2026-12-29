@@ -503,7 +503,7 @@ def test_a_picture_left_by_a_scan_is_not_a_camera(tmp_path, monkeypatch):
     for _ in range(5):
         pubs["sim_wrist"].publish(img, time.time_ns() - 60 * 10**9)   # 데몬이 죽으며 남긴 것
         pubs["sim_top"].publish(img)
-    cams = G._Cameras("sim_")
+    cams = G._Cameras("sim_", FOLLOWER)
     try:
         assert [s["camera"] for s in cams.shots(None, 768, 0)] == ["sim_top"] == cams.live()
         pubs["sim_front"].publish(img)                               # 연결하면 이어서 찍힌다
@@ -539,7 +539,7 @@ def test_a_point_is_measured_from_where_the_camera_was_when_it_saw_it(arm, beati
     t = threading.Thread(target=film, daemon=True)
     t.start()
     now = {"sim_top": _eye(0.0), "sim_wrist": _eye(0.3)}
-    monkeypatch.setattr(G, "camera_views", lambda: dict(now))
+    monkeypatch.setattr(G, "camera_views", lambda follower: dict(now))
     monkeypatch.setattr(G._Cameras, "names", lambda self: list(pubs))
     try:
         G.goal_leaders.start(FOLLOWER, "internal")
@@ -803,3 +803,39 @@ def test_camera_axes_come_from_where_three_pixels_land(monkeypatch):
     assert set(got) == {"sim_top", "sim_front"}
     assert got["sim_top"]["x"] == pytest.approx([0, -1]) and got["sim_top"]["y"] == pytest.approx([-1, 0])
     assert got["sim_front"]["x"] == pytest.approx([0, 1]) and got["sim_front"]["y"] == pytest.approx([1, 0])
+
+
+def test_a_real_camera_pose_comes_from_the_bus(monkeypatch):
+    """보정한 쪽이 알린 자세로 잰 답이, 따로 적은 투영과 맞는다. 못 믿는 카메라는 그 까닭이 그대로 온다."""
+    from piper_bus import Bus
+    from piper_bus import contract as C
+
+    from app.services import sight
+
+    bus = Bus()
+    try:
+        bus.r.ping()
+    except Exception:
+        pytest.skip("Redis 가 없다")
+    # 60cm 위에서 내려다본다 — 화면 오른쪽이 팔의 -y, 아래가 -x 이고 조금 기울었다
+    c, s = np.cos(0.2), np.sin(0.2)
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = np.array([[0, -1, 0], [-1, 0, 0], [0, 0, -1.0]]) @ [[1, 0, 0], [0, c, -s], [0, s, c]], (0.3, 0.05, 0.6)
+    lens = {"width": 640, "height": 480, "fx": 614.1, "fy": 612.6, "cx": 310.3, "cy": 235.3}
+    p = np.array([0.36, -0.04, 0.0])
+    x, y, z = T[:3, :3].T @ (p - T[:3, 3])
+    u, v = lens["fx"] * x / z + lens["cx"] + 0.5, lens["fy"] * y / z + lens["cy"] + 0.5       # 왼쪽 위 모서리가 (0,0)
+    assert 0 < u < 640 and 0 < v < 480
+    monkeypatch.setattr(C, "CAM_VIEWS_TTL_MS", 400)
+    try:
+        bus.put_cam_views("can_t", {"top": {"T_arm_cam": T.tolist(), "lens": lens}, "side": {"why": "카메라가 밀렸습니다"}}, "시험")
+        got = TestClient(app).get("/api/leader/goal/views", params={"follower": "can_t"}).json()["views"]
+        assert got["side"] == "카메라가 밀렸습니다" and G.camera_views("can_other") == {}, "자세는 팔마다 다르다"
+        for k in (1.0, 0.8):                                         # 줄여 보낸 화면도
+            at = sight.plane(sight.ray(got["top"], u * k, v * k, int(640 * k), int(480 * k)), 0)
+            assert (at["x"], at["y"]) == pytest.approx((360, -40), abs=0.1)
+        assert _wait(lambda: G.camera_views("can_t") == {}), "알리던 쪽이 죽었는데 자세가 남았다"
+        bus.put_cam_views("can_t", {"top": {"lens": lens}}, "시험")
+        assert G.camera_views("can_t") == {}, "모양이 틀린 것 때문에 화면까지 막히면 안 된다"
+    finally:
+        bus.r.delete(C.cam_views_key("can_t"))
