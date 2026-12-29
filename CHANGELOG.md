@@ -9,6 +9,23 @@
 
 ---
 
+## v0.5.35 — 2026-12-30
+
+**범용 LLM 직접 조종 — 사진의 한 점에서 높이까지** ([feature/llm-direct-control.md](feature/llm-direct-control.md) §7-6)
+- `piper_locate`(`/motion/locate`)에 높이 `z` 를 안 주면 사진과 같이 찍은 깊이에서 읽고, 그렇게 읽었다고 답한다. 못 읽으면 `no_depth` 로 거절한다.
+  ⚠ 전에는 `z` 를 안 주면 말없이 탁자(0)로 쳤다 — 탁자를 뜻하면 `z=0` 을 적는다
+- 찍어 둔 실물 사진 60장으로 재면 높이가 가운데값 2.3mm, 열에 아홉은 6.1mm 안이다. 둥글거나 반짝이거나 투명한 물건은 재 보지 않았다
+
+**실물 카메라의 자리** ([feature/space-middleware.md](feature/space-middleware.md))
+- 카메라를 보정하는 쪽(Elbowroom 등)이 자세·렌즈·깊이를 바로잡는 값을 버스에 올리면(`piper:cam_views:<팔>`, 3초 지나면 사라진다) 좌표 계산이 그것을 쓴다.
+  믿을 수 없을 때는 그 이유로 거절한다. `GET /api/leader/goal/views?follower=can1` 로 실물 팔의 것도 볼 수 있다
+- 카메라의 실제 렌즈 값을 받는다 — 전에는 화각 하나로만 셈해 실물에서 11~15mm 틀렸다
+- Elbowroom 은 0.1.23 부터 깊이를 바로잡는 값까지 올린다. 없으면 자리와 높이를 안 재고 예전과 같다
+
+⚠ **실물 팔은 여전히 직접 조종으로 안 움직인다.** 녹화·추론·원격조작은 달라진 것이 없다
+
+---
+
 ## v0.5.34 — 2026-12-29
 
 **CAN 이름 규칙이 등록한 팔을 끊지 않는다** ([docs/install-troubleshooting.md](docs/install-troubleshooting.md) 9절)
