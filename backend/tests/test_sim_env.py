@@ -575,3 +575,29 @@ def test_the_teleop_keys_still_work_in_an_environment_someone_made():
     router = (REPO / "backend" / "app" / "routers" / "web_leader.py").read_text()
     assert "sim.call_strict" in router, \
         "예외를 삼켜 '물체가 없습니다' 가 'simd 가 응답하지 않습니다' 로 바뀐다"
+
+
+def test_a_height_is_read_from_the_simulated_depth():
+    """그린 깊이와 자세가 서로 맞는다 — 큐브 윗면은 40mm, 빈 테이블은 0. 컬러 화면은 그 뒤에도 그대로다."""
+    from app.services import goal_leader as G
+    from app.services import sight, sim_robot_client
+    from piper_sim.hub import SimHub
+
+    h = SimHub()
+    try:
+        before = h.cameras._ask(h.cameras.cams["top"])
+        if before is None:
+            pytest.skip("이 기계에서는 렌더가 안 된다")
+        h.reset_cube(0.35, 0.05)
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(sim_robot_client, "call", lambda name, *a, **k: getattr(h, name)(*a))
+            depth, view = G.camera_depth("sim_follower1", "sim_top", {}, 0), h.camera_poses()["top"]
+            assert "주지 않습니다" in G.camera_depth("sim_follower1", "sim_none", {}, 0)
+        for p, want in (((0.35, 0.05, 0.04), 40), ((0.45, -0.1, 0.0), 0)):
+            x, y, z = np.reshape(view["mat"], (3, 3)).T @ (np.array(p) - view["pos"])
+            f = 240 / np.tan(np.radians(view["fovy"]) / 2)
+            assert sight.height(view, depth, 320 - f * x / z, 240 + f * y / z, 640, 480) == pytest.approx(want, abs=1)
+        after = h.cameras._ask(h.cameras.cams["top"])
+        assert after.shape == before.shape and after.dtype == np.uint8 and after.std() > 5, "깊이를 그린 뒤 컬러가 깨졌다"
+    finally:
+        h.cameras.stop()

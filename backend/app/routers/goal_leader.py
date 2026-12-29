@@ -9,7 +9,7 @@
 | `POST /api/leader/goal/halt` | 그 자리에 선다. 세션은 살아 있다. **외부가 연 것도 선다** |
 | `GET /api/leader/goal/axes` | 카메라 화면에서 팔의 앞·왼쪽이 어느 쪽인가 (시뮬의 고정 카메라) |
 | `GET /api/leader/goal/look` | 카메라 화면과 팔 상태 |
-| `GET /api/leader/goal/locate` | 받은 화면의 한 점이 팔 기준 어디인가(mm) — 높이를 주거나 두 카메라로. 카메라 자세를 아는 곳에서만 |
+| `GET /api/leader/goal/locate` | 받은 화면의 한 점이 팔 기준 어디인가(mm) — 높이를 주거나, 깊이로 읽거나, 두 카메라로. 카메라 자세를 아는 곳에서만 |
 | `GET /api/leader/goal/views` | 그 팔에서 본 카메라들의 자세와 렌즈, 또는 지금 못 믿는 까닭 — 읽기만 하고 실물 팔도 된다 |
 | `POST /api/leader/goal/stop` | 그 팔의 세션 — **외부가 연 것도 닫는다**(사람이 세우는 길) |
 | `GET /api/leader/goal/journal` · `/{id}` | 지난 세션들 · 그 세션의 호출 |
@@ -116,14 +116,14 @@ async def look_session(follower: str | None, cameras: str | None, long_side: int
 
 
 class LocateQuery(BaseModel):
-    """`u`·`v` 는 마지막으로 받은 그 카메라 화면의 화소(왼쪽 위가 0,0). `cam2`·`u2`·`v2` 를 주면 `z` 는 안 쓴다."""
+    """`u`·`v` 는 마지막으로 받은 그 카메라 화면의 화소(왼쪽 위가 0,0). `z` 를 안 주면 깊이로 읽는다. `cam2`·`u2`·`v2` 를 주면 `z` 는 안 쓴다."""
 
     model_config = {"extra": "forbid", "allow_inf_nan": False}
 
     cam: str
     u: float
     v: float
-    z: float = 0.0
+    z: float | None = None
     cam2: str | None = None
     u2: float | None = None
     v2: float | None = None

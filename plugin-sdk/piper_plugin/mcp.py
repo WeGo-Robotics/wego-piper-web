@@ -537,7 +537,8 @@ LOCATE_DESCRIPTION = """화면의 한 점이 팔 기준으로 어디인지 잰�
 
 cam·u·v: 카메라 이름과 그 화면의 화소. 왼쪽 위가 (0,0), u 는 오른쪽, v 는 아래. **그 카메라에서 마지막으로 받은 화면**의 화소여야
 한다 — 그 화면이 찍힐 때의 자세로 재므로 뒤에 팔이 움직였어도 된다. 물건이 움직였으면 다시 본다.
-한 화면이면 높이 z(mm)인 평면과 만나는 곳이다. 테이블에 닿은 자리는 z=0, 물건 윗면의 점은 그 윗면의 높이를 준다. 높이가 틀리면 답도 어긋난다.
+z 를 안 주면 그 점에 보이는 겉면의 높이를 깊이로 읽는다(source 가 depth). 못 읽는 자리나 카메라면 no_depth 로 거절한다.
+높이를 알면 z(mm)를 준다 — 그 높이의 평면과 만나는 곳이다(plane). 테이블에 닿은 자리는 z=0. 높이가 틀리면 답도 그만큼 어긋난다.
 같은 점을 다른 카메라에서도 찍어 cam2·u2·v2 를 주면 높이까지 잰다. gap_mm 은 두 시선이 어긋난 거리다 — 크면 같은 점이 아니다."""
 
 
@@ -562,7 +563,7 @@ def _motion_tools(server, core: PiperMcp, run, READ, ACT, STOP) -> None:
         return _with_images(run(core.look, cameras))
 
     @tool(name="piper_locate", annotations=READ, description=LOCATE_DESCRIPTION)
-    def piper_locate(cam: str, u: float, v: float, z: float = 0.0,
+    def piper_locate(cam: str, u: float, v: float, z: float | None = None,
                      cam2: str | None = None, u2: float | None = None, v2: float | None = None) -> dict:
         return run(core.locate, cam=cam, u=u, v=v, z=z, cam2=cam2, u2=u2, v2=v2)
 

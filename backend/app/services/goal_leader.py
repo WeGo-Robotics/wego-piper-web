@@ -698,8 +698,8 @@ class _Cameras:
     def __init__(self, prefix: str, follower: str) -> None:
         self.prefix, self.follower = prefix, follower
         self._subs: dict = {}
-        #: 마지막으로 **내보낸** 화면이 찍힐 때의 카메라 — 이름 → (폭, 높이, 자세 또는 못 재는 이유)
-        self.seen: dict[str, tuple[int, int, dict | str]] = {}
+        #: 마지막으로 **내보낸** 화면이 찍힐 때의 카메라 — 이름 → (폭, 높이, 자세 또는 못 재는 이유, 깊이 또는 못 읽는 이유)
+        self.seen: dict[str, tuple] = {}
         self._lock = threading.Lock()
 
     def live(self) -> list[str]:
@@ -765,8 +765,8 @@ class _Cameras:
         views = camera_views(self.follower) if out else {}
         for s in out:
             n = s["camera"]
-            self.seen[n] = (s["width"], s["height"], "그 카메라의 화면이 멎어 있습니다" if n in frozen else
-                            views.get(n, "그 카메라의 자세를 모릅니다"))
+            view = "그 카메라의 화면이 멎어 있습니다" if n in frozen else views.get(n, "그 카메라의 자세를 모릅니다")
+            self.seen[n] = (s["width"], s["height"], view, view if isinstance(view, str) else camera_depth(self.follower, n, view, after_ns))
         return out
 
     def ages(self) -> dict[str, float]:
@@ -814,7 +814,73 @@ def _real_view(v: dict) -> dict | str:
         return str(v["why"])
     T, n = np.asarray(v["T_arm_cam"], float).reshape(4, 4), v["lens"]
     return {"pos": T[:3, 3].tolist(), "mat": (T[:3, :3] * (1, -1, -1)).ravel().tolist(),
-            "lens": {**{k: float(n[k]) for k in ("width", "height", "fx", "fy")}, "cx": n["cx"] + 0.5, "cy": n["cy"] + 0.5}}
+            "lens": {**{k: float(n[k]) for k in ("width", "height", "fx", "fy")}, "cx": n["cx"] + 0.5, "cy": n["cy"] + 0.5},
+            "depth": v.get("depth") or {"why": "이 카메라의 깊이를 바로잡아 주는 곳이 없습니다"}}
+
+
+def camera_depth(follower: str, name: str, view: dict, after_ns: int):
+    """그 카메라가 `after_ns` 뒤에 잰 깊이(`sight.Depth`) 또는 못 읽는 까닭. 높이는 `locate` 가 물을 때 읽지만, **깊이는 화면과 같이 든다** —
+    뒤에 팔이 그 자리를 가렸을 수 있다. 실물은 바로잡는 값이 있는 것만 쓴다: 그대로는 검은 탁자를 12mm 낮게 읽는다(§7-6)."""
+    try:
+        return (_sim_depth(name) if follower.startswith(SIM_PREFIX) else _real_depth(name, view, after_ns))
+    except Exception as exc:
+        logger.warning("%s 의 깊이를 못 읽었다: %s", name, exc)
+        return "깊이를 읽다가 실패했습니다"
+
+
+def _sim_depth(name: str):
+    import zlib
+
+    from app.services import sim_robot_client as sim
+    from app.services import sight
+
+    got = sim.call("camera_depth", name.removeprefix(SIM_PREFIX), default=None, timeout=2)
+    if not got:
+        return "시뮬이 깊이를 주지 않습니다"
+    w, h = got["width"], got["height"]
+    z = np.frombuffer(zlib.decompress(base64.b64decode(got["z"])), np.uint16).reshape(h, w) * got["units_m"]
+    T, f = np.eye(4), h / 2 / math.tan(math.radians(got["fovy"]) / 2)
+    T[:3, :3], T[:3, 3] = np.reshape(got["mat"], (3, 3)) * (1, -1, -1), got["pos"]
+    return sight.Depth(z, f, f, w / 2 - 0.5, h / 2 - 0.5, T)
+
+
+def _real_depth(name: str, view: dict, after_ns: int):
+    """STUDIO 가 내는 깊이 원본(`piper.depth.*`)을 버스가 준 값으로 바로잡는다. 깊이 카메라의 자세는 컬러의 자세에서 공장 값으로 되짚는다."""
+    from piper_shm import SegmentError
+    from piper_shm import depth as D
+
+    from app.services import sight
+
+    fix = view["depth"]
+    if "inv_m" not in fix:
+        return str(fix.get("why") or "이 카메라의 깊이를 바로잡아 주는 곳이 없습니다")
+    for seg in D.list_segments():
+        try:
+            r = D.DepthReader(seg)
+        except (SegmentError, OSError):
+            continue
+        try:
+            m = r.meta
+            if (m["color"] or {}).get("segment") != name:
+                continue
+            if any(m["coeffs"]):
+                return "이 카메라의 깊이는 렌즈가 휘어 있어 못 씁니다"
+            end = time.monotonic() + 1.0
+            got = r.read()
+            while (got is None or got[2] < after_ns) and time.monotonic() < end and not r.orphaned:
+                got = r.read_new(0.1) or got
+            if got is None or got[2] < after_ns:
+                return "이 카메라의 깊이가 멎어 있습니다"
+        finally:
+            r.close()
+        h, w = got[0].shape
+        z = got[0] * float(m["units_m"])
+        a, b, c = map(float, fix["inv_m"])
+        k = a + b * ((np.arange(w) + 0.5) / w * 2 - 1)[None] + c * ((np.arange(h) + 0.5) / h * 2 - 1)[:, None]
+        C = np.eye(4)
+        C[:3, :3], C[:3, 3] = np.reshape(view["mat"], (3, 3)) * (1, -1, -1), view["pos"]
+        return sight.Depth(z / (1 - z * k), m["fx"], m["fy"], m["cx"], m["cy"], C @ np.linalg.inv(np.asarray(m["color"]["T_depth_color"], float)))
+    return "이 카메라의 깊이 스트림이 꺼져 있습니다 — 카메라 화면에서 깊이(Depth)를 연결하세요"
 
 
 def camera_axes(names: list[str]) -> dict[str, dict[str, list[float]]]:
@@ -1156,9 +1222,11 @@ class GoalSession:
             out["note"] = "보이는 카메라가 없습니다 — 사람이 카메라 화면에서 연결해야 합니다"
         return out
 
-    def locate(self, cam: str, u: float, v: float, z: float = 0.0, cam2: str | None = None,
+    def locate(self, cam: str, u: float, v: float, z: float | None = None, cam2: str | None = None,
                u2: float | None = None, v2: float | None = None) -> dict:
-        """화면의 한 점 → 팔 기준 좌표(mm). **그 화면이 찍힐 때의 자세로** 잰다 — 뒤에 팔이 움직였어도 맞다. 팔은 안 움직인다."""
+        """화면의 한 점 → 팔 기준 좌표(mm). **그 화면이 찍힐 때의 자세로** 잰다 — 뒤에 팔이 움직였어도 맞다. 팔은 안 움직인다.
+
+        높이 `z` 를 안 주면 그때의 깊이로 읽고, 못 읽으면 거절한다 — 짐작한 높이로 답하면 10mm 틀릴 때 옆으로도 10mm 틀린다(§7-6)."""
         from app.services import sight
 
         args = {k: x for k, x in dict(cam=cam, u=u, v=v, z=None if cam2 else z, cam2=cam2, u2=u2, v2=v2).items() if x is not None}
@@ -1168,9 +1236,12 @@ class GoalSession:
         code, reason, got = "ok", "", None
         try:
             if cam2 is None:
-                got = sight.plane(self._ray(cam, u, v), z)
+                ray = self._ray(cam, u, v)
+                got = sight.plane(ray, self._height(cam, u, v) if z is None else z)
                 if got is None:
                     raise Rejected("no_hit", "그 시선은 그 높이의 평면과 만나지 않습니다")
+                if z is None:
+                    got["source"] = "depth"
             else:
                 if cam2 == cam:
                     raise Rejected("bad_request", "cam2 는 다른 카메라여야 합니다")
@@ -1191,7 +1262,7 @@ class GoalSession:
         if cam not in self.cameras.seen:
             seen = ", ".join(self.cameras.seen)
             raise Rejected("no_view", f"{cam} 의 화면을 아직 안 받았습니다" + (f" — 받은 것은 {seen} 입니다" if seen else " — 먼저 화면을 보세요"))
-        w, h, view = self.cameras.seen[cam]
+        w, h, view, _ = self.cameras.seen[cam]
         if isinstance(view, str):
             raise Rejected("no_view", f"{cam}: {view}")
         if not (0 <= u <= w and 0 <= v <= h):
@@ -1200,6 +1271,18 @@ class GoalSession:
             return sight.ray(view, u, v, w, h)
         except ValueError as e:
             raise Rejected("no_view", f"{cam}: {e}") from None
+
+    def _height(self, cam: str, u: float, v: float) -> float:
+        """그 화소에 보이는 겉면의 높이(mm). `_ray` 가 받아 준 화소만."""
+        from app.services import sight
+
+        w, h, view, depth = self.cameras.seen[cam]
+        if isinstance(depth, str):
+            raise Rejected("no_depth", f"{cam}: {depth}")
+        z = sight.height(view, depth, u, v, w, h)
+        if z is None:
+            raise Rejected("no_depth", f"{cam}: ({u:g}, {v:g}) 자리의 깊이를 못 읽었습니다 — 높이 z 를 주거나 다른 카메라로 같은 점을 찍으세요")
+        return z
 
     def _require_open(self) -> None:
         if self._writer is None or self._stop.is_set():

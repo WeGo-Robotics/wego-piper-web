@@ -521,6 +521,15 @@ def _eye(x: float) -> dict:
     return {"pos": [x, 0.0, 0.5], "mat": [1, 0, 0, 0, 1, 0, 0, 0, 1], "fovy": 90.0}
 
 
+def _flat(x: float, z: float):
+    """`_eye(x)` 와 같은 자리에서 본, 높이 `z` 의 평평한 면."""
+    from app.services import sight
+
+    T = np.diag([1.0, -1.0, -1.0, 1.0])
+    T[:3, 3] = x, 0.0, 0.5
+    return sight.Depth(np.full((100, 100), 0.5 - z), 50, 50, 49.5, 49.5, T)
+
+
 def test_a_point_is_measured_from_where_the_camera_was_when_it_saw_it(arm, beating, monkeypatch, tmp_path):
     """손목 카메라는 팔과 같이 움직인다. 화면을 준 뒤에 팔이 갔어도 그 화면의 화소는 그때의 자세로 재야 맞다."""
     from piper_shm import Publisher
@@ -539,7 +548,9 @@ def test_a_point_is_measured_from_where_the_camera_was_when_it_saw_it(arm, beati
     t = threading.Thread(target=film, daemon=True)
     t.start()
     now = {"sim_top": _eye(0.0), "sim_wrist": _eye(0.3)}
+    deep = {"sim_wrist": _flat(0.3, 0.1)}              # 카메라에서 40cm 앞에 평평한 것 — 높이 100mm
     monkeypatch.setattr(G, "camera_views", lambda follower: dict(now))
+    monkeypatch.setattr(G, "camera_depth", lambda follower, n, view, after: deep.get(n, "깊이가 없습니다"))
     monkeypatch.setattr(G._Cameras, "names", lambda self: list(pubs))
     try:
         G.goal_leaders.start(FOLLOWER, "internal")
@@ -547,7 +558,12 @@ def test_a_point_is_measured_from_where_the_camera_was_when_it_saw_it(arm, beati
         assert s.locate("sim_wrist", 50, 50)["code"] == "no_view", "보여 준 적 없는 화면을 쟀다"
         assert _wait(lambda: len(s.look()["images"]) == 2)
         now["sim_wrist"] = _eye(0.9)                    # 화면을 준 뒤에 팔이 움직였다
-        got = s.locate("sim_wrist", 50, 50)
+        deep["sim_wrist"] = _flat(0.9, 0.3)
+        read = s.locate("sim_wrist", 75, 50)
+        assert (read["source"], read["x"], read["z"]) == ("depth", 500, 100), "높이를 안 주면 그 화면과 같이 든 깊이로 읽는다"
+        no = s.locate("sim_top", 50, 50)
+        assert no["code"] == "no_depth" and "깊이가 없습니다" in no["reason"] and "x" not in no, "못 읽은 높이를 지어냈다"
+        got = s.locate("sim_wrist", 50, 50, z=0)
         assert got["ok"] and (got["x"], got["y"], got["z"]) == (300, 0, 0)
         # (0.2, 0, 0.1) 이 두 화면에 찍히는 곳
         two = s.locate("sim_top", 75, 50, cam2="sim_wrist", u2=37.5, v2=50)
@@ -558,13 +574,13 @@ def test_a_point_is_measured_from_where_the_camera_was_when_it_saw_it(arm, beati
         lens = {"width": 1000, "height": 1000, "fx": 500.0, "fy": 500.0, "cx": 400.0, "cy": 500.0}
         now["sim_top"] = {k: v for k, v in _eye(0.0).items() if k != "fovy"} | {"lens": lens}      # 실물의 모양 — 화면은 줄어서 나간다
         assert _wait(lambda: len(s.look()["images"]) == 2)
-        assert (s.locate("sim_top", 40, 50)["x"], s.locate("sim_top", 50, 50)["x"]) == (0, 100)
+        assert (s.locate("sim_top", 40, 50, z=0)["x"], s.locate("sim_top", 50, 50, z=0)["x"]) == (0, 100)
         now["sim_top"]["lens"] = lens | {"height": 500}
         s.look()
         cut = s.locate("sim_top", 50, 50)
         assert cut["code"] == "no_view" and "비율" in cut["reason"], "잘린 화면을 쟀다"
         assert s.moves == 0 and s.summary()["rejected"] == {}, "재기는 동작이 아니다"
-        assert [c["found"]["x"] for c in s.calls if c["call"] == "locate" and c["code"] == "ok"] == [300, 200, 0, 100]
+        assert [c["found"]["x"] for c in s.calls if c["call"] == "locate" and c["code"] == "ok"] == [500, 300, 200, 0, 100]
         frozen.add("sim_wrist")
         s.look()
         assert "멎어" in s.locate("sim_wrist", 50, 50)["reason"], "멎은 화면은 언제의 자세인지 모른다"
@@ -839,3 +855,41 @@ def test_a_real_camera_pose_comes_from_the_bus(monkeypatch):
         assert G.camera_views("can_t") == {}, "모양이 틀린 것 때문에 화면까지 막히면 안 된다"
     finally:
         bus.r.delete(C.cam_views_key("can_t"))
+
+
+def test_a_real_height_is_read_from_depth_only_when_it_is_corrected(monkeypatch, tmp_path):
+    """깊이 원본을 버스가 준 값으로 바로잡아 읽는다. 바로잡는 값이 없거나 깊이가 멎었으면 까닭을 준다 — 그대로 읽으면 12mm 틀린다."""
+    from piper_shm import depth as D
+    from piper_shm import segment as S
+
+    from app.services import sight
+
+    monkeypatch.setattr(S, "SHM_DIR", tmp_path)
+    w, h, lens = 320, 240, {"fx": 200.0, "fy": 200.0, "cx": 160.0, "cy": 118.0}
+    color = {"width": 640, "height": 480, "fx": 600.0, "fy": 600.0, "cx": 310.0, "cy": 236.0}
+    X = np.eye(4)
+    X[0, 3] = 0.015                                                  # 컬러가 깊이의 15mm 옆에 있다
+    T = np.diag([1.0, -1.0, -1.0, 1.0])
+    T[:3, 3] = 0.3, 0.0, 0.8
+    meta = {"width": w, "height": h, **lens, "model": "none", "coeffs": [0.0] * 5, "units_m": 0.0001, "fps": 30, "serial": "1", "device": "D435I",
+            "color": {**color, "segment": "top", "T_depth_color": X.tolist()}}
+    fix = [-0.02, 0.01, 0.005]
+    s, t = (np.arange(w) + 0.5) / w * 2 - 1, (np.arange(h) + 0.5) / h * 2 - 1
+    true = np.full((h, w), 0.76)                                     # 높이 40mm 의 평평한 것
+    raw = (1 / (1 / true + fix[0] + fix[1] * s[None] + fix[2] * t[:, None]) / 0.0001).round().astype(np.uint16)
+    assert abs(raw[120, 160] * 0.1 - 760) > 8
+    view = G._real_view({"T_arm_cam": (T @ X).tolist(), "lens": color, "depth": {"inv_m": fix}})
+    out = D.DepthWriter("top_depth", meta)
+    try:
+        assert "멎어" in G.camera_depth("can1", "top", view, 0)
+        out.publish(raw, 1000)
+        assert "멎어" in G.camera_depth("can1", "top", view, 2000), "화면보다 먼저 찍힌 깊이는 다른 때의 것이다"
+        got = G.camera_depth("can1", "top", view, 500)
+        for u, v in ((320, 240), (100, 400), (600, 50)):
+            assert sight.height(view, got, u, v, 640, 480) == pytest.approx(40, abs=0.3)
+        assert "꺼져" in G.camera_depth("can1", "side", view, 0)
+        assert "바로잡아" in G.camera_depth("can1", "top", view | {"depth": G._real_view({"T_arm_cam": T.tolist(), "lens": color})["depth"]}, 0)
+        assert G.camera_depth("can1", "top", view | {"depth": {"why": "탁자가 안 보입니다"}}, 0) == "탁자가 안 보입니다"
+        assert "실패" in G.camera_depth("can1", "top", view | {"depth": {"inv_m": [1]}}, 0), "모양이 틀려도 화면은 나가야 한다"
+    finally:
+        out.close()

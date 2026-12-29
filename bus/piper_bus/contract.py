@@ -257,6 +257,9 @@ def guard_key(kind: str, arm: str) -> str:
 #   {"T_arm_cam": 4x4, "lens": {"width","height","fx","fy","cx","cy"}}
 #       팔 받침에서 본 **컬러** 카메라의 자세(m, 광학 좌표 — x 오른쪽 · y 아래 · z 앞). 렌즈는 화소 중심이 정수인
 #       librealsense 규약(`piper.depth.*` 와 같다)이고 펴진 영상의 것이다
+#       "depth" (선택)  이 카메라의 `piper.depth.*` 를 바로잡는 값. 없으면 그 깊이로 거리를 재지 않는다
+#           {"inv_m": [a, b, c]}   참 거리 z' 는 1/z' = 1/z − (a + b·s + c·t) (1/m). s·t 는 화소의 자리로 왼쪽·위 끝이 -1, 오른쪽·아래 끝이 1
+#           {"why": 까닭}          자세는 믿어도 되는데 깊이는 아니다
 #   {"why": 까닭}     지금은 믿으면 안 된다 — 밀렸다 · 보정이 어긋났다. 화면과 모델에게 그대로 보인다
 CAM_VIEWS_TTL_MS: Final = 3000
 

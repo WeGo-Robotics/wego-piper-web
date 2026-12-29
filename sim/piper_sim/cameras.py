@@ -13,10 +13,12 @@ camerad 와 같은 계약·같은 어휘. 다른 점:
 - **세그먼트는 BGR** 이다 (detectord 가 RGB 로 오독했던 사고의 재발 방지 — 소비자 규약).
 """
 
+import base64
 import logging
 import queue
 import threading
 import time
+import zlib
 
 import numpy as np
 
@@ -27,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 CAMERAS = ("top", "front", "wrist")
 DEFAULT_WHT = (640, 480, 15)
+DEPTH_UNITS_M = 0.0001
 
 
 def _next_due(prev_due: float | None, now: float, period: float) -> float:
@@ -151,6 +154,11 @@ class SimCameraHub:
             publish.stop(cam_id, unlink_segment=False)
         return True, "ok"
 
+    def depth(self, name: str) -> dict | None:
+        """지금 깊이 한 장과 그때의 카메라 — `locate` 가 높이를 읽는다. 물을 때만 그린다(늘 내면 렌더가 두 배다). 픽셀은 uint16, 0 = 너무 멀다."""
+        cam = self.cams.get(name)
+        return None if cam is None else self._ask(cam, self._render_depth)
+
     def list_controls(self, cam_id: str) -> list[dict]:
         cam = self._cam(cam_id)
         if cam is None:
@@ -254,6 +262,22 @@ class SimCameraHub:
         out = emulate(rgb, cam.controls)
         return np.ascontiguousarray(out[..., ::-1])   # RGB → **BGR** (세그먼트 규약)
 
+    def _render_depth(self, cam: _SimCamera) -> dict:
+        world = self._world_provider()
+        w, h, _ = cam.want
+        r, m = self._renderer(w, h), world.model
+        with world._lock:
+            c = m.camera(cam.name).id
+            at = {"pos": world.data.cam_xpos[c].tolist(), "mat": world.data.cam_xmat[c].tolist(), "fovy": float(m.cam_fovy[c])}
+            r.update_scene(world.data, camera=cam.name)
+        r.enable_depth_rendering()
+        try:
+            z = r.render() / DEPTH_UNITS_M
+        finally:
+            r.disable_depth_rendering()
+        z = np.where(z < 65535, z, 0).astype(np.uint16)
+        return {"width": w, "height": h, "units_m": DEPTH_UNITS_M, "z": base64.b64encode(zlib.compress(z.tobytes(), 1)).decode(), **at}
+
     def _ensure_thread(self) -> None:
         with self._lock:
             if self._running:
@@ -262,12 +286,12 @@ class SimCameraHub:
             self._thread = threading.Thread(target=self._loop, daemon=True, name="sim-render")
             self._thread.start()
 
-    def _ask(self, cam: _SimCamera, timeout_s: float = 5.0):
+    def _ask(self, cam: _SimCamera, draw=None, timeout_s: float = 5.0):
         """다른 스레드에서 한 장 부탁한다 — 렌더는 렌더 스레드만 한다."""
         self._ensure_thread()
         done = threading.Event()
         box: list = []
-        self._jobs.put((cam, box, done))
+        self._jobs.put((cam, draw or self._render, box, done))
         if not done.wait(timeout_s):
             return None
         return box[0] if box else None
@@ -282,12 +306,12 @@ class SimCameraHub:
                 self._drop_renderers()
             # 1) 요청 큐 (probe 등) — 연결 여부와 무관하게 먼저
             try:
-                cam, box, done = self._jobs.get_nowait()
+                cam, draw, box, done = self._jobs.get_nowait()
             except queue.Empty:
                 pass
             else:
                 try:
-                    box.append(self._render(cam))
+                    box.append(draw(cam))
                 except Exception as exc:
                     logger.warning("렌더 실패 (%s, 요청): %s", cam.id, exc)
                 finally:

@@ -332,6 +332,9 @@ class SimHub:
     def camera_poses(self) -> dict:
         return self._world().camera_poses()
 
+    def camera_depth(self, name: str) -> dict | None:
+        return self.cameras.depth(str(name))
+
     def point_from_view(self, cam: str = "top", u: float = 0.5, v: float = 0.5,
                         aspect: float = 4.0 / 3.0, z: float = 0.0) -> dict:
         """클릭한 픽셀 → **테이블 위의 한 점**. 물체는 안 건드린다.

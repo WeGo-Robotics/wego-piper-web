@@ -105,3 +105,26 @@ def test_rays_that_meet_nothing_say_so():
     assert sight.two_view((o, down), (o + 0.1, down)) is None
     behind = np.array([1.0, 0.0, 0.0])                    # 두 직선은 만나지만 한쪽 카메라의 뒤다
     assert sight.two_view((o, down), (np.array([1.0, 0.0, 0.0]), behind)) is None
+
+
+def test_a_height_is_read_where_the_other_lens_sees_it(views):
+    """깊이 카메라는 컬러와 다른 자리·다른 렌즈다. 상자의 윗면·탁자·모서리·못 읽은 자리."""
+    v = real(views)
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = np.reshape(v["mat"], (3, 3)) * (1, -1, -1), np.array(v["pos"]) + (0.0, 0.05, 0.0)
+    b, a = np.mgrid[:400, :640]
+    d = np.stack([(a - 320) / 400, (b - 200) / 400, np.ones(a.shape)], -1) @ T[:3, :3].T
+    top, floor = ((z - T[2, 3]) / d[..., 2] for z in (0.04, 0.0))
+    p = T[:3, 3] + d * top[..., None]
+    box = (np.abs(p[..., 0] - 0.36) < 0.02) & (np.abs(p[..., 1] - 0.05) < 0.02)
+    z = np.where(box, top, floor)
+    p = T[:3, 3] + d * z[..., None]
+    z[np.hypot(p[..., 0] - 0.30, p[..., 1] + 0.1) < 0.03] = 0
+    depth = sight.Depth(z, 400, 400, 320, 200, T)
+
+    def at(*p, size=(640, 480)):
+        return sight.height(v, depth, *shown(v, p, size), *size)
+    assert at(0.36, 0.05, 0.04) == at(0.36, 0.05, 0.04, size=(512, 384)) == pytest.approx(40, abs=0.1)
+    assert at(0.45, -0.05, 0.0) == pytest.approx(0, abs=0.1)
+    assert at(0.36, 0.0685, 0.04) == pytest.approx(40, abs=0.1), "물건의 끝을 눌렀는데 뒤의 탁자를 읽었다"
+    assert at(0.30, -0.1, 0.0) is None

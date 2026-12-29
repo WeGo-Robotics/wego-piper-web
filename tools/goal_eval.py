@@ -569,6 +569,9 @@ def locate(out: Path, n: int, k: int, of: int) -> None:
                         p = ask(cam=cam, u=u, v=v, z=zz)
                         if p:
                             rows.append((f"{cam} plane z={zz}", math.hypot(p["x"] - c[0], p["y"] - c[1]), None))
+                    p = ask(cam=cam, u=u, v=v)
+                    if p:
+                        rows.append((f"{cam} depth", math.hypot(p["x"] - c[0], p["y"] - c[1]), p["z"] - 40))
                     eps = rng.normal(0, 5, 2)
                     p = ask(cam=cam, u=min(max(u + eps[0], 0), w), v=min(max(v + eps[1], 0), h), z=40)
                     if p:

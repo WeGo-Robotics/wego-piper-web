@@ -1,4 +1,5 @@
-"""화면의 한 점이 팔 기준으로 어디인가 — 시선 하나는 평면과, 시선 둘은 서로 만나는 곳 (feature/llm-direct-control.md §4-3).
+"""화면의 한 점이 팔 기준으로 어디인가 — 시선 하나는 평면(그 높이는 받거나 깊이로 읽는다)과, 시선 둘은 서로 만나는 곳
+(feature/llm-direct-control.md §4-3).
 
 순수 계산이다. 카메라의 자세(`view`)는 부르는 쪽이 준다(`goal_leader.camera_views` — 시뮬은 simd, 실물은 보정한 쪽이 버스에).
 
@@ -15,6 +16,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -22,6 +24,21 @@ Ray = tuple[np.ndarray, np.ndarray]
 
 #: 두 시선이 이보다 나란하면 만나는 곳을 믿을 수 없다 (사이 각의 sin, 약 3°)
 MIN_SPREAD = 0.05
+#: 깊이로 높이를 읽을 때 — 누른 자리 둘레(폭 640 화면의 화소) · 그 안에서 가장 가까운 면으로 치는 두께(m) · 적어도 이만큼은 읽혀야 한다.
+#: 이 값들로 잰 오차가 §7-6 이다
+AROUND_PX, NEAR_M, MIN_READ = 4, 0.015, 3
+
+
+@dataclass(frozen=True)
+class Depth:
+    """화면이 찍힐 때의 깊이. `z` 는 **바로잡은** 거리(m, 0 = 못 읽음), 렌즈는 화소 중심이 정수(librealsense), `T` 는 팔에서 본 깊이 카메라(광학 좌표)."""
+
+    z: np.ndarray
+    fx: float
+    fy: float
+    cx: float
+    cy: float
+    T: np.ndarray
 
 
 def ray(view: dict, u: float, v: float, w: int, h: int) -> Ray:
@@ -36,6 +53,28 @@ def ray(view: dict, u: float, v: float, w: int, h: int) -> Ray:
         x, y = (u / w * 2 - 1) * t * w / h, (1 - v / h * 2) * t
     d = np.asarray(view["mat"], float).reshape(3, 3) @ np.array([x, y, -1.0])
     return np.asarray(view["pos"], float), d / np.linalg.norm(d)
+
+
+def height(view: dict, depth: Depth, u: float, v: float, w: int, h: int) -> float | None:
+    """그 화소에 보이는 겉면의 높이(mm). 깊이와 컬러는 다른 렌즈라, 깊이를 펴서 이 화면에 다시 찍어 본다. 못 읽은 자리면 None."""
+    b, a = np.nonzero(depth.z > 0)
+    d = depth.z[b, a].astype(float)
+    p = np.stack([(a - depth.cx) / depth.fx * d, (b - depth.cy) / depth.fy * d, d], 1) @ depth.T[:3, :3].T + depth.T[:3, 3]
+    q = (p - np.asarray(view["pos"], float)) @ np.asarray(view["mat"], float).reshape(3, 3)
+    far = -q[:, 2]                               # 카메라는 -z 를 본다
+    p, q, far = p[far > 0], q[far > 0], far[far > 0]
+    x, y = q[:, 0] / far, q[:, 1] / far
+    if n := view.get("lens"):
+        x, y = (x * n["fx"] + n["cx"]) * w / n["width"], (n["cy"] - y * n["fy"]) * h / n["height"]
+    else:
+        f = h / 2 / math.tan(math.radians(float(view["fovy"])) / 2)
+        x, y = w / 2 + x * f, h / 2 - y * f
+    r = AROUND_PX * w / 640
+    on = (np.abs(x - u) <= r) & (np.abs(y - v) <= r)
+    if on.sum() < MIN_READ:
+        return None
+    on &= far < np.percentile(far[on], 20) + NEAR_M          # 물건의 끝을 눌렀으면 뒤의 바닥이 아니라 물건이다
+    return round(float(np.median(p[on, 2])) * 1000, 1)
 
 
 def plane(r: Ray, z_mm: float) -> dict | None:
