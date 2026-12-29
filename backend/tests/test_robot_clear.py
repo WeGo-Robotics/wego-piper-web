@@ -99,7 +99,7 @@ def test_no_alert_survives_the_clear(monkeypatch):
     """
     from app.services import device_watch as dw
 
-    monkeypatch.setattr(dw, "_survey_arms", lambda: (set(), {"can1", "can2"}))
+    monkeypatch.setattr(dw, "_survey_arms", lambda: (set(), {"can1", "can2"}, {"can0"}))
     monkeypatch.setattr("app.services.robot_manager.lost_arms",
                         lambda: [{"id": "can3", "at": 1.0}])
     monkeypatch.setattr("app.services.robot_manager.robotd_available", lambda: True)

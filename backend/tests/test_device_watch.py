@@ -21,8 +21,9 @@ from app.services import device_watch as W
 
 
 class _Arm:
-    def __init__(self, iface, ready=True, role="follower", connected=True):
+    def __init__(self, iface, ready=True, role="follower", connected=True, responding=None):
         self.iface, self.ready, self.role = iface, ready, role
+        self.responding = responding
         # 장치 사실. 사람이 정한 등록(`ready`)과 다르다 — 요약이 이 둘을 가른다.
         self.connected = connected
 
@@ -49,7 +50,7 @@ class _Cam:
 def world(monkeypatch):
     """장치·데몬·세그먼트를 통째로 가짜로. 하드웨어 없이 모든 갈래를 만든다."""
     state = {"arms": [], "cams": [], "robotd": True, "rsd": True, "camerad": True,
-             "arm_fresh": [], "arm_stale": [], "cam_fresh": [], "cam_stale": []}
+             "arm_fresh": [], "arm_stale": [], "arm_silent": [], "cam_fresh": [], "cam_stale": []}
 
     class _RM:
         arms = {}
@@ -63,9 +64,9 @@ def world(monkeypatch):
     monkeypatch.setattr("app.services.realsense_manager.rs_available", lambda: state["rsd"])
     monkeypatch.setattr("app.services.v4l2_client.v4l2_hub.available", lambda: state["camerad"])
     monkeypatch.setattr("app.services.camera_manager.camera_manager", cm)
-    # `(발행 중, 멈춘 채 남아 있는)` — 판정이 보는 유일한 입력이다
+    # `(발행 중, 멈춘 채 남아 있는[, 팔은 한 번도 발행 안 한])` — 판정이 보는 유일한 입력이다
     monkeypatch.setattr(W, "_survey_arms",
-                        lambda: (set(state["arm_fresh"]), set(state["arm_stale"])))
+                        lambda: (set(state["arm_fresh"]), set(state["arm_stale"]), set(state["arm_silent"])))
     monkeypatch.setattr(W, "_survey_cameras",
                         lambda: (set(state["cam_fresh"]), set(state["cam_stale"])))
 
@@ -154,6 +155,76 @@ def test_a_single_device_is_not_called_all(world):
     world["apply"]()
     new, _ = W.DeviceWatch().check()
     assert [a.reason for a in new] == ["device_gone"]
+
+
+# ── 아직 한 번도 못 들은 팔 — 사라진 것이 아니다 ────────────────────────────
+
+def test_leaders_that_are_switched_off_are_not_called_gone(world):
+    """**회귀** — .117 에서 리더 둘이 꺼져 있었을 뿐인데 "로봇팔 2개가 한꺼번에 사라졌습니다 … 데몬을 먼저 보고"
+    가 떴다. 할 일은 팔을 켜는 것이다."""
+    world["arms"] = [_Arm("can0", role="leader", responding=False), _Arm("can1"),
+                     _Arm("can2", role="leader", responding=False)]
+    world["arm_fresh"], world["arm_silent"] = ["can1"], ["can0", "can2"]
+    world["apply"]()
+    w = W.DeviceWatch()
+    new, _ = w.check()
+    assert [(a.ident, a.reason) for a in new] == [("can0", "no_signal"), ("can2", "no_signal")]
+    assert all("전원" in a.text and "움직여" in a.text and "USB" not in a.text and "systemctl" not in a.text
+               for a in new)
+    assert all(a.connected for a in world["arms"]), "연결된 팔을 없는 것으로 내렸다"
+
+    world["arm_fresh"], world["arm_silent"] = ["can0", "can1"], ["can2"]      # 하나를 켜고 움직였다
+    new, gone = w.check()
+    assert new == [] and [a.ident for a in gone] == ["can0"]
+
+
+def test_a_powered_leader_nobody_moved_is_normal(world):
+    """켜진 리더도 움직이기 전엔 조용하다 — 게이트웨이를 재시작할 때마다 경보가 되면 안 된다."""
+    world["arms"] = [_Arm("can0", role="leader", responding=True)]
+    world["arm_silent"] = ["can0"]
+    world["apply"]()
+    assert W.DeviceWatch().check() == ([], [])
+
+
+def test_a_silent_follower_is_told_to_check_power(world):
+    """팔로워는 가만히 있어도 보낸다 — 조용하면 전원이나 CAN 이다."""
+    world["arms"] = [_Arm("can1", responding=False)]
+    world["arm_silent"] = ["can1"]
+    world["apply"]()
+    new, _ = W.DeviceWatch().check()
+    assert [a.reason for a in new] == ["no_signal"]
+    assert "전원" in new[0].text and "CAN" in new[0].text
+
+
+def test_a_silent_arm_does_not_hide_one_that_stopped(world):
+    world["arms"] = [_Arm("can0", role="leader", responding=False), _Arm("can1")]
+    world["arm_stale"], world["arm_silent"] = ["can1"], ["can0"]
+    world["apply"]()
+    new, _ = W.DeviceWatch().check()
+    assert {a.ident: a.reason for a in new} == {"can1": "device_gone", "can0": "no_signal"}
+
+
+def test_a_dead_daemon_comes_before_silent_arms(world):
+    world["arms"] = [_Arm("can0", role="leader", responding=False)]
+    world["arm_silent"], world["robotd"] = ["can0"], False
+    world["apply"]()
+    new, _ = W.DeviceWatch().check()
+    assert [a.reason for a in new] == ["daemon_down"]
+
+
+def test_the_survey_tells_never_published_from_stopped(monkeypatch):
+    ages = {"can0": float("inf"), "can1": 0.0, "can2": 60.0}
+
+    class _Reader:
+        def __init__(self, iface):
+            self.iface = iface
+
+        def age_s(self):
+            return ages[self.iface]
+
+    monkeypatch.setattr("piper_shm.arm.list_segments", lambda: [f"{i}.state" for i in ages])
+    monkeypatch.setattr("piper_shm.arm.StateReader", _Reader)
+    assert W._survey_arms() == ({"can1"}, {"can2"}, {"can0"})
 
 
 # ── 데몬이 죽은 것과 구분한다 ───────────────────────────────────────────────

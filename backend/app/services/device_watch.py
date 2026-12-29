@@ -84,11 +84,15 @@ STALE_S = 5.0
 # 화면이 문장을 따로 조립하면 한쪽만 고쳐져 어긋난다 (`_usb_warning` 과 같은 규칙).
 
 
-def _survey_arms() -> tuple[set[str], set[str]]:
-    """`(발행 중, 멈춘 채 남아 있는)` 팔."""
+def _survey_arms() -> tuple[set[str], set[str], set[str]]:
+    """`(발행 중, 멈춘 채 남아 있는, 아직 한 번도 발행 안 한)` 팔.
+
+    셋째는 사라진 것이 아니다 — robotd 가 붙었지만 팔에서 관절값을 **한 번도 못 들었다**(전원이 꺼진 팔,
+    아직 안 움직인 리더). 멈춘 것과 섞으면 데몬과 USB 를 보라고 하게 된다.
+    """
     from piper_shm.arm import StateReader, list_segments
 
-    fresh, stale = set(), set()
+    fresh, stale, silent = set(), set(), set()
     for name in list_segments():
         if not name.endswith(".state"):
             # `.action` 은 소비자가 쓰는 것 — 팔이 살아 있다는 증거가 아니다
@@ -99,12 +103,13 @@ def _survey_arms() -> tuple[set[str], set[str]]:
         except Exception:
             continue
         try:
-            (fresh if reader.age_s() <= STALE_S else stale).add(iface)
+            age = reader.age_s()
+            (silent if age == float("inf") else fresh if age <= STALE_S else stale).add(iface)
         finally:
             close = getattr(reader, "close", None)
             if close:
                 close()
-    return fresh, stale
+    return fresh, stale, silent
 
 
 def _survey_cameras() -> tuple[set[str], set[str]]:
@@ -164,6 +169,17 @@ def _all_gone(kind: str, daemon: str, count: int) -> Alert:
                  f"{what} {count}개가 **한꺼번에** 사라졌습니다. 개별 USB 문제가 아닙니다 — "
                  f"`systemctl --user status piper-{daemon}` 로 데몬을 먼저 보고, "
                  "데몬이 멀쩡하면 USB 컨트롤러가 내려간 것입니다(`dmesg | tail`).")
+
+
+def _no_signal(iface: str, role: str) -> Alert:
+    """붙었는데 팔에서 아직 아무것도 못 들었다 — 사라진 것도, 데몬이나 USB 탓도 아니다."""
+    if role == "leader":
+        text = (f"리더 팔 {iface} 에서 신호가 없습니다. 전원을 켜고 한 번 움직여 보세요 — "
+                "리더 팔은 움직이기 전에는 신호를 보내지 않습니다.")
+    else:
+        text = (f"로봇팔 {iface} 에서 신호가 없습니다. 팔 전원과 CAN 케이블을 확인하세요. "
+                "이 상태로 녹화·추론을 시작하면 시작하자마자 실패합니다.")
+    return Alert("robot", iface, role if role != "unknown" else iface, "no_signal", text)
 
 
 def _stalled(kind: str, ident: str, name: str) -> Alert:
@@ -437,13 +453,16 @@ class DeviceWatch:
             return declared
 
         try:
-            alive, stopped = _survey_arms()
+            _, stopped, silent = _survey_arms()
         except Exception as exc:
             logger.debug("팔 신선도 조회 실패: %s", exc)
             return []
 
         missing = sorted(i for i in stopped if _ours(i))
-        if not missing:
+        # 켜져 있는(펌웨어 질의에 답한) 리더가 조용한 것은 정상이다 — 사람이 움직이면 발행이 시작된다
+        quiet = [_no_signal(i, arms[i].role) for i in sorted(silent) if _ours(i)
+                 and not (arms[i].role == "leader" and getattr(arms[i], "responding", None))]
+        if not missing and not quiet:
             # 발행이 아무것도 없다 — 쥐고 있다고 **기록된** 팔이 있는데 데몬이 죽었으면
             # 그건 알린다. 팔을 안 연 유휴 상태와는 다르다.
             held = [a for a in robot_manager.arms.values() if a.ready]
@@ -455,9 +474,9 @@ class DeviceWatch:
         # ⚠ **둘 이상일 때만** "한꺼번에" 다. 하나뿐이면 "전부"와 "그 하나"를
         # 구분할 수 없고, 그때는 그 장치의 USB 를 보라는 쪽이 쓸모 있다.
         if len(missing) >= 2:
-            return [_all_gone("robot", "robotd", len(missing))]
+            return [_all_gone("robot", "robotd", len(missing)), *quiet]
 
-        return [_device_gone("robot", i, _name(i)) for i in missing]
+        return [_device_gone("robot", i, _name(i)) for i in missing] + quiet
 
     def _cameras(self) -> list[Alert]:
         from app.services.camera_manager import camera_manager

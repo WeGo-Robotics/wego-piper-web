@@ -77,7 +77,8 @@ export type DeviceAlert = {
    *  `all_gone` = 한꺼번에 전부 (데몬 또는 USB 컨트롤러 — 확인법이 다르다).
    *  안 가르면 데몬이 죽었을 때 USB 를 확인하러 가게 만든다. */
   /** `kernel_stuck` = USB 가 커널 안에서 멈췄다 — 프로그램으로는 못 풀고 **재부팅**이다. */
-  reason: 'device_gone' | 'daemon_down' | 'all_gone' | 'stalled' | 'kernel_stuck'
+  /** `no_signal` = 팔에 붙었는데 아직 아무 신호도 못 들었다 (전원이 꺼진 팔). */
+  reason: 'device_gone' | 'daemon_down' | 'all_gone' | 'stalled' | 'kernel_stuck' | 'no_signal'
     | 'bus_down' | 'bus_stale' | 'gpu_lost' | 'gpu_error'
   text: string
   /** 이 버튼을 누르면 풀린다 — 경보 옆에 단다. */
