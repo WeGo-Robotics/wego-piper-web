@@ -63,8 +63,9 @@ STOPS, DRIFT_NM = 8, 0.008
 FREE_NM = 0.45
 #: 새 자리를 받아들일 때 이 안(mm + °)의 자리는 모두 견준다 — 하나씩만 견주면 조금씩 따라 올라간다
 NEAR = 60.0
-#: 누른 채 출발하면 그 자리보다 이만큼 더 눌러야 닿은 것이다. 떼려는 팔이 첫 틱에 걸리면 도로 눌러 앉는다
-MORE_NM = 0.6
+#: 누른 채 출발하면 그 자리보다 이만큼 더 눌러야 닿은 것이다. 떼려는 팔이 첫 틱에 걸리면 도로 눌러 앉는다. 안 닿은 자리에서
+#: `DEEPER`(mm + °) 넘게 더 멀어졌으면 떼는 것이 아니라 더 누르는 것이라 안 봐준다
+MORE_NM, DEEPER = 0.6, 1.0
 #: 위아래로 누르면 J2·3·5 가 같이 바뀐다. 셋의 합에 이것을 곱해 한 관절의 변화처럼 친다 — 한 관절씩 볼 때보다
 #: 3~5mm 먼저 안다(실물 기록 셋). 옆에서 닿으면 J1·4·6 이라 한 관절도 따로 본다
 PRESS, PRESS_SHARE = [1, 2, 4], 0.65
@@ -104,7 +105,7 @@ class ContactWatch:
         self._ease_until = self._deaf_until = 0.0
         self.at: np.ndarray | None = None        # 지금 집게의 자세(4×4, m). 가는 동안만 — 서 있으면 None
         self._stops: deque = deque(maxlen=STOPS)                  # 안 닿은 채 서 있던 자리의 (토크, 자세)
-        self._from = 0.0                         # 이 걸음이 출발할 때 이미 누르고 있던 만큼
+        self._from = self._far = 0.0             # 이 걸음이 출발할 때 이미 누르고 있던 만큼, 안 닿은 자리까지의 거리
         self.rise = np.zeros(len(JOINTS))        # 마지막 표본의 변화
         self.top = (0.0, "")                     # `mark()` 뒤로 가장 컸던 변화 — 임계를 고를 근거
 
@@ -125,6 +126,7 @@ class ContactWatch:
                     self._stops.append((v, at))
             else:
                 self._from = size(self._drift(v, at))
+                self._far = min(d for d, _ in self._ranked(at))
         self.top = (0.0, "")
         self._ease_until = t + EASE_S
 
@@ -138,11 +140,19 @@ class ContactWatch:
             return None
         return self._apart(v, *min(self._ranked(at), key=lambda s: s[0]))
 
-    def _free(self, v: np.ndarray, at: np.ndarray) -> bool:
-        """여기 서 있는 것이 안 닿은 것인가. 가까운 자리(`NEAR`) 모두와 견준다. 처음 선 자리는 믿는 수밖에 없다."""
+    def _pressed(self, v: np.ndarray, at: np.ndarray | None) -> np.ndarray | None:
+        """가까운 자리(`NEAR`) 모두와 견준 차이 가운데 가장 큰 것. 가장 가까운 자리는 벌써 살짝 눌린 자리일 수 있다
+        (`FREE_NM` 까지는 받아들인다) — 천천히 누르면 거기하고만 견줘서는 그만큼 늦게 안다."""
+        if at is None or not self._stops:
+            return None
         ranked = sorted(self._ranked(at), key=lambda s: s[0])
         near = [s for s in ranked if s[0] <= NEAR] or ranked[:1]
-        return all(size(self._apart(v, *s)) <= FREE_NM for s in near)
+        return max((self._apart(v, *s) for s in near), key=size)
+
+    def _free(self, v: np.ndarray, at: np.ndarray) -> bool:
+        """여기 서 있는 것이 안 닿은 것인가. 처음 선 자리는 믿는 수밖에 없다."""
+        d = self._pressed(v, at)
+        return d is None or size(d) <= FREE_NM
 
     def _ranked(self, at: np.ndarray) -> list[tuple[float, np.ndarray]]:
         return [(sum(step_size(T0, at)), v0) for v0, T0 in self._stops]
@@ -165,8 +175,9 @@ class ContactWatch:
         drift = self._drift(v, self.at)
         if drift is not None:
             self.rise = np.where(np.abs(drift) <= FREE_NM, 0.0, self.rise)      # 안 닿았던 때의 값으로 돌아가는 것이다
-            if size(drift) > size(self.rise):
-                self.rise = drift
+            most = self._pressed(v, self.at)
+            if size(most) > size(self.rise):
+                self.rise = most
         i, much = int(np.abs(self.rise).argmax()), size(self.rise)
         if much > self.top[0]:
             self.top = (round(much, 2), JOINTS[i])
@@ -176,7 +187,7 @@ class ContactWatch:
         if abs(v[k]) >= self.hard_nm:
             return Contact(JOINTS[k], float(abs(v[k])), "hard")
         need = self.rise_nm * (EASE if drift is None and t < self._ease_until else 1.0)
-        if self._from:
+        if self._from and not (drift is not None and min(d for d, _ in self._ranked(self.at)) > self._far + DEEPER):
             need = max(need, min(self._from, self.rise_nm) + MORE_NM)      # 위를 막는다 — 안 그러면 걸음마다 봐주게 된다
         self._over = self._over + 1 if much >= need else 0
         return Contact(JOINTS[i], much, "rise") if self._over >= self.samples else None
