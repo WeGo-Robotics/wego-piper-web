@@ -10,7 +10,8 @@
 
 ## 목표는 집게 중심이다
 
-link6 이 아니라 **손가락 끝 사이의 점**이다(`TOOL`, link6 에서 90mm 앞). 그 차이를 부르는 쪽이 계산하지 않는다.
+link6 이 아니라 **손가락 끝 사이의 점**이다(`tool_for` — link6 에서 시뮬 90mm, 실물 142.5mm 앞). 그 차이를 부르는 쪽이
+계산하지 않는다.
 좌표는 팔 기준이고 x 앞·y 왼쪽·z 위, 단위는 mm·도다.
 
 ## 가기 전에 길을 다 푼다
@@ -103,10 +104,31 @@ ERR_COMM = 0x3F
 #: 집게 중심이 있어도 되는 상자(mm). 테이블 위 물건을 쥐려면 손가락 끝이 z≈0 근처까지 내려가야 한다
 BOX = {"x": (100.0, 500.0), "y": (-300.0, 300.0), "z": (0.0, 450.0)}
 
-#: link6 → 손가락 끝 사이. `sim_demo.FINGER_REACH` 의 실측값
-TOOL = np.eye(4)
-TOOL[2, 3] = 0.090
-TOOL.setflags(write=False)
+
+def _tip(mm: float) -> np.ndarray:
+    T = np.eye(4)
+    T[2, 3] = mm / 1000.0
+    T.setflags(write=False)
+    return T
+
+
+#: link6 → 손가락 끝 사이. **시뮬의 그리퍼와 실물이 다르다.** 시뮬은 `sim_demo.FINGER_REACH` 의 실측값이고, 실물은 AgileX 의
+#: 그리퍼 형상에서 142.5mm 다 (2026-12-30 깊이로 잰 값은 약 143mm). 실물에 시뮬 값을 쓰면 손가락이 말한 자리보다 5cm 더 내려간다
+TOOL, TOOL_REAL = _tip(90.0), _tip(142.5)
+
+#: 방향을 맞게 고르면 **어디든 닿는** 상자(mm). 막지 않는다 — 밖이어도 닿는 자리가 많고, 막는 것은 `BOX` 와 풀이다.
+#: `down` 은 `orient="down"` 에 yaw 를 `DOWN_YAWS` 중에서 고를 때, `slanted` 는 아래에서 45° 안, `any` 는 아무 방향이다.
+#: 자기 충돌과 테이블(z=0)까지 본 값이다. `down` 은 이 모듈의 풀이로 20mm 간격을 다 풀었고, 나머지는 관절 한계에서 10° 를
+#: 남긴 10mm 지도에서 왔다 (wego-axiom 의 `piper_workspace/box_check.py`, 2026-12-30). 지도는 실물 그리퍼로 만들어, 시뮬의
+#: `slanted`·`any` 는 아래쪽이 실제보다 좁다
+BOXES = {"down": {"x": (180.0, 340.0), "y": (-220.0, 220.0), "z": (20.0, 130.0)},
+         "slanted": {"x": (150.0, 500.0), "y": (-300.0, 300.0), "z": (40.0, 280.0)},
+         "any": {"x": (130.0, 500.0), "y": (-300.0, 300.0), "z": (50.0, 450.0)}}
+BOXES_REAL = {"down": {"x": (160.0, 340.0), "y": (-220.0, 220.0), "z": (8.0, 80.0)},
+              "slanted": {"x": (210.0, 500.0), "y": (-300.0, 300.0), "z": (0.0, 270.0)},
+              "any": {"x": (140.0, 500.0), "y": (-300.0, 300.0), "z": (0.0, 450.0)}}
+#: 왼쪽(y+)과 오른쪽에서 먼저 해 볼 yaw. 한쪽만 쓰면 손목이 반대편까지 안 돈다
+DOWN_YAWS = {"left": 123.0, "right": 93.0}
 
 _XYZ, _RPY = ("x", "y", "z"), ("roll", "pitch", "yaw")
 _DXYZ, _DRPY = ("dx", "dy", "dz"), ("droll", "dpitch", "dyaw")
@@ -197,6 +219,13 @@ def pose_dict(T: np.ndarray) -> dict[str, float]:
             "roll": round(float(r), 1), "pitch": round(float(p), 1), "yaw": round(float(y), 1)}
 
 
+def tool_for(follower: str, model) -> tuple[np.ndarray, dict]:
+    """그 팔의 집게 중심과 방향별 상자. 외부 그리퍼가 달렸으면 모델의 말단이 벌써 집게 중심이고, 상자는 재지 않아 없다."""
+    if model.tool is not None:
+        return np.eye(4), {}
+    return (TOOL, BOXES) if follower.startswith(SIM_PREFIX) else (TOOL_REAL, BOXES_REAL)
+
+
 def _box():
     from piper_robot.endpose import WorkspaceBox
 
@@ -208,13 +237,13 @@ def _box():
 class GoalMotion:
     """검사하고, 길을 풀고, 틱마다 하나씩 낸다. 시각과 팔로워의 실측은 밖에서 준다."""
 
-    def __init__(self, model, q0_rad, gripper0: float, *, tool: np.ndarray = TOOL,
+    def __init__(self, model, q0_rad, gripper0: float, *, tool: np.ndarray = TOOL, boxes: dict = BOXES,
                  floor_cm: float | None = None, stroke_mm: float = 68.0, limits: Limits = Limits()) -> None:
         self.full = model
         self.model = model.commandable()     # 푼 해가 팔에 그대로 명령되는 범위 (`ArmModel.commandable`)
         self.tool, self.tool_inv = tool, np.linalg.inv(tool)
         self.floor_cm, self.stroke_mm, self.limits = floor_cm, float(stroke_mm), limits
-        self.box = _box()
+        self.box, self.boxes = _box(), boxes
         self.q = np.asarray(q0_rad, float).copy()      # 지금 내는 관절 목표
         self.gripper = float(gripper0)                 # 지금 내는 그리퍼 목표
         self.legs: list[Leg] = []
@@ -253,6 +282,15 @@ class GoalMotion:
         reach = float(self.fk(q)[2, 3] - self.full.lowest_z(q)) * 1000.0
         # 0.5 는 IK 가 남기는 오차 몫이다 — 말해 준 값이 걸리면 안 된다
         return max(BOX["z"][0], float(math.ceil(self.floor_cm * 10.0 + reach + 0.5)))
+
+    def space(self) -> dict:
+        """갈 수 있는 곳 — 막는 상자(`box_mm`), 방향별로 닿는 상자, 아래를 볼 때의 최저, link6 에서 집게 중심까지."""
+        low = self.down_min_z()
+        boxes = {name: {k: list(v) for k, v in b.items()} for name, b in self.boxes.items()}
+        if boxes and low is not None:          # 바닥 한계가 더 높으면 그것이 바닥이다
+            boxes["down"]["z"][0] = max(boxes["down"]["z"][0], low)
+        return {"box_mm": {k: list(v) for k, v in BOX.items()}, "boxes_mm": boxes, "down_min_z_mm": low,
+                "tip_mm": round(float(self._flange_to_tip()[2, 3]) * 1000.0, 1)}
 
     def _flange_to_tip(self) -> np.ndarray:
         return self.tool if self.full.tool is None else np.asarray(self.full.tool.T) @ self.tool
@@ -1031,9 +1069,8 @@ class GoalSession:
         v = rec["values"]
         q0 = K.norm_to_rad(np.array([[v[j] for j in K.ARM_JOINTS]], float))[0]
         model = end_effector.model_for(self.follower)
-        # 외부 그리퍼가 달렸으면 모델의 말단이 벌써 집게 중심이다
-        self.motion = GoalMotion(model, q0, float(v.get("gripper", 0.0)),
-                                 tool=TOOL if model.tool is None else np.eye(4), floor_cm=self._floor_cm(),
+        tool, boxes = tool_for(self.follower, model)
+        self.motion = GoalMotion(model, q0, float(v.get("gripper", 0.0)), tool=tool, boxes=boxes, floor_cm=self._floor_cm(),
                                  stroke_mm=end_effector.grip_max_um(self.follower) / 1000.0,
                                  limits=REAL if self.real else Limits())
         self.started, self._t0 = time.time(), time.monotonic()
@@ -1388,7 +1425,7 @@ class GoalSession:
             self._require_open()
             q = self.motion.actual_q if self.motion.actual_q is not None else self.motion.q
             out = {"ok": True, **self.motion.report(), "joints_deg": [round(float(d), 1) for d in np.degrees(q)],
-                   "box_mm": {k: list(v) for k, v in BOX.items()}, "down_min_z_mm": self.motion.down_min_z(), **self._budget()}
+                   **self.motion.space(), **self._budget()}
             self._log("look", {"cameras": cameras} if cameras else {}, "ok", "")
         out["images"] = self.cameras.shots(cameras, long_side, time.time_ns())
         if not out["images"]:
@@ -1522,7 +1559,7 @@ class GoalSession:
                 "ahead": {"mm": round(mm, 1), "deg": round(deg, 1)},
                 "limits": {"step_mm": m.limits.step_mm, "step_deg": m.limits.step_deg, "path": m.limits.path,
                            "far": m.limits.far} if m is not None else {},
-                "box_mm": {k: list(v) for k, v in BOX.items()}, "down_min_z_mm": m.down_min_z() if m is not None else None,
+                **(m.space() if m is not None else {}),
                 "cameras": self.cameras.live(), "frame_age_s": self.cameras.ages(),
                 **({"feel": {"nm": self._torque.now, "err": self._err} if self._torque is not None else None} if self.real else {}),
                 "calls": calls, "summary": self.summary()}

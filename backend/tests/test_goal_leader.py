@@ -184,6 +184,49 @@ def test_the_lowest_looking_down_height_is_true_everywhere(motion):
     assert motion.down_min_z() is None
 
 
+@pytest.mark.parametrize("follower, tip", [("sim_follower1", 90.0), ("can1", 142.5)])
+def test_the_tool_point_is_the_fingertip_of_that_arm(over_q, follower, tip):
+    """시뮬 그리퍼는 90mm, 실물은 142.5mm 다. 같은 관절이면 link6 은 같고 집게 중심만 다르다."""
+    model = ArmModel.load("piper")
+    tool, boxes = G.tool_for(follower, model)
+    m = G.GoalMotion(model, over_q, 0.0, tool=tool, boxes=boxes, floor_cm=-4.0)
+    assert np.linalg.norm(m.fk(over_q)[:3, 3] - model.fk(over_q)[:3, 3]) * 1000 == pytest.approx(tip)
+    assert m.space()["tip_mm"] == tip and set(m.space()["boxes_mm"]) == {"down", "slanted", "any"}
+
+
+def test_an_external_gripper_already_ends_at_its_own_centre():
+    class Held:
+        tool = object()
+    tool, boxes = G.tool_for("can1", Held())
+    assert np.array_equal(tool, np.eye(4)) and boxes == {}, "실물 값을 또 더하면 두 번 더하는 것이다"
+
+
+@pytest.mark.parametrize("follower", ["sim_follower1", "can1"])
+def test_everywhere_in_the_looking_down_box_is_reached(follower):
+    """모델에게 말해 주는 상자다(`boxes_mm`). 모서리까지 `orient="down"` 과 말해 준 yaw 로 닿아야 한다."""
+    model = ArmModel.load("piper")
+    tool, boxes = G.tool_for(follower, model)
+    m = G.GoalMotion(model, _rad(PARKED), 0.0, tool=tool, boxes=boxes, floor_cm=-4.0)
+    b = m.space()["boxes_mm"]["down"]
+    for x in np.linspace(*b["x"], 4):
+        for y in np.linspace(*b["y"], 7):
+            for z in b["z"]:
+                T = np.eye(4)
+                T[:3, :3], T[:3, 3] = m.down(G.DOWN_YAWS["left" if y > 0 else "right"]), np.array([x, y, z]) / 1000
+                sol = m.model.ik_far(T @ m.tool_inv, m.q)
+                assert sol.ok, f"({x:.0f}, {y:.0f}, {z:.0f}) 에 못 닿는다"
+                assert m.full.lowest_z(sol.q) * 100 >= m.floor_cm
+
+
+def test_a_high_floor_raises_the_looking_down_box(over_q):
+    low = lambda cm: G.GoalMotion(ArmModel.load("piper"), over_q, 0.0, tool=G.TOOL_REAL, boxes=G.BOXES_REAL,   # noqa: E731
+                                  floor_cm=cm).space()
+    assert low(-4.0)["boxes_mm"]["down"]["z"][0] == G.BOXES_REAL["down"]["z"][0]
+    high = low(3.0)
+    assert high["boxes_mm"]["down"]["z"][0] == high["down_min_z_mm"] > 30
+    assert G.BOXES_REAL["down"]["z"][0] == 8.0, "상수를 고쳐 쓰면 다음 세션이 틀린다"
+
+
 def test_outside_the_box_only_the_way_back_is_open(over_q, monkeypatch):
     m = G.GoalMotion(ArmModel.load("piper"), over_q, 100.0)
     monkeypatch.setattr(m, "box", type(m.box)(x=(350.0, 500.0)))
@@ -1078,7 +1121,7 @@ def test_a_real_arm_waits_and_shows_only_the_listed_cameras(guarded, beating, mo
             G.goal_leaders.start("cantest1", "external")
         monkeypatch.setattr("app.services.robot_manager.get_safety", lambda: {"enabled": True, "min_z_cm": 0.0})
         st = G.goal_leaders.start("cantest1", "external")
-        assert st["state"] == "waiting" and st["real"]
+        assert st["state"] == "waiting" and st["real"] and st["tip_mm"] == 142.5
         with pytest.raises(G.GoalError, match="한 팔만"):
             G.goal_leaders.start("cantest2", "external")
         s = G.goal_leaders.get(None, "external")

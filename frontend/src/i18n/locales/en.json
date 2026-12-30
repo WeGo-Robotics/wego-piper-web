@@ -3961,6 +3961,7 @@
   "초기화 이후 · 누적 RX {num} / TX {num_2}": "Since reset · cumulative RX {num} / TX {num_2}",
   "초기화 중…": "Resetting…",
   "초당 패킷 · 최근 {minutes}분": "Packets per second · last {minutes} min",
+  "초록 안은 지금 기울기로 닿는 곳 — 높이 {lo}~{hi}mm": "Inside the green box is reachable at this tilt — height {lo}–{hi} mm",
   "초점": "Focus",
   "총 약 {total}": "about {total} in total",
   "최근 15분 · 0–100%": "Last 15 min · 0–100%",

@@ -326,7 +326,8 @@ class PiperMcp:
         self.motion_pump = MotionPump(self.api, str(out.get("id")), interval_s=self.heartbeat_s, poll_s=self.poll_s)
         self.motion_pump.start()
         # 화면을 위한 필드(호출 꼬리 등)는 모델에게 군더더기다
-        return {k: out[k] for k in ("id", "follower", "state", "limits", "pose", "gripper", "down_min_z_mm", "budget", "cameras") if k in out}
+        return {k: out[k] for k in ("id", "follower", "state", "limits", "pose", "gripper", "boxes_mm", "down_min_z_mm", "budget", "cameras")
+                if k in out}
 
     def move(self, body: dict) -> dict:
         return self._motion("POST", "move", body, MOVE_TIMEOUT_S)
@@ -522,6 +523,8 @@ MOVE_DESCRIPTION = """집게를 목표 자리로 옮기고, 팔이 선 뒤의 �
 z 가 높으면 못 닿고, **down_min_z_mm(시작할 때와 piper_look 이 준다) 밑으로는 못 내려간다**. 손가락은
 앞뒤(x)로 벌어진다 — 이때 yaw 가 93 이다. 돌아간 물건은 yaw 를 같이 준다(orient="down" 과 함께 줄 수 있는 각도는 이것뿐):
 위에서 보아 반시계로 30° 돌아 있으면 yaw=123, 시계로 30° 면 yaw=63. 물건의 각도를 그대로 적는 것이 아니다. 팔이 접혀 있으면 먼저 아래를 보게 하고 멀리 간다.
+boxes_mm(시작할 때와 piper_look 이 준다)은 방향을 맞게 고르면 어디든 닿는 상자다 — down 은 orient="down", slanted 는 아래에서 45° 안,
+any 는 아무 방향. down 의 왼쪽(y+)은 yaw 123, 오른쪽은 93 이 닿는다. 그 밖도 닿는 자리가 많지만 거절당할 수 있다. 막는 상자는 box_mm 이다.
 orient="demo1"~"demo3" 은 바로 그 자리에서 사람이 쓴 방향이다(많이 쓴 것부터, 자리마다 다르다). 높은 곳이나 옆은 이쪽이 잘 닿는다.
 unreachable 이면 그 자리에 닿는 것들이 orients 로 온다 — tilt_deg 는 똑바로 아래에서 기운 각도다. 지어내지 말고 거기서 고른다.
 gripper: 0 닫힘 ~ 100 열림(약 68mm). 그 자리에 **도착한 뒤에** 움직인다. 닫은 뒤 gripper.holding 이 true 면 무언가를 쥔 것이다.
@@ -562,7 +565,7 @@ def _motion_tools(server, core: PiperMcp, run, READ, ACT, STOP) -> None:
         return run(core.motion_start, follower, real_rules)
 
     @tool(name="piper_look", annotations=READ,
-          description="지금 화면과 팔 상태 — 카메라마다 그림 한 장, 집게 중심 자세(mm·도, 팔 기준), 벌림, 작업 공간 상자(box_mm), "
+          description="지금 화면과 팔 상태 — 카메라마다 그림 한 장, 집게 중심 자세(mm·도, 팔 기준), 벌림, 작업 공간 상자(box_mm)와 방향별로 닿는 상자(boxes_mm), "
                       "아래를 볼 때의 최저 높이(down_min_z_mm), 남은 예산. "
                       "팔이 가는 중이면 선 뒤의 것이다. cameras 로 고를 수 있다(기본 전부).")
     def piper_look(cameras: list[str] | None = None) -> list:
