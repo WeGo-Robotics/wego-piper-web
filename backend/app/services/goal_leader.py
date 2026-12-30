@@ -85,6 +85,8 @@ HOLD_MM = 3.0
 
 #: 세션 예산 — 자세 하나가 동작 하나다
 MAX_MOVES, MAX_SECONDS, IDLE_S = 60, 600.0, 300.0
+#: "이어서 허락" (§5-10) — 사람이 허락하며 켠다. 이 시간(초) 안에, 이만큼 더, 앞 세션이 닫힌 지 이만큼(초) 안에 다시 열 때만 안 묻는다
+AGAIN_S, AGAIN_N, AGAIN_GAP_S = 600.0, 3, 30.0
 #: 박동이 끊긴 뒤 세션을 닫기까지 — 그 사이 estopd 가 먼저 알아채고 저널에 남긴다. 팔은 이미 서 있다
 BEAT_GRACE_S = 0.8
 
@@ -95,6 +97,7 @@ WAITING = "사람의 허락을 기다리고 있습니다 — 직접 조종 화�
 
 #: 실물 규칙에서 이만큼 닿으면 세션을 닫는다 — 위험한 동작을 되풀이해 하드웨어가 상한 전례가 있다(§1-2)
 MAX_CONTACTS = 3
+TOUCHED = f"무언가에 {MAX_CONTACTS}번 닿았다 — 장면을 보고 다시 여세요"
 #: 닿아서 선 뒤 왔던 길로 되짚는 만큼(틱) — 40mm/s 로 가던 중이면 15mm 쯤
 BACK_TICKS = 12
 #: 관절 통신이 끊긴 비트(`Arm._ERR_BITS` 0~5) — 이 상태로는 어디 있는지도, 서는지도 모른다
@@ -1000,7 +1003,7 @@ class GoalSession:
         self._lock = threading.RLock()     # 허락하다 실패하면 쥔 채로 닫는다
         self._stop = threading.Event()
         self._arrived = threading.Condition(self._lock)
-        self._err = 0                      # 팔이 말하는 오류 비트
+        self._err = self._errs = 0         # 팔이 말하는 오류 비트 — 지금 것, 세션 동안의 것 모두
 
     @property
     def running(self) -> bool:
@@ -1090,7 +1093,7 @@ class GoalSession:
                 time.sleep(0.02)
         self.cameras.refresh()
 
-    def approve(self) -> None:
+    def approve(self, note: str = "") -> None:
         """사람이 허락했다. 예산은 이때부터 센다. 비밀번호는 부르는 쪽(라우터)이 확인한다."""
         with self._lock:
             self._require_open()
@@ -1109,7 +1112,7 @@ class GoalSession:
                 raise
             self.waiting = False
             self._t0 = self._last_call = time.monotonic()
-            self._log("approve", {}, "ok", "")
+            self._log("approve", {}, "ok", note)
         logger.info("목표 리더 허락됨: %s", self.follower)
 
     def stop(self, why: str) -> dict:
@@ -1166,6 +1169,7 @@ class GoalSession:
                     fresh = rec is not None and self._age(rec) <= STATE_STALE_S
                     if rec is not None:
                         self._err = int(rec.get("err_code") or 0)
+                        self._errs |= self._err
                     if late > 0 and self.motion.moving:
                         self.motion.stop_here("heartbeat", "부르는 쪽의 heartbeat 가 끊겨 섰습니다")
                     self._feel()
@@ -1238,7 +1242,7 @@ class GoalSession:
         if self.motion.moving or self.motion.backing:     # 물러나는 중에 닫으면 누른 채 굳는다
             return ""
         if self._contacts >= MAX_CONTACTS:
-            return f"무언가에 {MAX_CONTACTS}번 닿았다 — 장면을 보고 다시 여세요"
+            return TOUCHED
         if self._pushed and self.moves >= MAX_MOVES:     # 기다리는 호출은 화면을 준 뒤 스스로 닫는다
             return f"동작 예산 {MAX_MOVES}개를 다 썼다"
         if now - self._t0 > MAX_SECONDS:
@@ -1534,11 +1538,33 @@ def _sync_watch() -> None:
     estop_bridge.sync_activities()
 
 
+class _Again:
+    """이어서 허락 — 사람이 한 번 허락하며 켠 것. **세 번 닿아 저절로 닫힌 세션 다음에만** 잇는다. 사람이 세웠든 닫았든,
+    E-stop 이든 팔의 오류든, 그 밖의 까닭으로 끝났으면 다시 묻는다."""
+
+    def __init__(self, session: GoalSession) -> None:
+        self.session, self.left = session, AGAIN_N
+        self.until, self.since = time.monotonic() + AGAIN_S, time.time()
+
+    def seconds(self) -> float:
+        return max(0.0, self.until - time.monotonic())
+
+    def good(self) -> bool:
+        """아직 쓸 수 있나. 도는 세션이 있으면 그것이 어떻게 끝날지는 모른다."""
+        from app.services.estop_bridge import estop_bridge
+
+        s = self.session
+        if self.left < 1 or not self.seconds() or s._errs or estop_bridge.tripped_since(self.since):
+            return False
+        return s.running or s.ended == TOUCHED and time.monotonic() - s._t_end <= AGAIN_GAP_S
+
+
 class GoalLeaderPool:
     """팔로워마다 하나."""
 
     def __init__(self) -> None:
         self._sessions: dict[str, GoalSession] = {}
+        self._again: dict[str, _Again] = {}
         self._lock = threading.Lock()
 
     def sessions(self) -> list[GoalSession]:
@@ -1573,7 +1599,21 @@ class GoalLeaderPool:
             s = GoalSession(follower, owner, real_rules)
             s.start()
             self._sessions[follower] = s
-        _sync_watch()
+            again = self._again.get(follower)
+            if again is not None and not (s.waiting and again.good() and again.session.owner == owner
+                                          and not (s._reader.read() or {}).get("err_code")):
+                self._again.pop(follower)
+                again = None
+            if again is not None:
+                again.left, again.session = again.left - 1, s
+        try:
+            if again is not None:
+                s.approve(f"이어서 허락 — {again.left}번 남음")
+        except GoalError:
+            self._again.pop(follower, None)
+            raise
+        finally:
+            _sync_watch()
         return s.status()
 
     def get(self, follower: str | None, owner: str) -> GoalSession:
@@ -1589,24 +1629,30 @@ class GoalLeaderPool:
             raise GoalError(f"세션이 닫혔습니다 — {last.ended}")
         raise GoalError("열린 세션이 없습니다 — 먼저 시작하세요")
 
-    def approve(self, follower: str) -> dict:
+    def approve(self, follower: str, again: bool = False) -> dict:
+        """`again` — 이어서 허락(`_Again`)도 켠다. 안 켜면 전에 켠 것도 끝난다."""
         s = next((s for s in self.sessions() if s.follower == follower), None)
         if s is None:
             raise GoalError("열린 세션이 없습니다")
         try:
             s.approve()
+            self._again.pop(follower, None)
+            if again:
+                self._again[follower] = _Again(s)
         finally:
             _sync_watch()
         return s.status()
 
     def halt(self, follower: str | None = None) -> list[str]:
         """도는 세션을 그 자리에 세운다. 팔로워를 비우면 전부."""
+        self._ask_again(follower)
         done = [s for s in self.sessions() if follower in (None, "", s.follower)]
         for s in done:
             s.halt()
         return [s.follower for s in done]
 
     def close(self, follower: str | None = None, *, owner: str | None = None, why: str = "닫았다") -> list[dict]:
+        self._ask_again(follower, owner)
         done = []
         for s in self.sessions():
             if follower and s.follower != follower or owner and s.owner != owner:
@@ -1615,6 +1661,12 @@ class GoalLeaderPool:
         if done:
             _sync_watch()
         return done
+
+    def _ask_again(self, follower: str | None = None, owner: str | None = None) -> None:
+        """이어서 허락을 거둔다 — 다음 세션은 사람에게 다시 묻는다. 도는 세션이 없어도 듣는다."""
+        for f, a in list(self._again.items()):
+            if follower in (None, "", f) and owner in (None, a.session.owner):
+                self._again.pop(f, None)
 
     def stop(self) -> None:
         """전부 — E-stop 경로(`exclusivity._stop_teleop`)."""
@@ -1625,7 +1677,8 @@ class GoalLeaderPool:
 
         ended = [{"follower": s.follower, "id": s.id, "owner": s.owner, "ended": s.ended, "summary": s.summary()}
                  for s in list(self._sessions.values()) if not s.running]
-        return {"sessions": [s.status() for s in self.sessions()], "ended": ended, "gate": gate(),
+        again = [{"follower": f, "left": a.left, "seconds": round(a.seconds())} for f, a in list(self._again.items()) if a.good()]
+        return {"sessions": [s.status() for s in self.sessions()], "ended": ended, "gate": gate(), "again": again,
                 "path_model": goaltraj.load("piper") is not None}     # 없어도 길은 나온다 — 화면이 말해야 안다
 
 

@@ -1035,6 +1035,85 @@ def test_touching_something_stops_backs_off_and_closes_on_the_third(guarded, bea
     assert len(rows) == 3 and len(rows[0]["torque"][0]) == 7
 
 
+@pytest.fixture
+def again(guarded, beating):
+    """이어서 허락을 켠 세션 하나. `reopen(ended)` 는 그것이 그 까닭으로 끝난 뒤 다시 연 세션이다."""
+    s = _rehearse()
+    G.goal_leaders.approve(FOLLOWER, again=True)
+
+    def reopen(ended=G.TOUCHED, owner="external"):
+        for x in G.goal_leaders.sessions():
+            x.stop(ended)
+        return _rehearse(owner)
+
+    reopen.first, reopen.arm = s, guarded
+    return reopen
+
+
+def test_one_approval_carries_over_sessions_that_ended_by_touching(again):
+    """R1 은 일부러 열 번 누른다 — 세 번 닿을 때마다 닫히므로 허락이 네 번이었다."""
+    assert G.goal_leaders.status()["again"][0]["left"] == G.AGAIN_N
+    for left in reversed(range(G.AGAIN_N)):
+        s = again()
+        assert not s.waiting and again.arm.relays.live
+        assert f"{left}번 남음" in s.calls[-1]["reason"]
+    assert again().waiting, "다 썼으면 다시 묻는다"
+    assert G.goal_leaders.status()["again"] == []
+
+
+@pytest.mark.parametrize("ended", ["연 쪽이 닫았다", "사람이 화면에서 닫았다", "E-stop (manual)", G.HALTED])
+def test_any_other_ending_asks_again(again, ended):
+    assert again(ended).waiting
+    assert again().waiting, "한 번 거둔 것은 안 살아난다"
+
+
+@pytest.mark.parametrize("what", ["halt", "close", "late", "gap", "err", "errs", "estop", "owner"])
+def test_what_takes_the_approval_back(again, monkeypatch, what):
+    s, owner = again.first, "external"
+    if what == "halt":
+        G.goal_leaders.halt(FOLLOWER)
+    elif what == "close":
+        s.stop(G.TOUCHED)
+        G.goal_leaders.close(FOLLOWER)          # 세션 사이에 사람이 거둔다
+    elif what == "late":
+        G.goal_leaders._again[FOLLOWER].until = time.monotonic() - 1
+    elif what == "gap":
+        s.stop(G.TOUCHED)
+        s._t_end -= G.AGAIN_GAP_S + 1
+    elif what == "err":
+        real = G.GoalSession.start
+
+        def start(self):
+            real(self)
+            rec = self._reader.read()
+            monkeypatch.setattr(self._reader, "read", lambda: {**rec, "err_code": 16})
+        monkeypatch.setattr(G.GoalSession, "start", start)
+    elif what == "errs":
+        s._errs = 1                             # 지금은 나았어도
+    elif what == "estop":
+        monkeypatch.setattr("app.services.estop_bridge.estop_bridge.tripped_since", lambda t: "manual")
+    elif what == "owner":
+        owner = "web"
+    s.stop(G.TOUCHED)
+    assert _wait(lambda: not s.running)
+    monkeypatch.setattr(G.GoalSession, "_why_end", lambda *a: "")
+    assert _rehearse(owner).waiting
+
+
+def test_the_outside_cannot_ask_for_it(guarded, ext, beating, monkeypatch):
+    monkeypatch.setattr(settings, "ext_motion", "sim")
+    monkeypatch.setattr("app.services.exclusivity.require_idle", lambda *a, **k: None)
+    assert ext.post(f"{EXT}/start", headers=AUTH, json={"follower": FOLLOWER, "real_rules": True, "again": True}).status_code == 422
+    assert ext.post(f"{EXT}/start", headers=AUTH, json={"follower": FOLLOWER, "real_rules": True}).json()["state"] == "waiting"
+    from app.services import auth
+    ext.cookies.set(auth.COOKIE, auth.issue())
+    body = {"follower": FOLLOWER, "again": True}
+    assert ext.post("/api/leader/goal/approve", json={**body, "password": "0000"}).status_code == 403
+    assert G.goal_leaders.status()["again"] == [], "틀린 비밀번호로 켜졌다"
+    assert ext.post("/api/leader/goal/approve", json={**body, "password": PASSWORD}).json()["state"] == "still"
+    assert G.goal_leaders.status()["again"][0]["left"] == G.AGAIN_N
+
+
 def test_a_push_while_standing_is_not_counted(guarded, beating):
     """서 있는 팔은 세울 것이 없다. 이것까지 세면 물러난 뒤 힘이 풀리는 것만으로 세션이 닫힌다."""
     s = _rehearse()

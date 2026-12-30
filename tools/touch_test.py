@@ -128,9 +128,11 @@ class Rig:
         s = self.session()
         if s is None:
             self.core.motion_start(self.follower, True)
-            print("   ▶ 직접 조종 화면에서 비밀번호를 넣어 [허락]을 눌러 주세요 …", flush=True)
-            end = time.monotonic() + APPROVE_S
+            end, asked = time.monotonic() + APPROVE_S, False
             while (s := self.session()) is not None and s["state"] == "waiting":
+                if not asked:
+                    asked = True
+                    print("   ▶ 직접 조종 화면에서 비밀번호를 넣어 [허락]을 눌러 주세요 — [이어서 허락]을 켜면 한 번으로 끝난다 …", flush=True)
                 if time.monotonic() > end:
                     raise Stop("허락을 기다리다 그만뒀다")
                 time.sleep(0.5)
