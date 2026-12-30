@@ -1020,6 +1020,17 @@ def test_touching_something_stops_backs_off_and_closes_on_the_third(guarded, bea
     assert len(rows) == 3 and len(rows[0]["torque"][0]) == 7
 
 
+def test_a_push_while_standing_is_not_counted(guarded, beating):
+    """서 있는 팔은 세울 것이 없다. 이것까지 세면 물러난 뒤 힘이 풀리는 것만으로 세션이 닫힌다."""
+    s = _rehearse()
+    s.approve()
+    time.sleep(0.5)
+    guarded.torque = {**CALM, "joint1": -4.0}
+    time.sleep(0.6)
+    st = s.status()
+    assert st["summary"]["contacts"] == 0 and st["feel"] == {"nm": guarded.torque, "err": 0}
+
+
 def test_it_does_not_move_without_torque(guarded, beating):
     s = _rehearse()
     s.approve()

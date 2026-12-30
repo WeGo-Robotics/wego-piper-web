@@ -12,6 +12,11 @@ Piper 는 기구 한계나 물건에 세게 부딪히면 관절이 스스로 끊
 그래서 **조금 전의 자기 값**과 견준다. 중력은 팔이 천천히 가는 동안 천천히 바뀌고 접촉은 0.1초 만에 바뀐다. 팔의 무게
 모형을 안 쓰는 이유는 실물의 눈금을 모르기 때문이다(쉬는 자세의 5번 관절이 모형 0.2, 실측 1.15N·m — 카메라와 케이블).
 
+## 조금씩 눌러도 안다
+
+무른 것을 10mm 씩 누르면 걸음마다의 변화가 임계를 안 넘는다 — 시뮬에서 39N 이 되도록 안 섰다. 그래서 **지난번에 서 있던
+자리들의 값**과도 견준다. 그 사이의 중력 변화는 간 거리만큼 봐준다(`DRIFT_NM`).
+
 ⚠ 숫자는 시작값이다. 실물의 마찰은 시뮬에 없다 — 탁자에 천천히 대 보고 정한다(§8-3 의 R1).
 """
 
@@ -25,6 +30,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from app.services.pose_leader import step_size
+
 logger = logging.getLogger(__name__)
 
 JOINTS = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
@@ -36,8 +43,13 @@ BASE_S = (0.75, 0.25)
 #: 표본 간격이 이보다 벌어지면 처음부터 다시 센다
 MAX_GAP_S = 0.5
 #: 출발하고 이만큼은 임계를 이만큼 곱한다. 살짝 누른 채 멈춰 있다가 떨어질 때도 토크가 바뀐다 — 누르던 만큼이라
-#: 임계를 못 넘지만 출발의 관성이 얹힌다. 이걸 접촉으로 읽으면 물러나려는 팔을 도로 눌러 앉힌다
+#: 임계를 못 넘지만 출발의 관성이 얹힌다. 이걸 접촉으로 읽으면 물러나려는 팔을 도로 눌러 앉힌다.
+#: 안 닿은 때의 값을 알면(`FREE_NM`) 떨어지는 것을 가려내므로 안 쓴다
 EASE_S, EASE = 0.6, 1.6
+#: 서 있던 자리의 토크를 이만큼 든다. 거리(mm)와 돈 각도(°) 하나마다 이만큼은 중력이 바뀐 것으로 친다
+STOPS, DRIFT_NM = 8, 0.02
+#: 서 있던 자리의 토크와 이만큼 안이면 안 닿은 것이다
+FREE_NM = 1.0
 #: 이보다 낡은 토크로는 안 움직인다 — 접촉을 못 보는 것이다
 STALE_S = 0.5
 
@@ -62,6 +74,8 @@ class ContactWatch:
         self._seen: deque = deque()
         self._over = 0
         self._ease_until = self._deaf_until = 0.0
+        self.at: np.ndarray | None = None        # 지금 집게의 자세(4×4, m). 가는 동안만 — 서 있으면 None
+        self._stops: deque = deque(maxlen=STOPS)                  # 안 닿은 채 서 있던 자리의 (토크, 자세)
         self.rise = np.zeros(len(JOINTS))        # 마지막 표본의 변화
         self.top = (0.0, "")                     # `mark()` 뒤로 가장 컸던 변화 — 임계를 고를 근거
 
@@ -71,10 +85,28 @@ class ContactWatch:
         self._seen.clear()
         self._over = 0
 
-    def mark(self, t: float) -> None:
-        """새 걸음이 `t` 에 출발한다."""
+    def mark(self, t: float, at: np.ndarray | None = None) -> None:
+        """새 걸음이 `t` 에 `at` 에서 출발한다. 서 있던 자리의 토크를 적어 두되, 누른 채 서 있던 것은 뺀다 — 거기에
+        견주면 떨어지는 것이 접촉으로 보인다."""
+        if at is not None and len(self._seen) >= 3:
+            v = np.median([v for _, v in list(self._seen)[-4:]], axis=0)
+            drift = self._drift(v, at)
+            if drift is None or np.abs(drift).max() <= FREE_NM:
+                self._stops.append((v, at))
         self.top = (0.0, "")
         self._ease_until = t + EASE_S
+
+    def forget(self) -> None:
+        """집게를 여닫았다 — 든 것의 무게가 바뀌니 전의 자리들과 못 견준다."""
+        self._stops.clear()
+
+    def _drift(self, v: np.ndarray, at: np.ndarray | None) -> np.ndarray | None:
+        """안 닿은 채 서 있던 자리와의 차이 — 여기서 가장 가까운 자리와. 떨어진 거리만큼은 중력으로 봐준다."""
+        if at is None or not self._stops:
+            return None
+        far, v0 = min(((sum(step_size(T0, at)), v0) for v0, T0 in self._stops), key=lambda s: s[0])
+        d = v - v0
+        return np.sign(d) * np.maximum(0.0, np.abs(d) - DRIFT_NM * far)
 
     def feed(self, t: float, nm: dict[str, float]) -> Contact | None:
         v = np.array([float(nm.get(j, 0.0)) for j in JOINTS])
@@ -85,6 +117,11 @@ class ContactWatch:
         while t - self._seen[0][0] > BASE_S[0]:
             self._seen.popleft()
         self.rise = v - np.median(base, axis=0) if len(base) >= 3 else np.zeros(len(JOINTS))
+        drift = self._drift(v, self.at)
+        if drift is not None:
+            self.rise = np.where(np.abs(drift) <= FREE_NM, 0.0, self.rise)      # 안 닿았던 때의 값으로 돌아가는 것이다
+            if np.abs(drift).max() > np.abs(self.rise).max():
+                self.rise = drift
         i = int(np.abs(self.rise).argmax())
         if abs(self.rise[i]) > self.top[0]:
             self.top = (round(float(abs(self.rise[i])), 2), JOINTS[i])
@@ -93,7 +130,7 @@ class ContactWatch:
         k = int(np.abs(v).argmax())
         if abs(v[k]) >= self.hard_nm:
             return Contact(JOINTS[k], float(abs(v[k])), "hard")
-        self._over = self._over + 1 if abs(self.rise[i]) >= self.rise_nm * (EASE if t < self._ease_until else 1.0) else 0
+        self._over = self._over + 1 if abs(self.rise[i]) >= self.rise_nm * (EASE if drift is None and t < self._ease_until else 1.0) else 0
         return Contact(JOINTS[i], float(abs(self.rise[i])), "rise") if self._over >= self.samples else None
 
     def trace(self) -> list[list[float]]:
@@ -125,6 +162,7 @@ class TorqueFeed:
         self.follower, self.watch = follower, watch
         self.hit: Contact | None = None
         self.hit_trace: list = []
+        self.now: dict[str, float] = {}     # 마지막 표본 — 상태에 싣는다(R1 이 이걸로 누른 힘을 본다)
         self._last = 0.0                    # monotonic — 새 표본을 받은 때
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -149,9 +187,9 @@ class TorqueFeed:
             self.watch.clear(deaf_s=0.4)
             return out
 
-    def mark(self) -> None:
+    def mark(self, at: np.ndarray) -> None:
         with self._lock:
-            self.watch.mark(time.time())
+            self.watch.mark(time.time(), at)
             self.hit = None                 # 서 있는 동안의 것은 이 걸음의 것이 아니다
 
     def _loop(self) -> None:
@@ -161,7 +199,7 @@ class TorqueFeed:
             try:
                 got = read_torque(self.follower)
                 if got is not None and got[0] != seen:
-                    seen, self._last = got[0], time.monotonic()
+                    seen, self._last, self.now = got[0], time.monotonic(), {j: round(v, 2) for j, v in got[1].items()}
                     with self._lock:
                         c = self.watch.feed(*got)
                         if c is not None and self.hit is None:

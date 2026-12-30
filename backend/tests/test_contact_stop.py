@@ -1,5 +1,6 @@
 """접촉 정지의 판정 — 토크의 크기가 아니라 변화를 본다 (feature/llm-direct-control.md §5-9)."""
 
+import numpy as np
 import pytest
 
 from app.services import contact_stop as C
@@ -22,6 +23,41 @@ def test_pressing_down_is_seen_while_the_torque_is_still_falling():
     """위에서 누르면 중력이 덜린다 — 크기는 5.5 에서 줄어들기만 하는데도 닿은 것이다."""
     i, c = _feed(C.ContactWatch(2.5, 8.0), [-5.5] * 20 + [-4.0, -2.8, -1.0, 1.0])
     assert (i, c.joint, c.kind) == (21, "joint2", "rise") and c.nm == pytest.approx(2.7)
+
+
+def _walk(w, mm, per_step, n0=0, t=0.0, nm=0.0, steps=8):
+    """걸음마다 `mm` 가며 토크가 `per_step` 바뀐다. 걸린 걸음의 번호."""
+    at = np.eye(4)
+    for n in range(n0, n0 + steps):
+        for i in range(20):
+            k = min(i / 10, 1.0)
+            at = np.eye(4)
+            at[0, 3] = (n + k) * mm / 1000.0
+            w.at = at
+            c = w.feed(t := t + 0.05, dict.fromkeys(C.JOINTS, 0.0) | {"joint2": nm + k * per_step})
+            if c:
+                return n + 1, c.kind, t, nm
+        nm += per_step
+        w.at = None
+        w.mark(t, at)
+    return None, None, t, nm
+
+
+def test_pressing_something_soft_little_by_little_is_seen():
+    """걸음마다 1.5N·m 씩이면 "조금 전" 과는 안 다르다 — 안 닿은 채 서 있던 자리와 견줘야 보인다. 멀리 가며 바뀐 것은 봐준다."""
+    w = C.ContactWatch(2.5, 8.0)
+    _, _, t, nm = _walk(w, 10, 0.05, steps=3)
+    assert _walk(w, 10, 1.5, 3, t, nm)[:2] == (5, "rise")
+    w = C.ContactWatch(2.5, 20.0)
+    assert _walk(w, 60, 1.5, steps=8)[0] is None
+
+
+def test_letting_go_after_standing_pressed_is_not_a_contact():
+    w = C.ContactWatch(2.5, 8.0)
+    _, _, t, _ = _walk(w, 10, 0.05, steps=3)
+    _, _, t, nm = _walk(w, 10, 2.4, 3, t, 0.15, steps=1)       # 누른 채 섰다 — 아직 임계 아래
+    assert _walk(w, 10, -2.4, 4, t, nm, steps=1)[0] is None
+    assert len(w._stops) == 3 + 1, "누른 채 서 있던 자리는 기준이 아니다"
 
 
 def test_the_size_alone_still_stops_it():

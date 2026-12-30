@@ -526,6 +526,10 @@ class GoalMotion:
         return bool(self.legs)
 
     @property
+    def gripping(self) -> bool:
+        return self._phase in ("grip", "gripped")
+
+    @property
     def backing(self) -> bool:
         """닿아서 물러나는 중인가."""
         return bool(self._back)
@@ -1186,6 +1190,11 @@ class GoalSession:
         if self._torque is None:
             return
         got, m = self._torque.take(), self.motion
+        self._torque.watch.at = m.fk(m.actual_q) if m.moving and m.actual_q is not None else None
+        if m.gripping:
+            self._torque.watch.forget()
+        if got is not None and not m.moving:
+            return                       # 서 있는데 바뀐 것은 세울 것이 없다. 물러난 뒤 힘이 풀리는 것도 여기 온다
         if got is not None:
             c, trace = got
             self._contacts += 1
@@ -1265,7 +1274,7 @@ class GoalSession:
                 return self._answer(specs, "halted", HALTED, 0, 1, t0)
             was = m.gripper
             if self._torque is not None:
-                self._torque.mark()
+                self._torque.mark(self.motion.fk(self.motion.q if self.motion.actual_q is None else self.motion.actual_q))
             m.begin(legs)
             ways = self._count_ways(legs)
             while m.moving and not self._stop.is_set():
@@ -1510,6 +1519,7 @@ class GoalSession:
                            "far": m.limits.far} if m is not None else {},
                 "box_mm": {k: list(v) for k, v in BOX.items()}, "down_min_z_mm": m.down_min_z() if m is not None else None,
                 "cameras": self.cameras.live(), "frame_age_s": self.cameras.ages(),
+                **({"feel": {"nm": self._torque.now, "err": self._err} if self._torque is not None else None} if self.real else {}),
                 "calls": calls, "summary": self.summary()}
 
 
