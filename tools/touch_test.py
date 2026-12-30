@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """실물 팔의 접촉 정지를 잰다 — 모델 없이 받침에 열 번 대 본다 (feature/llm-direct-control.md §8-3 의 R1).
 
-    PIPER_API_TOKEN=… python tools/touch_test.py --api http://192.168.0.117:8000 --follower can1 --pad-mm 60
+    PIPER_API_TOKEN=… python tools/touch_test.py --api http://192.168.0.117 --follower can1 --pad-mm 70
 
 모델이 쓸 문(`/api/ext/v1/motion/*`)을 그대로 쓴다 — 재는 것은 이 스크립트가 아니라 제품의 접촉 정지다. 팔은 사람이
 **직접 조종 화면에서 비밀번호로 허락해야** 움직인다. 세 번 닿으면 제품이 세션을 닫으므로 허락은 네 번이다.
 
 먼저 할 것 (사람):
-  1. 푹신한 받침(55mm 넘게 두꺼운 것)을 팔 앞 30cm 쯤에 놓고, 윗면이 테이블에서 몇 mm 인지 잰다(`--pad-mm`). 받침 밖은 비운다.
-  2. 집게가 아래를 보고 받침 한가운데의 위 60~120mm 에 오게 팔을 둔다. 집게는 닫는다.
+  1. 푹신한 받침(55mm 넘게 두꺼운 것)을 팔 앞 30cm 쯤에 놓고, 윗면이 팔 받침면에서 몇 mm 인지 잰다(`--pad-mm`). 받침 밖은 비운다.
+  2. 집게가 아래를 보고 **손가락 끝**이 받침 한가운데의 위 60~120mm 에 오게 팔을 둔다. 집게는 닫는다.
   3. 끝날 때까지 옆에 선다. 이상하면 화면의 [멈추기] — E-STOP 은 힘을 끊어 팔이 떨어진다.
 
 하는 것: 빈 곳에서 토크가 얼마나 흔들리는지부터 보고(임계의 근거), 10mm 걸음 셋 · 20mm 셋 · 36mm 넷으로 내려가 댄다.
@@ -37,6 +37,9 @@ STEPS = (10, 10, 10, 20, 20, 20, 36, 36, 36, 36)
 HOVER_MM, PRESS_MM = 45.0, 25.0
 #: 윗면보다 이만큼 넘게 위에서 "닿았다" 고 하면 헛멈춤이다 (자로 잰 높이와 집게 길이의 오차만큼은 봐준다)
 EARLY_MM = 15.0
+#: 손가락 끝이 게이트웨이의 기준점(`goal_leader.TOOL`, link6 에서 90mm)보다 이만큼 더 나와 있다. 그 90 은 **시뮬 그리퍼**의
+#: 값이고 실물은 약 143 이다 — 2026-12-30 .117 에서 깊이로 쟀다(기준점 168mm 일 때 손끝 115mm). 시뮬 팔이면 0 을 준다
+TIP_MM = 50.0
 #: 빈 곳의 변화가 임계의 이 몫을 넘으면 시작하지 않는다 — 임계를 다시 정할 일이다
 AIR_SHARE = 0.6
 RISE_NM = 2.5
@@ -70,6 +73,7 @@ def judge(r: dict, pad: float) -> str:
 
 class Rig:
     def __init__(self, core, follower: str, pad: float, out: Path) -> None:
+        # `pad` 는 손끝이 윗면에 닿을 때 **기준점**의 높이다
         self.core, self.follower, self.pad, self.out = core, follower, pad, out
         self.trace: list = []               # [시각, 관절 여섯의 토크, 높이]
         self.err, self.live, self._stop = 0, False, threading.Event()
@@ -136,7 +140,7 @@ class Rig:
         s = self.session()
         p, low = s["pose"], s.get("down_min_z_mm") or 0.0
         if self.pad - PRESS_MM < low + 2:
-            raise Stop(f"받침이 낮다 — 바닥 한계가 {low:.0f}mm 라 {low + 2 + PRESS_MM:.0f}mm 는 돼야 눌러 볼 수 있다")
+            raise Stop(f"받침이 {low + 2 + PRESS_MM - self.pad:.0f}mm 낮다 — 바닥 한계에 걸려 {PRESS_MM:.0f}mm 를 못 누른다")
         if tilt_deg(p) > 15:
             raise Stop(f"집게가 아래를 안 본다 ({tilt_deg(p):.0f}° 기울었다) — 팔을 다시 두고 시작하세요")
         if not HOVER_MM + 10 <= p["z"] - self.pad <= 160:
@@ -195,14 +199,15 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--api", required=True)
     ap.add_argument("--follower", required=True)
-    ap.add_argument("--pad-mm", type=float, required=True, help="받침 윗면의 높이 — 테이블에서 자로 잰 mm")
+    ap.add_argument("--pad-mm", type=float, required=True, help="받침 윗면의 높이 — 팔 받침면에서 mm")
+    ap.add_argument("--tip-mm", type=float, default=TIP_MM, help="손가락 끝이 기준점보다 더 나온 길이. 시뮬 팔은 0")
     ap.add_argument("--out", type=Path, default=Path.home() / "piper-touch-test")
     a = ap.parse_args()
     if a.pad_mm < PRESS_MM + 5:
         ap.error(f"받침은 {PRESS_MM + 5:.0f}mm 넘게 두꺼워야 합니다 — 놓쳤을 때 {PRESS_MM:.0f}mm 를 누르고 그만둡니다")
     a.out.mkdir(parents=True, exist_ok=True)
     out = a.out / f"{datetime.now():%Y%m%d-%H%M%S}-{a.follower}.jsonl"
-    rig = Rig(PiperMcp(Api(a.api, os.environ.get("PIPER_API_TOKEN", ""))), a.follower, a.pad_mm, out)
+    rig = Rig(PiperMcp(Api(a.api, os.environ.get("PIPER_API_TOKEN", ""))), a.follower, a.pad_mm + a.tip_mm, out)
     rows, why = [], ""
     try:
         rig.open()
