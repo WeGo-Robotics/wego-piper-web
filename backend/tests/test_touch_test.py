@@ -25,13 +25,6 @@ def test_only_a_timely_stop_that_comes_back_passes(change, says):
     assert (says in got) if says else got == ""
 
 
-def test_the_tip_gap_is_only_for_a_gateway_that_does_not_know_the_real_fingers():
-    """옛 게이트웨이는 `tip_mm` 을 안 준다. 새 것에 또 더하면 받침에 안 닿고, 옛 것에 안 더하면 5cm 를 더 누른다."""
-    assert R.tip_gap({"follower": "can1", "tip_mm": 142.5}) == 0.0
-    assert R.tip_gap({"follower": "can1"}) == R.OLD_TIP_MM
-    assert R.tip_gap({"follower": "sim_follower1"}) == 0.0
-
-
 def test_tilt_is_measured_from_straight_down():
     assert R.tilt_deg({"roll": 180.0, "pitch": 0.0}) == pytest.approx(0.0, abs=0.01)
     assert R.tilt_deg({"roll": 173.0, "pitch": 1.7}) == pytest.approx(7.2, abs=0.1)

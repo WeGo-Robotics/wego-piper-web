@@ -184,11 +184,11 @@ def test_the_lowest_looking_down_height_is_true_everywhere(motion):
     assert motion.down_min_z() is None
 
 
-@pytest.mark.parametrize("follower, tip", [("sim_follower1", 90.0), ("can1", 142.5)])
+@pytest.mark.parametrize("follower, tip", [("sim_follower1", 90.0), ("can1", 145.0)])
 def test_the_tool_point_is_the_fingertip_of_that_arm(over_q, follower, tip):
-    """시뮬 그리퍼는 90mm, 실물은 142.5mm 다. 같은 관절이면 link6 은 같고 집게 중심만 다르다."""
+    """시뮬 그리퍼는 90mm, 실물은 145mm 다. 같은 관절이면 link6 은 같고 집게 중심만 다르다."""
     model = ArmModel.load("piper")
-    tool, boxes = G.tool_for(follower, model)
+    tool, boxes = G.tool_for(follower, model), G.boxes_for(follower, model)
     m = G.GoalMotion(model, over_q, 0.0, tool=tool, boxes=boxes, floor_cm=-4.0)
     assert np.linalg.norm(m.fk(over_q)[:3, 3] - model.fk(over_q)[:3, 3]) * 1000 == pytest.approx(tip)
     assert m.space()["tip_mm"] == tip and set(m.space()["boxes_mm"]) == {"down", "slanted", "any"}
@@ -197,16 +197,16 @@ def test_the_tool_point_is_the_fingertip_of_that_arm(over_q, follower, tip):
 def test_an_external_gripper_already_ends_at_its_own_centre():
     class Held:
         tool = object()
-    tool, boxes = G.tool_for("can1", Held())
+    tool, boxes = G.tool_for("can1", Held()), G.boxes_for("can1", Held())
     assert np.array_equal(tool, np.eye(4)) and boxes == {}, "실물 값을 또 더하면 두 번 더하는 것이다"
 
 
-@pytest.mark.parametrize("follower", ["sim_follower1", "can1"])
-def test_everywhere_in_the_looking_down_box_is_reached(follower):
+@pytest.mark.parametrize("follower, floor", [("sim_follower1", -4.0), ("can1", 0.0)])
+def test_everywhere_in_the_looking_down_box_is_reached(follower, floor):
     """모델에게 말해 주는 상자다(`boxes_mm`). 모서리까지 `orient="down"` 과 말해 준 yaw 로 닿아야 한다."""
     model = ArmModel.load("piper")
-    tool, boxes = G.tool_for(follower, model)
-    m = G.GoalMotion(model, _rad(PARKED), 0.0, tool=tool, boxes=boxes, floor_cm=-4.0)
+    tool, boxes = G.tool_for(follower, model), G.boxes_for(follower, model)
+    m = G.GoalMotion(model, _rad(PARKED), 0.0, tool=tool, boxes=boxes, floor_cm=floor)
     b = m.space()["boxes_mm"]["down"]
     for x in np.linspace(*b["x"], 4):
         for y in np.linspace(*b["y"], 7):
@@ -218,13 +218,13 @@ def test_everywhere_in_the_looking_down_box_is_reached(follower):
                 assert m.full.lowest_z(sol.q) * 100 >= m.floor_cm
 
 
-def test_a_high_floor_raises_the_looking_down_box(over_q):
-    low = lambda cm: G.GoalMotion(ArmModel.load("piper"), over_q, 0.0, tool=G.TOOL_REAL, boxes=G.BOXES_REAL,   # noqa: E731
+def test_a_high_floor_raises_the_boxes(over_q):
+    low = lambda cm: G.GoalMotion(ArmModel.load("piper"), over_q, 0.0, tool=G.REAL_TOOL, boxes=G.REAL_BOXES,   # noqa: E731
                                   floor_cm=cm).space()
-    assert low(-4.0)["boxes_mm"]["down"]["z"][0] == G.BOXES_REAL["down"]["z"][0]
+    assert {b["z"][0] for b in low(0.0)["boxes_mm"].values()} == {13.0}
     high = low(3.0)
-    assert high["boxes_mm"]["down"]["z"][0] == high["down_min_z_mm"] > 30
-    assert G.BOXES_REAL["down"]["z"][0] == 8.0, "상수를 고쳐 쓰면 다음 세션이 틀린다"
+    assert {b["z"][0] for b in high["boxes_mm"].values()} == {high["down_min_z_mm"]} and high["down_min_z_mm"] > 30
+    assert G.REAL_BOXES["down"]["z"][0] == 13.0, "상수를 고쳐 쓰면 다음 세션이 틀린다"
 
 
 def test_outside_the_box_only_the_way_back_is_open(over_q, monkeypatch):
@@ -1037,6 +1037,19 @@ def test_real_rules_need_a_password_and_a_torque_reading(guarded, monkeypatch):
         _rehearse()
 
 
+def test_the_real_tool_is_the_tip_of_the_drawn_fingers():
+    from piper_robot import kinematics as K
+
+    g = K.geometry()
+    T = K.link_transforms(np.zeros((1, 6)), g)[0]
+    to_wrist = np.linalg.inv(T[g.tip_index])
+    tips = [((p @ T[i][:3, :3].T + T[i][:3, 3]) @ to_wrist[:3, :3].T + to_wrist[:3, 3])[:, 2].max()
+            for i, p in g.by_link if i >= len(T) - 2]
+    assert G.REAL_TOOL[2, 3] == pytest.approx(max(tips), abs=0.002)
+    m = ArmModel.load("piper")
+    assert G.tool_for("can1", m) is G.REAL_TOOL and G.tool_for("sim_follower1", m) is G.TOOL
+
+
 def test_real_rules_are_tighter(over_q):
     m = G.GoalMotion(ArmModel.load("piper"), over_q, 100.0, limits=G.REAL)
     assert _reject(m, {"dy": 45}).code == "too_far" and _reject(m, {"dyaw": 20}).code == "too_far"
@@ -1076,6 +1089,85 @@ def test_touching_something_stops_backs_off_and_closes_on_the_third(guarded, bea
     assert s.summary()["contacts"] == 3 and s.summary()["stops"] == 3
     rows = [r for r in G._rows(tmp_path / "motion_sessions" / f"{s.id}.jsonl") if r["kind"] == "contact"]
     assert len(rows) == 3 and len(rows[0]["torque"][0]) == 7
+
+
+@pytest.fixture
+def again(guarded, beating):
+    """이어서 허락을 켠 세션 하나. `reopen(ended)` 는 그것이 그 까닭으로 끝난 뒤 다시 연 세션이다."""
+    s = _rehearse()
+    G.goal_leaders.approve(FOLLOWER, again=True)
+
+    def reopen(ended=G.TOUCHED, owner="external"):
+        for x in G.goal_leaders.sessions():
+            x.stop(ended)
+        return _rehearse(owner)
+
+    reopen.first, reopen.arm = s, guarded
+    return reopen
+
+
+def test_one_approval_carries_over_sessions_that_ended_by_touching(again):
+    """R1 은 일부러 열 번 누른다 — 세 번 닿을 때마다 닫히므로 허락이 네 번이었다."""
+    assert G.goal_leaders.status()["again"][0]["left"] == G.AGAIN_N
+    for left in reversed(range(G.AGAIN_N)):
+        s = again()
+        assert not s.waiting and again.arm.relays.live
+        assert f"{left}번 남음" in s.calls[-1]["reason"]
+    assert again().waiting, "다 썼으면 다시 묻는다"
+    assert G.goal_leaders.status()["again"] == []
+
+
+@pytest.mark.parametrize("ended", ["연 쪽이 닫았다", "사람이 화면에서 닫았다", "E-stop (manual)", G.HALTED])
+def test_any_other_ending_asks_again(again, ended):
+    assert again(ended).waiting
+    assert again().waiting, "한 번 거둔 것은 안 살아난다"
+
+
+@pytest.mark.parametrize("what", ["halt", "close", "late", "gap", "err", "errs", "estop", "owner"])
+def test_what_takes_the_approval_back(again, monkeypatch, what):
+    s, owner = again.first, "external"
+    if what == "halt":
+        G.goal_leaders.halt(FOLLOWER)
+    elif what == "close":
+        s.stop(G.TOUCHED)
+        G.goal_leaders.close(FOLLOWER)          # 세션 사이에 사람이 거둔다
+    elif what == "late":
+        G.goal_leaders._again[FOLLOWER].until = time.monotonic() - 1
+    elif what == "gap":
+        s.stop(G.TOUCHED)
+        s._t_end -= G.AGAIN_GAP_S + 1
+    elif what == "err":
+        real = G.GoalSession.start
+
+        def start(self):
+            real(self)
+            rec = self._reader.read()
+            monkeypatch.setattr(self._reader, "read", lambda: {**rec, "err_code": 16})
+        monkeypatch.setattr(G.GoalSession, "start", start)
+    elif what == "errs":
+        s._errs = 1                             # 지금은 나았어도
+    elif what == "estop":
+        monkeypatch.setattr("app.services.estop_bridge.estop_bridge.tripped_since", lambda t: "manual")
+    elif what == "owner":
+        owner = "web"
+    s.stop(G.TOUCHED)
+    assert _wait(lambda: not s.running)
+    monkeypatch.setattr(G.GoalSession, "_why_end", lambda *a: "")
+    assert _rehearse(owner).waiting
+
+
+def test_the_outside_cannot_ask_for_it(guarded, ext, beating, monkeypatch):
+    monkeypatch.setattr(settings, "ext_motion", "sim")
+    monkeypatch.setattr("app.services.exclusivity.require_idle", lambda *a, **k: None)
+    assert ext.post(f"{EXT}/start", headers=AUTH, json={"follower": FOLLOWER, "real_rules": True, "again": True}).status_code == 422
+    assert ext.post(f"{EXT}/start", headers=AUTH, json={"follower": FOLLOWER, "real_rules": True}).json()["state"] == "waiting"
+    from app.services import auth
+    ext.cookies.set(auth.COOKIE, auth.issue())
+    body = {"follower": FOLLOWER, "again": True}
+    assert ext.post("/api/leader/goal/approve", json={**body, "password": "0000"}).status_code == 403
+    assert G.goal_leaders.status()["again"] == [], "틀린 비밀번호로 켜졌다"
+    assert ext.post("/api/leader/goal/approve", json={**body, "password": PASSWORD}).json()["state"] == "still"
+    assert G.goal_leaders.status()["again"][0]["left"] == G.AGAIN_N
 
 
 def test_a_push_while_standing_is_not_counted(guarded, beating):
@@ -1119,12 +1211,15 @@ def test_a_real_arm_waits_and_shows_only_the_listed_cameras(guarded, beating, mo
     try:
         with pytest.raises(G.GoalError, match="바닥"):
             G.goal_leaders.start("cantest1", "external")
-        monkeypatch.setattr("app.services.robot_manager.get_safety", lambda: {"enabled": True, "min_z_cm": 0.0})
+        monkeypatch.setattr("app.services.robot_manager.get_safety", lambda: {"enabled": True, "min_z_cm": -4.0})
         st = G.goal_leaders.start("cantest1", "external")
-        assert st["state"] == "waiting" and st["real"] and st["tip_mm"] == 142.5
+        assert st["state"] == "waiting" and st["real"] and st["tip_mm"] == 145.0
         with pytest.raises(G.GoalError, match="한 팔만"):
             G.goal_leaders.start("cantest2", "external")
         s = G.goal_leaders.get(None, "external")
+        wrist = s.motion.full.fk(s.motion.q)
+        assert np.linalg.norm(s.motion.fk(s.motion.q)[:3, 3] - wrist[:3, 3]) == pytest.approx(0.145), "실물 손가락은 시뮬보다 길다"
+        assert s.motion.floor_cm == 0.0 and st["down_min_z_mm"] >= 10, "벌린 손가락이 테이블을 누른다"
         assert REAL_NAMES(s.cameras) == ["top", "wrist_right"]
         monkeypatch.setattr(settings, "ext_cameras", "")
         assert REAL_NAMES(s.cameras) == [], "안 적었으면 하나도 안 나간다"

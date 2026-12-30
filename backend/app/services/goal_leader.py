@@ -10,8 +10,8 @@
 
 ## 목표는 집게 중심이다
 
-link6 이 아니라 **손가락 끝 사이의 점**이다(`tool_for` — link6 에서 시뮬 90mm, 실물 142.5mm 앞). 그 차이를 부르는 쪽이
-계산하지 않는다.
+link6 이 아니라 **손가락 끝 사이의 점**이다(`tool_for` — 실물은 link6 에서 145mm, 시뮬 그리퍼는 90mm 앞). 그 차이를 부르는
+쪽이 계산하지 않는다.
 좌표는 팔 기준이고 x 앞·y 왼쪽·z 위, 단위는 mm·도다.
 
 ## 가기 전에 길을 다 푼다
@@ -86,6 +86,8 @@ HOLD_MM = 3.0
 
 #: 세션 예산 — 자세 하나가 동작 하나다
 MAX_MOVES, MAX_SECONDS, IDLE_S = 60, 600.0, 300.0
+#: "이어서 허락" (§5-10) — 사람이 허락하며 켠다. 이 시간(초) 안에, 이만큼 더, 앞 세션이 닫힌 지 이만큼(초) 안에 다시 열 때만 안 묻는다
+AGAIN_S, AGAIN_N, AGAIN_GAP_S = 600.0, 3, 30.0
 #: 박동이 끊긴 뒤 세션을 닫기까지 — 그 사이 estopd 가 먼저 알아채고 저널에 남긴다. 팔은 이미 서 있다
 BEAT_GRACE_S = 0.8
 
@@ -96,6 +98,7 @@ WAITING = "사람의 허락을 기다리고 있습니다 — 직접 조종 화�
 
 #: 실물 규칙에서 이만큼 닿으면 세션을 닫는다 — 위험한 동작을 되풀이해 하드웨어가 상한 전례가 있다(§1-2)
 MAX_CONTACTS = 3
+TOUCHED = f"무언가에 {MAX_CONTACTS}번 닿았다 — 장면을 보고 다시 여세요"
 #: 닿아서 선 뒤 왔던 길로 되짚는 만큼(틱) — 40mm/s 로 가던 중이면 15mm 쯤
 BACK_TICKS = 12
 #: 관절 통신이 끊긴 비트(`Arm._ERR_BITS` 0~5) — 이 상태로는 어디 있는지도, 서는지도 모른다
@@ -105,28 +108,30 @@ ERR_COMM = 0x3F
 BOX = {"x": (100.0, 500.0), "y": (-300.0, 300.0), "z": (0.0, 450.0)}
 
 
-def _tip(mm: float) -> np.ndarray:
+def _ahead(m: float) -> np.ndarray:
     T = np.eye(4)
-    T[2, 3] = mm / 1000.0
+    T[2, 3] = m
     T.setflags(write=False)
     return T
 
 
-#: link6 → 손가락 끝 사이. **시뮬의 그리퍼와 실물이 다르다.** 시뮬은 `sim_demo.FINGER_REACH` 의 실측값이고, 실물은 AgileX 의
-#: 그리퍼 형상에서 142.5mm 다 (2026-12-30 깊이로 잰 값은 약 143mm). 실물에 시뮬 값을 쓰면 손가락이 말한 자리보다 5cm 더 내려간다
-TOOL, TOOL_REAL = _tip(90.0), _tip(142.5)
+#: link6 → 손가락 끝 사이. 시뮬 그리퍼의 것이다(`sim_demo.FINGER_REACH` 의 실측값) — 손가락이 실물보다 짧은 상자다
+TOOL = _ahead(0.090)
+#: 실물 PIPER 그리퍼의 것 — 도면의 손가락 끝이고, 깊이 카메라로 잰 값은 143mm 다(2026-12-30 .117). ⚠ 시뮬의 값을 쓰면
+#: "큐브 높이로" 가 큐브보다 5cm 아래다
+REAL_TOOL = _ahead(0.145)
 
 #: 방향을 맞게 고르면 **어디든 닿는** 상자(mm). 막지 않는다 — 밖이어도 닿는 자리가 많고, 막는 것은 `BOX` 와 풀이다.
 #: `down` 은 `orient="down"` 에 yaw 를 `DOWN_YAWS` 중에서 고를 때, `slanted` 는 아래에서 45° 안, `any` 는 아무 방향이다.
 #: 자기 충돌과 테이블(z=0)까지 본 값이다. `down` 은 이 모듈의 풀이로 20mm 간격을 다 풀었고, 나머지는 관절 한계에서 10° 를
 #: 남긴 10mm 지도에서 왔다 (wego-axiom 의 `piper_workspace/box_check.py`, 2026-12-30). 지도는 실물 그리퍼로 만들어, 시뮬의
-#: `slanted`·`any` 는 아래쪽이 실제보다 좁다
+#: `slanted`·`any` 는 아래쪽이 실제보다 좁다. 실물의 바닥 13mm 는 벌린 손가락의 모서리가 z=0 에 안 닿는 가장 낮은 자리다
 BOXES = {"down": {"x": (180.0, 340.0), "y": (-220.0, 220.0), "z": (20.0, 130.0)},
          "slanted": {"x": (150.0, 500.0), "y": (-300.0, 300.0), "z": (40.0, 280.0)},
          "any": {"x": (130.0, 500.0), "y": (-300.0, 300.0), "z": (50.0, 450.0)}}
-BOXES_REAL = {"down": {"x": (160.0, 340.0), "y": (-220.0, 220.0), "z": (8.0, 80.0)},
-              "slanted": {"x": (210.0, 500.0), "y": (-300.0, 300.0), "z": (0.0, 270.0)},
-              "any": {"x": (140.0, 500.0), "y": (-300.0, 300.0), "z": (0.0, 450.0)}}
+REAL_BOXES = {"down": {"x": (160.0, 340.0), "y": (-220.0, 220.0), "z": (13.0, 80.0)},
+              "slanted": {"x": (210.0, 500.0), "y": (-300.0, 300.0), "z": (13.0, 270.0)},
+              "any": {"x": (140.0, 500.0), "y": (-300.0, 300.0), "z": (13.0, 450.0)}}
 #: 왼쪽(y+)과 오른쪽에서 먼저 해 볼 yaw. 한쪽만 쓰면 손목이 반대편까지 안 돈다
 DOWN_YAWS = {"left": 123.0, "right": 93.0}
 
@@ -219,17 +224,25 @@ def pose_dict(T: np.ndarray) -> dict[str, float]:
             "roll": round(float(r), 1), "pitch": round(float(p), 1), "yaw": round(float(y), 1)}
 
 
-def tool_for(follower: str, model) -> tuple[np.ndarray, dict]:
-    """그 팔의 집게 중심과 방향별 상자. 외부 그리퍼가 달렸으면 모델의 말단이 벌써 집게 중심이고, 상자는 재지 않아 없다."""
-    if model.tool is not None:
-        return np.eye(4), {}
-    return (TOOL, BOXES) if follower.startswith(SIM_PREFIX) else (TOOL_REAL, BOXES_REAL)
-
-
 def _box():
     from piper_robot.endpose import WorkspaceBox
 
     return WorkspaceBox(**BOX)
+
+
+def tool_for(follower: str, model) -> np.ndarray:
+    """모델의 말단 → 집게 중심. 외부 그리퍼가 달렸으면 모델의 말단이 벌써 집게 중심이다.
+    ⚠ 실물 **규칙**이 아니라 실물 **팔**인지로 가른다 — 시뮬 팔은 실물 규칙으로 열어도 손가락이 짧다."""
+    if model.tool is not None:
+        return np.eye(4)
+    return TOOL if follower.startswith(SIM_PREFIX) else REAL_TOOL
+
+
+def boxes_for(follower: str, model) -> dict:
+    """그 팔의 방향별 상자. 외부 그리퍼가 달린 팔은 재지 않아 없다."""
+    if model.tool is not None:
+        return {}
+    return BOXES if follower.startswith(SIM_PREFIX) else REAL_BOXES
 
 
 # ── 순수 계산 — 스레드도 shm 도 모른다 (테스트) ──────────────────────────────
@@ -287,8 +300,8 @@ class GoalMotion:
         """갈 수 있는 곳 — 막는 상자(`box_mm`), 방향별로 닿는 상자, 아래를 볼 때의 최저, link6 에서 집게 중심까지."""
         low = self.down_min_z()
         boxes = {name: {k: list(v) for k, v in b.items()} for name, b in self.boxes.items()}
-        if boxes and low is not None:          # 바닥 한계가 더 높으면 그것이 바닥이다
-            boxes["down"]["z"][0] = max(boxes["down"]["z"][0], low)
+        for b in boxes.values() if low is not None else ():          # 바닥 한계가 더 높으면 그것이 바닥이다
+            b["z"][0] = max(b["z"][0], low)
         return {"box_mm": {k: list(v) for k, v in BOX.items()}, "boxes_mm": boxes, "down_min_z_mm": low,
                 "tip_mm": round(float(self._flange_to_tip()[2, 3]) * 1000.0, 1)}
 
@@ -1038,7 +1051,7 @@ class GoalSession:
         self._lock = threading.RLock()     # 허락하다 실패하면 쥔 채로 닫는다
         self._stop = threading.Event()
         self._arrived = threading.Condition(self._lock)
-        self._err = 0                      # 팔이 말하는 오류 비트
+        self._err = self._errs = 0         # 팔이 말하는 오류 비트 — 지금 것, 세션 동안의 것 모두
 
     @property
     def running(self) -> bool:
@@ -1069,8 +1082,8 @@ class GoalSession:
         v = rec["values"]
         q0 = K.norm_to_rad(np.array([[v[j] for j in K.ARM_JOINTS]], float))[0]
         model = end_effector.model_for(self.follower)
-        tool, boxes = tool_for(self.follower, model)
-        self.motion = GoalMotion(model, q0, float(v.get("gripper", 0.0)), tool=tool, boxes=boxes, floor_cm=self._floor_cm(),
+        self.motion = GoalMotion(model, q0, float(v.get("gripper", 0.0)),
+                                 tool=tool_for(self.follower, model), boxes=boxes_for(self.follower, model), floor_cm=self._floor_cm(),
                                  stroke_mm=end_effector.grip_max_um(self.follower) / 1000.0,
                                  limits=REAL if self.real else Limits())
         self.started, self._t0 = time.time(), time.monotonic()
@@ -1089,7 +1102,10 @@ class GoalSession:
 
     def _floor_cm(self) -> float | None:
         """시뮬 팔의 바닥은 simd 의 것이다(코드 기본값, 설정이 없다). robotd 의 값은 실물의 설치 높이다 — 그걸 시뮬에 쓰면
-        simd 가 받아 줄 자리를 여기서 거절하거나, 더 나쁘게는 받아 놓고 simd 가 잘라 도착하지 못한다."""
+        simd 가 받아 줄 자리를 여기서 거절하거나, 더 나쁘게는 받아 놓고 simd 가 잘라 도착하지 못한다.
+
+        실물은 설정이 더 낮아도 z=0 까지다. 모델에게 테이블이 z=0 이라고 말하는데, 벌린 손가락의 바깥 모서리는 집게 중심보다
+        12mm 아래다 — 설정이 −4cm 면 z=0 으로 가라는 말이 테이블을 누르라는 말이 된다."""
         if self.follower.startswith(SIM_PREFIX):
             from piper_robot.safety import SafetyConfig
 
@@ -1101,7 +1117,7 @@ class GoalSession:
         if not got or not got.get("enabled") or got.get("min_z_cm") is None:
             self._close_io()
             raise GoalError("바닥 한계가 꺼져 있거나 robotd 가 답하지 않습니다 — 로봇 화면의 안전 설정에서 켜세요")
-        return float(got["min_z_cm"])
+        return max(0.0, float(got["min_z_cm"]))
 
     def _engage(self) -> None:
         """팔을 잡는다 — 가상 리더를 내고 릴레이를 잇는다. **여기서부터** 팔에 명령이 나간다."""
@@ -1127,7 +1143,7 @@ class GoalSession:
                 time.sleep(0.02)
         self.cameras.refresh()
 
-    def approve(self) -> None:
+    def approve(self, note: str = "") -> None:
         """사람이 허락했다. 예산은 이때부터 센다. 비밀번호는 부르는 쪽(라우터)이 확인한다."""
         with self._lock:
             self._require_open()
@@ -1146,7 +1162,7 @@ class GoalSession:
                 raise
             self.waiting = False
             self._t0 = self._last_call = time.monotonic()
-            self._log("approve", {}, "ok", "")
+            self._log("approve", {}, "ok", note)
         logger.info("목표 리더 허락됨: %s", self.follower)
 
     def stop(self, why: str) -> dict:
@@ -1203,6 +1219,7 @@ class GoalSession:
                     fresh = rec is not None and self._age(rec) <= STATE_STALE_S
                     if rec is not None:
                         self._err = int(rec.get("err_code") or 0)
+                        self._errs |= self._err
                     if late > 0 and self.motion.moving:
                         self.motion.stop_here("heartbeat", "부르는 쪽의 heartbeat 가 끊겨 섰습니다")
                     self._feel()
@@ -1275,7 +1292,7 @@ class GoalSession:
         if self.motion.moving or self.motion.backing:     # 물러나는 중에 닫으면 누른 채 굳는다
             return ""
         if self._contacts >= MAX_CONTACTS:
-            return f"무언가에 {MAX_CONTACTS}번 닿았다 — 장면을 보고 다시 여세요"
+            return TOUCHED
         if self._pushed and self.moves >= MAX_MOVES:     # 기다리는 호출은 화면을 준 뒤 스스로 닫는다
             return f"동작 예산 {MAX_MOVES}개를 다 썼다"
         if now - self._t0 > MAX_SECONDS:
@@ -1571,11 +1588,33 @@ def _sync_watch() -> None:
     estop_bridge.sync_activities()
 
 
+class _Again:
+    """이어서 허락 — 사람이 한 번 허락하며 켠 것. **세 번 닿아 저절로 닫힌 세션 다음에만** 잇는다. 사람이 세웠든 닫았든,
+    E-stop 이든 팔의 오류든, 그 밖의 까닭으로 끝났으면 다시 묻는다."""
+
+    def __init__(self, session: GoalSession) -> None:
+        self.session, self.left = session, AGAIN_N
+        self.until, self.since = time.monotonic() + AGAIN_S, time.time()
+
+    def seconds(self) -> float:
+        return max(0.0, self.until - time.monotonic())
+
+    def good(self) -> bool:
+        """아직 쓸 수 있나. 도는 세션이 있으면 그것이 어떻게 끝날지는 모른다."""
+        from app.services.estop_bridge import estop_bridge
+
+        s = self.session
+        if self.left < 1 or not self.seconds() or s._errs or estop_bridge.tripped_since(self.since):
+            return False
+        return s.running or s.ended == TOUCHED and time.monotonic() - s._t_end <= AGAIN_GAP_S
+
+
 class GoalLeaderPool:
     """팔로워마다 하나."""
 
     def __init__(self) -> None:
         self._sessions: dict[str, GoalSession] = {}
+        self._again: dict[str, _Again] = {}
         self._lock = threading.Lock()
 
     def sessions(self) -> list[GoalSession]:
@@ -1610,7 +1649,21 @@ class GoalLeaderPool:
             s = GoalSession(follower, owner, real_rules)
             s.start()
             self._sessions[follower] = s
-        _sync_watch()
+            again = self._again.get(follower)
+            if again is not None and not (s.waiting and again.good() and again.session.owner == owner
+                                          and not (s._reader.read() or {}).get("err_code")):
+                self._again.pop(follower)
+                again = None
+            if again is not None:
+                again.left, again.session = again.left - 1, s
+        try:
+            if again is not None:
+                s.approve(f"이어서 허락 — {again.left}번 남음")
+        except GoalError:
+            self._again.pop(follower, None)
+            raise
+        finally:
+            _sync_watch()
         return s.status()
 
     def get(self, follower: str | None, owner: str) -> GoalSession:
@@ -1626,24 +1679,30 @@ class GoalLeaderPool:
             raise GoalError(f"세션이 닫혔습니다 — {last.ended}")
         raise GoalError("열린 세션이 없습니다 — 먼저 시작하세요")
 
-    def approve(self, follower: str) -> dict:
+    def approve(self, follower: str, again: bool = False) -> dict:
+        """`again` — 이어서 허락(`_Again`)도 켠다. 안 켜면 전에 켠 것도 끝난다."""
         s = next((s for s in self.sessions() if s.follower == follower), None)
         if s is None:
             raise GoalError("열린 세션이 없습니다")
         try:
             s.approve()
+            self._again.pop(follower, None)
+            if again:
+                self._again[follower] = _Again(s)
         finally:
             _sync_watch()
         return s.status()
 
     def halt(self, follower: str | None = None) -> list[str]:
         """도는 세션을 그 자리에 세운다. 팔로워를 비우면 전부."""
+        self._ask_again(follower)
         done = [s for s in self.sessions() if follower in (None, "", s.follower)]
         for s in done:
             s.halt()
         return [s.follower for s in done]
 
     def close(self, follower: str | None = None, *, owner: str | None = None, why: str = "닫았다") -> list[dict]:
+        self._ask_again(follower, owner)
         done = []
         for s in self.sessions():
             if follower and s.follower != follower or owner and s.owner != owner:
@@ -1652,6 +1711,12 @@ class GoalLeaderPool:
         if done:
             _sync_watch()
         return done
+
+    def _ask_again(self, follower: str | None = None, owner: str | None = None) -> None:
+        """이어서 허락을 거둔다 — 다음 세션은 사람에게 다시 묻는다. 도는 세션이 없어도 듣는다."""
+        for f, a in list(self._again.items()):
+            if follower in (None, "", f) and owner in (None, a.session.owner):
+                self._again.pop(f, None)
 
     def stop(self) -> None:
         """전부 — E-stop 경로(`exclusivity._stop_teleop`)."""
@@ -1662,7 +1727,8 @@ class GoalLeaderPool:
 
         ended = [{"follower": s.follower, "id": s.id, "owner": s.owner, "ended": s.ended, "summary": s.summary()}
                  for s in list(self._sessions.values()) if not s.running]
-        return {"sessions": [s.status() for s in self.sessions()], "ended": ended, "gate": gate(),
+        again = [{"follower": f, "left": a.left, "seconds": round(a.seconds())} for f, a in list(self._again.items()) if a.good()]
+        return {"sessions": [s.status() for s in self.sessions()], "ended": ended, "gate": gate(), "again": again,
                 "path_model": goaltraj.load("piper") is not None}     # 없어도 길은 나온다 — 화면이 말해야 안다
 
 

@@ -37,9 +37,6 @@ STEPS = (10, 10, 10, 20, 20, 20, 36, 36, 36, 36)
 HOVER_MM, PRESS_MM = 45.0, 25.0
 #: 윗면보다 이만큼 넘게 위에서 "닿았다" 고 하면 헛멈춤이다 (자로 잰 높이와 집게 길이의 오차만큼은 봐준다)
 EARLY_MM = 15.0
-#: 옛 게이트웨이의 기준점은 실물에서도 link6 의 90mm 앞(시뮬 그리퍼)이라 손가락 끝이 이만큼 더 나와 있었다 — 2026-12-30 .117
-#: 에서 깊이로 쟀다(기준점 168mm 일 때 손끝 115mm). 이제 기준점이 손가락 끝이고, 그런 게이트웨이는 상태에 `tip_mm` 을 준다
-OLD_TIP_MM = 50.0
 #: 빈 곳의 변화가 임계의 이 몫을 넘으면 시작하지 않는다 — 임계를 다시 정할 일이다
 AIR_SHARE = 0.75      # 한 표본짜리 튐까지 센 값이다 — 판정은 두 표본이 잇달아야 한다
 RISE_NM = 1.2        # `goal_leader.REAL` 의 값
@@ -92,14 +89,8 @@ def judge(r: dict, pad: float) -> str:
     return ""
 
 
-def tip_gap(session: dict) -> float:
-    """손가락 끝이 게이트웨이의 기준점보다 더 나온 길이(mm)."""
-    return 0.0 if session.get("tip_mm") or session["follower"].startswith("sim_") else OLD_TIP_MM
-
-
 class Rig:
     def __init__(self, core, follower: str, pad: float, out: Path) -> None:
-        # `pad` 는 손끝이 윗면에 닿을 때 **기준점**의 높이다. 세션을 열면 `tip_gap` 을 더한다
         self.core, self.follower, self.pad, self.out = core, follower, pad, out
         self.trace: list = []               # [시각, 관절 여섯의 토크, 높이]
         self.err, self.live, self._stop = 0, False, threading.Event()
@@ -133,9 +124,11 @@ class Rig:
         s = self.session()
         if s is None:
             self.core.motion_start(self.follower, True)
-            print("   ▶ 직접 조종 화면에서 비밀번호를 넣어 [허락]을 눌러 주세요 …", flush=True)
-            end = time.monotonic() + APPROVE_S
+            end, asked = time.monotonic() + APPROVE_S, False
             while (s := self.session()) is not None and s["state"] == "waiting":
+                if not asked:
+                    asked = True
+                    print("   ▶ 직접 조종 화면에서 비밀번호를 넣어 [허락]을 눌러 주세요 — [이어서 허락]을 켜면 한 번으로 끝난다 …", flush=True)
                 if time.monotonic() > end:
                     raise Stop("허락을 기다리다 그만뒀다")
                 time.sleep(0.5)
@@ -241,7 +234,6 @@ def main() -> int:
     ap.add_argument("--api", required=True)
     ap.add_argument("--follower", required=True)
     ap.add_argument("--pad-mm", type=float, required=True, help="받침 윗면의 높이 — 팔 받침면에서 mm")
-    ap.add_argument("--tip-mm", type=float, help="손가락 끝이 기준점보다 더 나온 길이. 안 주면 게이트웨이를 보고 정한다")
     ap.add_argument("--out", type=Path, default=Path.home() / "piper-touch-test")
     a = ap.parse_args()
     if a.pad_mm < PRESS_MM + 5:
@@ -252,7 +244,6 @@ def main() -> int:
     rows, why = [], ""
     try:
         rig.open()
-        rig.pad += tip_gap(rig.session()) if a.tip_mm is None else a.tip_mm
         rig.place()
         rig.ok(rig.move(gripper=0), "집게를 닫는")
         rig.air()

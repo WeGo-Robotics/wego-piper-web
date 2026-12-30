@@ -41,6 +41,7 @@ type Session = {
 export type MotionGate = { value: string; open: boolean; real: boolean; token: boolean; cameras: string[] }
 type Status = {
   sessions: Session[]; gate: MotionGate; path_model: boolean
+  again: { follower: string; left: number; seconds: number }[]
   ended: { follower: string; id: string; owner: string; ended: string; summary: Summary }[]
 }
 type Past = { id: string; follower: string; owner: string; started: number; ended: string | null; summary: Summary | null }
@@ -142,6 +143,7 @@ function Sessions() {
       {!st.path_model && (
         <p className="text-sm text-amber-300">{t('길 모델 없음 — 먼 이동은 관절 직선으로 갑니다')}</p>
       )}
+      {st.again.map((a) => <AgainLine key={a.follower} a={a} onChange={read} />)}
       {st.sessions.map((s) => <SessionCard key={s.id} s={s} onChange={read} />)}
       {st.sessions.length === 0 && (
         <div className={`${card} text-sm text-neutral-400`}>
@@ -233,17 +235,32 @@ function SessionCard({ s, onChange }: { s: Session; onChange: () => void }) {
   )
 }
 
+/** 이어서 허락이 켜져 있다 — 다음 세션은 묻지 않고 팔을 움직인다. 세션 사이에도 거둘 수 있어야 한다. */
+function AgainLine({ a, onChange }: { a: Status['again'][number]; onChange: () => void }) {
+  const t = useT()
+  const { notify } = useSystemMessage()
+  const end = () => api.post('/leader/goal/stop', { follower: a.follower }).then(onChange)
+    .catch((e) => notify({ level: 'error', source: t('직접 조종'), text: e instanceof Error ? e.message : t('세션을 닫지 못했습니다') }))
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded border border-amber-600/70 bg-amber-950/30 px-4 py-3 text-sm text-amber-100">
+      <span>{t('이어서 허락 중 — {arm} 은 세 번 닿아 닫혀도 묻지 않고 다시 움직입니다. {n}번, {time} 남음', { arm: a.follower, n: a.left, time: mmss(a.seconds) })}</span>
+      <button onClick={end} className="ml-auto rounded bg-red-700 px-3 py-1.5 font-semibold text-white hover:bg-red-600">{t('거두고 닫기')}</button>
+    </div>
+  )
+}
+
 /** 사람의 허락 — 이걸 누르기 전에는 팔에 아무것도 안 나간다. */
 function Approve({ follower, onDone }: { follower: string; onDone: () => void }) {
   const t = useT()
   const [pw, setPw] = useState('')
+  const [again, setAgain] = useState(false)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const send = async (e: React.FormEvent) => {
     e.preventDefault()
     setBusy(true); setErr('')
     try {
-      await api.post('/leader/goal/approve', { follower, password: pw })
+      await api.post('/leader/goal/approve', { follower, password: pw, again })
       onDone()
     } catch (x) {
       setErr(x instanceof Error ? x.message : t('허락하지 못했습니다'))
@@ -263,6 +280,10 @@ function Approve({ follower, onDone }: { follower: string; onDone: () => void })
           className="rounded bg-amber-600 px-4 py-2 text-sm font-semibold text-black hover:bg-amber-500 disabled:opacity-50">{t('허락')}</button>
         {err && <span className="text-sm text-red-300">{tb(err)}</span>}
       </div>
+      <label className="flex items-start gap-2 text-xs text-neutral-300">
+        <input type="checkbox" checked={again} onChange={(e) => setAgain(e.target.checked)} className="mt-0.5" />
+        <span>{t('10분 동안 이어서 허락 — 세 번 닿아 닫힌 뒤 다시 여는 것은 세 번까지 묻지 않습니다. 멈추거나 닫거나 팔에 오류가 나면 끝납니다.')}</span>
+      </label>
     </form>
   )
 }
