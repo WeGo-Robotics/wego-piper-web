@@ -2427,6 +2427,7 @@
   "본문이 비어 있습니다": "Empty body",
   "부르는 쪽의 heartbeat 가 끊겨 섰습니다": "Stopped because the caller's heartbeat was lost",
   "부르는 쪽의 heartbeat 가 끊겼다": "The caller's heartbeat was lost",
+  "부르는 쪽의 heartbeat 가 끊겼다 — 팔은 힘을 쥔 채 그 자리에 있다": "The caller's heartbeat was lost — the arm is holding its position under power",
   "부모 프로세스 종료": "parent process exited",
   "부팅 시 시작": "Start on boot",
   "부팅 시 시작 해제": "Start on boot disabled",

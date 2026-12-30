@@ -32,6 +32,9 @@ logger = logging.getLogger(__name__)
 # estopd 가 죽일 대상 = 로봇을 물리적으로 움직이는 활동
 _TRACKED: tuple[Activity, ...] = tuple(exclusivity.ESTOP_TARGETS)
 
+#: 박동이 끊겼지만 힘은 남은 정지 — 목표 리더의 세션이 닫히며 남기는 까닭
+HELD = "부르는 쪽의 heartbeat 가 끊겼다 — 팔은 힘을 쥔 채 그 자리에 있다"
+
 
 class EstopBridge:
     def __init__(self) -> None:
@@ -157,7 +160,9 @@ class EstopBridge:
             last = self._bus.last_estop() or {}
         except Exception:
             return ""
-        return str(last.get("reason") or "E-stop") if float(last.get("at") or 0.0) > at else ""
+        if float(last.get("at") or 0.0) <= at:
+            return ""
+        return HELD if last.get("hold") is True else str(last.get("reason") or "E-stop")
 
     def sync_activities(self) -> None:
         """지금 실행 중인 활동의 PID 를 버스에 올린다.
@@ -185,9 +190,11 @@ class EstopBridge:
             # 모른다. 조그·자세 조종은 손을 떼면 서므로 예전대로 감시하지 않는다 (feature/llm-direct-control.md)
             from app.services.goal_leader import goal_leaders
 
+            # 도는 것이 그것뿐이면 박동이 끊겨도 힘은 남긴다 — 세우는 것은 세션과 데드맨이 한다 (contract.ESTOP_HOLD)
+            hold = goal_leaders.is_running and not any_running
             any_running = any_running or goal_leaders.is_running
             # 로봇을 움직이는 게 하나도 없으면 감시를 끈다 (오탐 방지)
-            self._bus.set_armed(any_running)
+            self._bus.set_armed(any_running, hold=hold)
             if any_running:
                 self._bus.beat()  # arm 직후 즉시 타임아웃 나지 않도록
         except Exception as e:

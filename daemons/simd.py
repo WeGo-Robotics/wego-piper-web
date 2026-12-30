@@ -63,6 +63,8 @@ def watch_estop(bus: Bus, hub: SimHub) -> None:
 
     시뮬 팔에 **진짜 그리퍼**를 달 수 있게 된 뒤로 이 데몬도 움직이는 물건을 쥔다."""
     for event in bus.estop_events():
+        if event.get("hold") is True:                # 버티라는 알림 — 쥔 것도 놓지 않는다 (robotd 와 같다)
+            continue
         try:
             hit = hub.disable_grippers()
         except Exception as exc:

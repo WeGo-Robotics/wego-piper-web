@@ -47,7 +47,12 @@ ESTOP_HEARTBEAT: Final = _k("estop", "heartbeat")
 # E-stop 감시 활성 여부 ("1"/"0"). 추론·녹화가 시작될 때 켜진다.
 ESTOP_ARMED: Final = _k("estop", "armed")
 
-# 마지막 트리거 기록 (해시: at, reason, stopped)
+# 박동이 끊겼을 때 힘을 끊지 않고 **그 자리에 버티나** ("1"/그 밖). 도는 것이 목표 리더뿐일 때만 켜진다 —
+# 죽일 프로세스가 없고, 명령이 멎으면 robotd 의 데드맨이 이미 세운다. 거기서 힘까지 끊으면 세워 둔 팔이
+# 떨어진다(2026-12-30 .117: 무선이 2초 끊겨 실제로 떨어졌다). 없거나 못 읽으면 끊는 쪽이다.
+ESTOP_HOLD: Final = _k("estop", "hold")
+
+# 마지막 트리거 기록 (해시: at, reason, stopped, hold)
 ESTOP_LAST: Final = _k("estop", "last")
 
 # 트리거 알림 — 게이트웨이가 구독해 UI 에 알린다.
@@ -70,7 +75,8 @@ CH_ACTIVITY: Final = _ch("activity")
 
 # CH_ESTOP 페이로드
 #   {"at": 1765432100.5, "reason": "heartbeat_timeout" | "manual",
-#    "stopped": ["inference", "recording"], "pids": [1234, 5678]}
+#    "stopped": ["inference", "recording"], "pids": [1234, 5678], "hold": false}
+# `hold` 가 **참일 때만** 받는 쪽이 힘을 남긴다. 사람이 누른 것(manual)은 늘 끊는다.
 ESTOP_REASON_TIMEOUT: Final = "heartbeat_timeout"
 ESTOP_REASON_MANUAL: Final = "manual"
 

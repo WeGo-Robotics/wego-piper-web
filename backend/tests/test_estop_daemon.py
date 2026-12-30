@@ -29,9 +29,9 @@ def bus():
     b = Bus()
     if not b.ping():
         pytest.skip("Redis 미실행")
-    b.r.delete(C.ESTOP_HEARTBEAT, C.ESTOP_ARMED, C.ESTOP_LAST, C.ACTIVITY_PIDS)
+    b.r.delete(C.ESTOP_HEARTBEAT, C.ESTOP_ARMED, C.ESTOP_LAST, C.ESTOP_HOLD, C.ACTIVITY_PIDS)
     yield b
-    b.r.delete(C.ESTOP_HEARTBEAT, C.ESTOP_ARMED, C.ESTOP_LAST, C.ACTIVITY_PIDS)
+    b.r.delete(C.ESTOP_HEARTBEAT, C.ESTOP_ARMED, C.ESTOP_LAST, C.ESTOP_HOLD, C.ACTIVITY_PIDS)
 
 
 @pytest.fixture
@@ -205,3 +205,58 @@ def test_the_prefix_is_fixed_before_the_contract_loads():
     idx_import = before.find("from piper_bus")
     assert idx_import == -1 or idx_env < idx_import, \
         "piper_bus 를 import 한 뒤에 접두사를 박는다 — 안 먹는다"
+
+
+# ── 힘을 남기는 정지 (2026-12-30: 무선이 2초 끊겨 세워 둔 실물 팔이 떨어졌다) ──
+
+def _robotd_hears(bus):
+    """진짜 `robotd.watch_estop` 을 가짜 허브로 돌린다. 토크를 끊은 횟수가 쌓이는 목록과 끄는 손잡이."""
+    import importlib.util
+    import threading
+
+    spec = importlib.util.spec_from_file_location("robotd_under_test", _REPO / "daemons" / "robotd.py")
+    robotd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(robotd)
+    cut, stop = [], threading.Event()
+
+    class Hub:
+        def disable_all_torque(self):
+            cut.append(time.time())
+
+    threading.Thread(target=robotd.watch_estop, args=(Bus(), Hub(), stop), daemon=True).start()
+    time.sleep(0.4)                       # 구독이 붙을 때까지
+    return cut, stop
+
+
+@pytest.mark.parametrize("hold, inference, cuts", [
+    (True, False, False),                 # 직접 조종뿐 — 버틴다
+    (True, True, True),                   # 추론도 돈다 — 끊는다
+    (False, False, True),                 # 버티라는 말이 없다 — 끊는다
+])
+def test_a_lost_heartbeat_keeps_the_torque_only_for_direct_control(bus, victim, estopd, hold, inference, cuts):
+    cut, stop = _robotd_hears(bus)
+    estopd(timeout_s=0.6)
+    if inference:
+        bus.set_activity_pid("inference", victim.pid)
+    bus.beat()
+    bus.set_armed(True, hold=hold)
+    end = time.time() + 4
+    while time.time() < end and not bus.last_estop():
+        time.sleep(0.05)
+    time.sleep(0.4)
+    stop.set()
+    assert bus.last_estop()["reason"] == C.ESTOP_REASON_TIMEOUT
+    assert bus.last_estop()["hold"] is (not cuts) and bool(cut) is cuts
+    assert not bus.is_armed() and not bus.holds(), "다음 활동이 버티기를 물려받는다"
+
+
+def test_a_person_pressing_estop_and_an_unreadable_notice_still_cut_the_torque(bus):
+    cut, stop = _robotd_hears(bus)
+    bus.set_armed(True, hold=True)
+    bus.record_estop(C.ESTOP_REASON_MANUAL, [], [])
+    time.sleep(0.3)
+    assert len(cut) == 1
+    bus.r.publish(C.CH_ESTOP, "{깨진 알림")
+    time.sleep(0.3)
+    stop.set()
+    assert len(cut) == 2

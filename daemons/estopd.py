@@ -15,6 +15,12 @@ D405 UVC 컨트롤 질의가 커널 D-state 로 이벤트 루프 전체를 먹�
 
 게이트웨이는 알림(`CH_ESTOP`)만 구독해 UI 에 표시한다. 정지는 이미 끝나 있다.
 
+## 힘을 끊지 않는 경우 하나
+
+도는 것이 LLM 직접 조종(목표 리더)뿐인데 박동이 끊기면 알림에 `hold` 를 달고, robotd 는 힘을 남긴다.
+죽일 프로세스가 없고 팔은 데드맨이 이미 세웠다 — 거기서 힘을 끊으면 세워 둔 팔이 떨어지기만 한다.
+PID 가 하나라도 있으면, 또 사람이 누른 E-stop 이면 예전대로 끊는다.
+
 ## 실행
 
     python daemons/estopd.py                       # 개발
@@ -71,6 +77,7 @@ def trigger(bus: Bus, reason: str) -> list[str]:
     하나가 실패해도 나머지는 계속 — 부분 성공이라도 해야 한다.
     """
     pids = bus.activity_pids()
+    hold = reason == C.ESTOP_REASON_TIMEOUT and not pids and bus.holds()
     stopped, killed = [], []
     for activity, pid in pids.items():
         if kill_pid(pid):
@@ -78,11 +85,11 @@ def trigger(bus: Bus, reason: str) -> list[str]:
             killed.append(pid)
         bus.set_activity_pid(activity, None)
     bus.set_armed(False)
-    bus.record_estop(reason, stopped, killed)
+    bus.record_estop(reason, stopped, killed, hold=hold)
     if stopped:
         logger.warning("E-STOP (%s) → 정지: %s", reason, ", ".join(stopped))
     else:
-        logger.warning("E-STOP (%s) → 정지할 프로세스 없음", reason)
+        logger.warning("E-STOP (%s) → 정지할 프로세스 없음%s", reason, " — 힘은 남긴다(버티기)" if hold else "")
     return stopped
 
 

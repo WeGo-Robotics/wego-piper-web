@@ -28,7 +28,8 @@ link6 이 아니라 **손가락 끝 사이의 점**이다(`TOOL`, link6 에서 9
 
 브라우저가 하나 떠 있으면 게이트웨이에는 늘 박동이 온다. 그것으로 외부 에이전트의 생존을 판정하면 에이전트가
 죽어도 팔이 안 선다. 그래서 외부가 연 세션은 외부 박동만 본다. 끊기면 여기서 바로 세우고, 박동이 전부 끊긴
-경우는 estopd 가 따로 잡는다(세션이 도는 동안 감시를 켠다 — `estop_bridge.sync_activities`).
+경우는 estopd 가 따로 잡는다(세션이 도는 동안 감시를 켠다 — `estop_bridge.sync_activities`). **힘은 남는다** — 세워 둔
+팔의 힘을 끊으면 떨어진다. 그래서 끊긴 뒤의 팔은 그 자리에서 버틴다. 힘을 끊는 것은 사람이 누른 E-stop 뿐이다.
 
 ## 실물 규칙
 
@@ -1218,16 +1219,16 @@ class GoalSession:
         return age - settings.estop_timeout_ms / 1000.0
 
     def _why_end(self, now: float, late: float) -> str:
-        from app.services.estop_bridge import estop_bridge
+        from app.services.estop_bridge import HELD, estop_bridge
         from app.services.relay import relays
 
         if not self.waiting and relays.by_leader(self.name) is None:
             return "릴레이가 끝났다 (E-stop · 다른 조작)"
         tripped = estop_bridge.tripped_since(self.started)
         if tripped:
-            return f"E-stop ({tripped})"
+            return tripped if tripped == HELD else f"E-stop ({tripped})"
         if late > BEAT_GRACE_S:
-            return "부르는 쪽의 heartbeat 가 끊겼다"
+            return HELD if not self.waiting else "부르는 쪽의 heartbeat 가 끊겼다"
         if self.real and self._err & ERR_COMM:
             return "관절의 통신이 끊겼다 — 로봇 화면에서 관절 상태를 확인하세요"
         if self.motion.moving or self.motion.backing:     # 물러나는 중에 닫으면 누른 채 굳는다

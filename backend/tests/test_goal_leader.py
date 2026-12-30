@@ -638,14 +638,29 @@ def test_a_running_session_arms_the_watchdog(monkeypatch):
     class Bus:
         armed = None
         def set_activity_pid(self, *a): pass
-        def set_armed(self, v): self.armed = v
+        def set_armed(self, v, hold=False): self.armed, self.hold = v, hold
         def beat(self): pass
 
     bus = Bus()
     monkeypatch.setattr(estop_bridge, "_bus", bus)
     monkeypatch.setattr(type(G.goal_leaders), "is_running", property(lambda self: True))
     estop_bridge.sync_activities()
-    assert bus.armed is True
+    assert bus.armed is True and bus.hold is True          # 끊겨도 세워 둔 팔의 힘은 남긴다
+    from app.services import estop_bridge as E
+    monkeypatch.setattr(E, "_pid_of", lambda activity: 1234)
+    estop_bridge.sync_activities()
+    assert bus.armed is True and bus.hold is False         # 다른 것도 돌면 예전대로 끊는다
+
+
+def test_a_held_stop_closes_the_session_and_says_the_arm_is_holding(arm, beating, monkeypatch):
+    class Bus:
+        def last_estop(self): return {"at": time.time() + 1, "reason": "heartbeat_timeout", "hold": True}
+        def __getattr__(self, _): return lambda *a, **k: None
+
+    G.goal_leaders.start(FOLLOWER, "external")
+    s = G.goal_leaders.get(None, "external")
+    monkeypatch.setattr(estop_bridge, "_bus", Bus())
+    assert _wait(lambda: not s.running, 2.0) and "그 자리에 있다" in s.ended
 
 
 # ── 문 ──

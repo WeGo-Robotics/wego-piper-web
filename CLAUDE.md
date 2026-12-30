@@ -152,6 +152,8 @@ C4 3계층 다이어그램: [docs/architecture-c4.drawio](docs/architecture-c4.d
 ## 안전 관련 주의사항
 
 - E-stop은 웹서버와 **반드시 분리된 독립 watchdog 프로세스**로 구현. WebSocket 끊김 = 즉시 안전 정지
+- 박동이 끊기면 활동을 죽이고 팔의 힘도 끊는다. **예외는 LLM 직접 조종뿐일 때** — 힘은 남기고 그 자리에 버틴다
+  (`contract.ESTOP_HOLD`, estopd 가 정하고 robotd 가 따른다). 사람이 누른 E-stop 은 늘 끊는다
 - 웹 슬라이더에 min/max 클램핑 필수 (`backend/app/services/param_bridge.py`의 SAFE_PARAMS)
 - ⚠ **녹화는 브라우저가 닫히면 죽는다.** CLI 래핑 자체는 에피소드를 독립적으로 완결할 수
   있지만, refactor #10 이 E-stop 대상에 녹화를 넣은 뒤로는 heartbeat 가 끊기면 estopd 가

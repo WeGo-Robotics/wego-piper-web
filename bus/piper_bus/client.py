@@ -79,18 +79,23 @@ class Bus:
         except (TypeError, ValueError):
             return None
 
-    def set_armed(self, armed: bool) -> None:
-        self.r.set(C.ESTOP_ARMED, "1" if armed else "0")
+    def set_armed(self, armed: bool, hold: bool = False) -> None:
+        """감시를 켜고 끈다. `hold` 는 박동이 끊기면 힘을 끊지 않고 버티라는 뜻이다 (`contract.ESTOP_HOLD`)."""
+        self.r.mset({C.ESTOP_ARMED: "1" if armed else "0", C.ESTOP_HOLD: "1" if armed and hold else "0"})
 
     def is_armed(self) -> bool:
         return self.r.get(C.ESTOP_ARMED) == "1"
 
-    def record_estop(self, reason: str, stopped: list[str], pids: list[int]) -> dict:
+    def holds(self) -> bool:
+        return self.r.get(C.ESTOP_HOLD) == "1"
+
+    def record_estop(self, reason: str, stopped: list[str], pids: list[int], hold: bool = False) -> dict:
         payload = {
             "at": time.time(),
             "reason": reason,
             "stopped": stopped,
             "pids": pids,
+            "hold": hold,
         }
         self.r.hset(C.ESTOP_LAST, mapping={k: json.dumps(v) for k, v in payload.items()})
         self.r.publish(C.CH_ESTOP, json.dumps(payload))

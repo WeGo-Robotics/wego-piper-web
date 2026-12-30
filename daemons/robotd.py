@@ -242,6 +242,10 @@ def watch_estop(bus: Bus, hub, stop) -> None:
     토크 차단은 CAN 명령이라 팔을 쥔 프로세스만 할 수 있고, 그게 robotd 다.
     """
     for event in bus.estop_events(stop=stop):
+        # 못 읽은 알림은 `{}` 로 온다 — 참이라고 적혀 있을 때만 버틴다 (contract.ESTOP_HOLD)
+        if event.get("hold") is True:
+            logger.warning("E-stop(%s) → 힘을 남기고 그 자리에 버틴다", event.get("reason", "?"))
+            continue
         try:
             hub.disable_all_torque()
         except Exception as exc:
