@@ -1,5 +1,8 @@
 """접촉 정지의 판정 — 토크의 크기가 아니라 변화를 본다 (feature/llm-direct-control.md §5-9)."""
 
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -58,6 +61,51 @@ def test_letting_go_after_standing_pressed_is_not_a_contact():
     _, _, t, nm = _walk(w, 10, 2.4, 3, t, 0.15, steps=1)       # 누른 채 섰다 — 아직 임계 아래
     assert _walk(w, 10, -2.4, 4, t, nm, steps=1)[0] is None
     assert len(w._stops) == 3 + 1, "누른 채 서 있던 자리는 기준이 아니다"
+
+
+def _at(z):
+    T = np.eye(4)
+    T[2, 3] = z / 1000.0
+    return T
+
+
+def _real_press(w):
+    """실물이 티슈 봉지를 누른 기록을 먹인다. 닿았다고 한 높이(mm)와 그때의 2번 관절."""
+    d = json.loads((Path(__file__).parent / "data" / "soft_press_real.json").read_text())
+    starts, z = list(d["starts"]), d["samples"][0][1]
+    for t, z, v in d["samples"]:
+        while starts and starts[0] <= t:
+            starts.pop(0)
+            w.mark(t, _at(z))
+        w.at = _at(z)
+        if w.feed(t, dict(zip(C.JOINTS, v))):
+            return z, v[1]
+    return None, z
+
+
+def test_the_real_soft_press_that_did_not_stop():
+    """2026-12-30: 봉지를 누르던 자리를 안 닿은 자리로 받아들여 25mm 를 눌러도 안 섰다. 윗면은 108mm 다."""
+    z, nm = _real_press(C.ContactWatch(2.5, 8.0))
+    assert z is not None and 108 - 17 <= z < 108 and nm < 3.5
+
+
+def test_places_that_creep_up_are_not_all_free():
+    """걸음마다 0.7N·m 씩 — 바로 앞자리하고만 견주면 다 받아들인다."""
+    w = C.ContactWatch(2.5, 8.0)
+    _, _, t, nm = _walk(w, 10, 0.02, steps=3)
+    n, kind, *_ = _walk(w, 10, 0.7, 3, t, nm)
+    assert kind == "rise" and n <= 11, "4번째 걸음부터 누른다"
+
+
+def test_leaving_a_place_it_already_pressed_is_not_a_contact():
+    """누른 채 섰다가 떼는 첫 틱에 토크가 조금 더 오른다 — 이걸로 서면 팔이 도로 눌러 앉는다."""
+    w = C.ContactWatch(2.5, 8.0)
+    _, _, t, nm = _walk(w, 10, 0.02, steps=3)
+    _, _, t, nm = _walk(w, 10, 2.4, 3, t, nm, steps=1)
+    for i, d in enumerate([0.1, 0.3, 0.4, 0.4, 0.2, 0.0, -0.5, -1.0, -2.0, -2.4]):
+        w.at = np.eye(4)
+        w.at[0, 3] = 0.04 - 0.001 * i
+        assert w.feed(t := t + 0.05, dict.fromkeys(C.JOINTS, 0.0) | {"joint2": nm + d}) is None
 
 
 def test_the_size_alone_still_stops_it():

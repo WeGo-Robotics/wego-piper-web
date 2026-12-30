@@ -17,7 +17,9 @@ Piper 는 기구 한계나 물건에 세게 부딪히면 관절이 스스로 끊
 무른 것을 10mm 씩 누르면 걸음마다의 변화가 임계를 안 넘는다 — 시뮬에서 39N 이 되도록 안 섰다. 그래서 **지난번에 서 있던
 자리들의 값**과도 견준다. 그 사이의 중력 변화는 간 거리만큼 봐준다(`DRIFT_NM`).
 
-⚠ 숫자는 시작값이다. 실물의 마찰은 시뮬에 없다 — 탁자에 천천히 대 보고 정한다(§8-3 의 R1).
+⚠ 누른 채 선 자리를 "안 닿은 자리" 로 받아들이면 기준이 따라 올라가 끝내 안 선다. 실물의 첫 누르기가 그랬다(2026-12-30,
+티슈 봉지를 10mm 씩): 걸음마다 1N·m 이 안 되게 바뀌어 다 받아들였고, 2번 관절이 4.9N·m 바뀌도록 안 섰다. 그래서 새 자리는
+**가까운 자리 모두**와 견준다(`_free`). 그 기록이 `tests/data/soft_press_real.json` 이다.
 """
 
 from __future__ import annotations
@@ -48,8 +50,13 @@ MAX_GAP_S = 0.5
 EASE_S, EASE = 0.6, 1.6
 #: 서 있던 자리의 토크를 이만큼 든다. 거리(mm)와 돈 각도(°) 하나마다 이만큼은 중력이 바뀐 것으로 친다
 STOPS, DRIFT_NM = 8, 0.02
-#: 서 있던 자리의 토크와 이만큼 안이면 안 닿은 것이다
-FREE_NM = 1.0
+#: 서 있던 자리의 토크와 이만큼 안이면 안 닿은 것이다. 빈 곳에서 실물은 0.48 까지 흔들렸고, 한 걸음(40mm · 15°)의 중력은
+#: 봐준 뒤 99% 가 0.09, 가장 커야 0.45 남는다(시뮬 4000걸음)
+FREE_NM = 0.6
+#: 새 자리를 받아들일 때 이 안(mm + °)의 자리는 모두 견준다 — 하나씩만 견주면 조금씩 따라 올라간다
+NEAR = 60.0
+#: 누른 채 출발하면 그 자리보다 이만큼 더 눌러야 닿은 것이다. 떼려는 팔이 첫 틱에 걸리면 도로 눌러 앉는다
+MORE_NM = 0.6
 #: 이보다 낡은 토크로는 안 움직인다 — 접촉을 못 보는 것이다
 STALE_S = 0.5
 
@@ -76,6 +83,7 @@ class ContactWatch:
         self._ease_until = self._deaf_until = 0.0
         self.at: np.ndarray | None = None        # 지금 집게의 자세(4×4, m). 가는 동안만 — 서 있으면 None
         self._stops: deque = deque(maxlen=STOPS)                  # 안 닿은 채 서 있던 자리의 (토크, 자세)
+        self._from = 0.0                         # 이 걸음이 출발할 때 이미 누르고 있던 만큼
         self.rise = np.zeros(len(JOINTS))        # 마지막 표본의 변화
         self.top = (0.0, "")                     # `mark()` 뒤로 가장 컸던 변화 — 임계를 고를 근거
 
@@ -88,11 +96,13 @@ class ContactWatch:
     def mark(self, t: float, at: np.ndarray | None = None) -> None:
         """새 걸음이 `t` 에 `at` 에서 출발한다. 서 있던 자리의 토크를 적어 두되, 누른 채 서 있던 것은 뺀다 — 거기에
         견주면 떨어지는 것이 접촉으로 보인다."""
+        self._from = 0.0
         if at is not None and len(self._seen) >= 3:
             v = np.median([v for _, v in list(self._seen)[-4:]], axis=0)
-            drift = self._drift(v, at)
-            if drift is None or np.abs(drift).max() <= FREE_NM:
+            if self._free(v, at):
                 self._stops.append((v, at))
+            else:
+                self._from = float(np.abs(self._drift(v, at)).max())
         self.top = (0.0, "")
         self._ease_until = t + EASE_S
 
@@ -101,10 +111,23 @@ class ContactWatch:
         self._stops.clear()
 
     def _drift(self, v: np.ndarray, at: np.ndarray | None) -> np.ndarray | None:
-        """안 닿은 채 서 있던 자리와의 차이 — 여기서 가장 가까운 자리와. 떨어진 거리만큼은 중력으로 봐준다."""
+        """안 닿은 채 서 있던 자리와의 차이 — 여기서 가장 가까운 자리와."""
         if at is None or not self._stops:
             return None
-        far, v0 = min(((sum(step_size(T0, at)), v0) for v0, T0 in self._stops), key=lambda s: s[0])
+        return self._apart(v, *min(self._ranked(at), key=lambda s: s[0]))
+
+    def _free(self, v: np.ndarray, at: np.ndarray) -> bool:
+        """여기 서 있는 것이 안 닿은 것인가. 가까운 자리(`NEAR`) 모두와 견준다. 처음 선 자리는 믿는 수밖에 없다."""
+        ranked = sorted(self._ranked(at), key=lambda s: s[0])
+        near = [s for s in ranked if s[0] <= NEAR] or ranked[:1]
+        return all(np.abs(self._apart(v, *s)).max() <= FREE_NM for s in near)
+
+    def _ranked(self, at: np.ndarray) -> list[tuple[float, np.ndarray]]:
+        return [(sum(step_size(T0, at)), v0) for v0, T0 in self._stops]
+
+    @staticmethod
+    def _apart(v: np.ndarray, far: float, v0: np.ndarray) -> np.ndarray:
+        """그 자리와의 차이. 떨어진 거리만큼은 중력으로 봐준다."""
         d = v - v0
         return np.sign(d) * np.maximum(0.0, np.abs(d) - DRIFT_NM * far)
 
@@ -130,7 +153,10 @@ class ContactWatch:
         k = int(np.abs(v).argmax())
         if abs(v[k]) >= self.hard_nm:
             return Contact(JOINTS[k], float(abs(v[k])), "hard")
-        self._over = self._over + 1 if abs(self.rise[i]) >= self.rise_nm * (EASE if drift is None and t < self._ease_until else 1.0) else 0
+        need = self.rise_nm * (EASE if drift is None and t < self._ease_until else 1.0)
+        if self._from:
+            need = max(need, min(self._from, self.rise_nm) + MORE_NM)      # 위를 막는다 — 안 그러면 걸음마다 봐주게 된다
+        self._over = self._over + 1 if abs(self.rise[i]) >= need else 0
         return Contact(JOINTS[i], float(abs(self.rise[i])), "rise") if self._over >= self.samples else None
 
     def trace(self) -> list[list[float]]:
