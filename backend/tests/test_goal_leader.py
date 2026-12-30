@@ -6,6 +6,7 @@
 
 import threading
 import time
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -1005,6 +1006,43 @@ def test_the_real_tool_is_the_tip_of_the_drawn_fingers():
     assert G.REAL_TOOL[2, 3] == pytest.approx(max(tips), abs=0.002)
     m = ArmModel.load("piper")
     assert G.tool_for("can1", m) is G.REAL_TOOL and G.tool_for("sim_follower1", m) is G.TOOL
+
+
+def _low(m, qs):
+    return np.array([m.full.lowest_z(q) for q in qs]) * 1000.0
+
+
+def test_a_real_arm_comes_down_slowly_near_the_table(over_q):
+    """알아채고 서기까지 0.1초다 — 40mm/s 면 4mm 를 더 눌러 단단한 것에서는 관절이 걸릴 수 있다."""
+    real = G.GoalMotion(ArmModel.load("piper"), over_q, 100.0, tool=G.REAL_TOOL, floor_cm=0.0, limits=G.REAL)
+    fast = G.GoalMotion(ArmModel.load("piper"), over_q, 100.0, tool=G.REAL_TOOL, floor_cm=0.0,
+                        limits=replace(G.REAL, slow_below_mm=None))
+    fast.q = real.q = real.plan([{"dz": round(66 - _low(real, [real.q])[0], 1)}])[0].q[-1]
+    [slow], [was] = real.plan([{"dz": -38}]), fast.plan([{"dz": -38}])
+    z = _low(real, slow.q)
+    v = -np.diff(z) * G.HZ
+    assert z[-1] < 30 and v[z[1:] < 50].max() < G.REAL.slow_mm * 1.1
+    assert (-np.diff(_low(fast, was.q)) * G.HZ).max() > 30, "안 늦추면 빠른 길이다"
+    assert v[z[1:] > 58].max() > 20, "높은 데서까지 늦추면 안 된다"
+    assert np.abs(np.diff(v)).max() < 12, "한 틱에 뚝 느려지면 팔이 흔들린다"
+    assert np.allclose(slow.q[-1], was.q[-1]) and np.allclose(slow.q[0], was.q[0])
+    real.q = fast.q = slow.q[-1]
+    for step in ({"dz": 38}, {"dy": 20}):
+        a, b = real.plan([step])[0].q, fast.plan([step])[0].q
+        assert len(a) <= len(b) * 1.3, f"올라가거나 옆으로 가는 것은 그대로다: {step}"
+
+
+def test_it_backs_off_by_distance_not_by_time(over_q):
+    """느리게 내려가다 닿아도 떨어져야 한다 — 틱으로 세면 4mm 만 물러난다."""
+    m = G.GoalMotion(ArmModel.load("piper"), over_q, 100.0, tool=G.REAL_TOOL, floor_cm=0.0, limits=G.REAL)
+    m.q = m.plan([{"dz": round(48 - _low(m, [m.q])[0], 1)}])[0].q[-1]
+    [leg] = m.plan([{"dz": -30}])
+    m.begin([leg])
+    m._i, m.actual_q = int(len(leg.q) * 0.8), leg.q[int(len(leg.q) * 0.8)]
+    z = m.fk(m.actual_q)[2, 3] * 1000
+    m.contact("닿았다")
+    ups = [m.fk(q)[2, 3] * 1000 - z for q in m._back]
+    assert len(ups) == G.BACK_TICKS and ups == sorted(ups) and ups[-1] == pytest.approx(G.BACK_MM, abs=1.0)
 
 
 def test_real_rules_are_tighter(over_q):

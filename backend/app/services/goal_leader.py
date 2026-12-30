@@ -99,8 +99,10 @@ WAITING = "사람의 허락을 기다리고 있습니다 — 직접 조종 화�
 #: 실물 규칙에서 이만큼 닿으면 세션을 닫는다 — 위험한 동작을 되풀이해 하드웨어가 상한 전례가 있다(§1-2)
 MAX_CONTACTS = 3
 TOUCHED = f"무언가에 {MAX_CONTACTS}번 닿았다 — 장면을 보고 다시 여세요"
-#: 닿아서 선 뒤 왔던 길로 되짚는 만큼(틱) — 40mm/s 로 가던 중이면 15mm 쯤
-BACK_TICKS = 12
+#: 닿아서 선 뒤 왔던 길로 되짚는 만큼과 그 틱. 시간이 아니라 거리로 센다 — 천천히 내려가다 닿았을 때도 떨어져야 한다
+BACK_MM, BACK_DEG, BACK_TICKS = 15.0, 6.0, 5
+#: 테이블 가까이의 느린 빠르기로 줄여 가는 가속도(mm/s²)
+SLOW_MM_S2 = 200.0
 #: 관절 통신이 끊긴 비트(`Arm._ERR_BITS` 0~5) — 이 상태로는 어디 있는지도, 서는지도 모른다
 ERR_COMM = 0x3F
 
@@ -145,6 +147,10 @@ class Limits:
     far_speed_mm: float = 250.0
     far_speed_deg: float = 90.0
     joint_deg: float | None = None      # 관절 빠르기. None 이면 길 만들기의 기본(60°/s)
+    #: 팔의 가장 낮은 점이 이 높이(mm) 아래면 이보다 빨리(mm/s) 내려가지 않는다. 알아채고 서기까지 0.1초가 걸리고 실물은 1mm
+    #: 밀릴 때마다 3~4N·m 씩 버틴다 — 40mm/s 로 테이블에 닿으면 서기 전에 관절이 걸릴 수 있다(§8-9). 올라가고 옆으로 가는 것은 그대로다
+    slow_below_mm: float | None = None
+    slow_mm: float = 10.0
     path: int = MAX_PATH
     far: bool = True
     named_turns: bool = True            # 이름 붙은 방향(`orient`)은 각도 상한을 안 받나
@@ -156,7 +162,7 @@ class Limits:
 
 #: 실물의 시작값(§8-3, 2026-12-30). 접촉 임계는 팔이 보고하는 N·m 이고 실물 기록으로 정했다(`contact_stop`) — 빈 곳에서
 #: 두 표본을 잇달아 넘긴 값은 접고 펴는 동안에도 0.78 까지였다(한 표본짜리 튐은 1.31)
-REAL = Limits(step_mm=40.0, step_deg=15.0, speed_mm=40.0, speed_deg=15.0, joint_deg=30.0, path=1, far=False,
+REAL = Limits(step_mm=40.0, step_deg=15.0, speed_mm=40.0, speed_deg=15.0, joint_deg=30.0, slow_below_mm=50.0, path=1, far=False,
               named_turns=False, contact_rise_nm=1.2, contact_hard_nm=8.0, contact_samples=2)
 
 
@@ -542,7 +548,24 @@ class GoalMotion:
             if over <= 1.02:
                 break
             v, a = v / over, a / over ** 2
-        return out
+        return self._gentle(out)
+
+    def _gentle(self, q: np.ndarray) -> np.ndarray:
+        """테이블 가까이에서 내려가는 구간만 늘린다. 길은 그대로고 시간만 바뀐다."""
+        from piper_robot import kinematics as K
+
+        lim = self.limits
+        if lim.slow_below_mm is None:
+            return q
+        low = K.lowest_z(q, self.full.geom, self.full.tool) * 1000.0
+        cap = np.sqrt(lim.slow_mm ** 2 + 2.0 * SLOW_MM_S2 * np.maximum(0.0, low[1:] - lim.slow_below_mm))
+        dt = np.maximum(1.0 / HZ, -np.diff(low) / cap)
+        t = np.r_[0.0, np.cumsum(dt)]
+        n = math.ceil(t[-1] * HZ - 1e-6)
+        if n < len(q):
+            return q
+        at = np.linspace(0.0, t[-1], n + 1)
+        return np.stack([np.interp(at, t, q[:, j]) for j in range(q.shape[1])], axis=1)
 
     # ── 가기 ──
     @property
@@ -620,7 +643,15 @@ class GoalMotion:
     def contact(self, reason: str) -> None:
         """닿았다 — 서고, **왔던 길로** 조금 물러난다. 서기만 하면 누르던 힘이 남는다(시뮬 22N)."""
         leg, i = (self.legs[0] if self.legs else None), self._i
-        back = [] if leg is None or self._phase in ("grip", "gripped") else leg.q[max(0, i - BACK_TICKS):max(0, i - 3)][::-2]
+        back = []
+        if leg is not None and i > 0 and self._phase not in ("grip", "gripped"):
+            here, j = self.fk(leg.q[i]), i
+            while j > 0:
+                j -= 1
+                mm, deg = step_size(self.fk(leg.q[j]), here)
+                if mm >= BACK_MM or deg >= BACK_DEG:
+                    break
+            back = [leg.q[round(k)] for k in np.linspace(i, j, BACK_TICKS + 1)[1:]]
         self.stop_here("contact", reason)
         self._back = deque(back)
 
