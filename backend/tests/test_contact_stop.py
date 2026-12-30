@@ -52,7 +52,7 @@ def test_pressing_something_soft_little_by_little_is_seen():
     _, _, t, nm = _walk(w, 10, 0.05, steps=3)
     assert _walk(w, 10, 1.5, 3, t, nm)[:2] == (5, "rise")
     w = C.ContactWatch(2.5, 20.0)
-    assert _walk(w, 60, 1.5, steps=8)[0] is None
+    assert _walk(w, 60, 0.6, steps=8)[0] is None
 
 
 def test_letting_go_after_standing_pressed_is_not_a_contact():
@@ -69,9 +69,18 @@ def _at(z):
     return T
 
 
-def _real_press(w):
+def _real():
+    from app.services.goal_leader import REAL
+    return C.ContactWatch(REAL.contact_rise_nm, REAL.contact_hard_nm, REAL.contact_samples)
+
+
+def _data(name):
+    return json.loads((Path(__file__).parent / "data" / name).read_text())
+
+
+def _real_press(w, name="soft_press_real.json"):
     """실물이 티슈 봉지를 누른 기록을 먹인다. 닿았다고 한 높이(mm)와 그때의 2번 관절."""
-    d = json.loads((Path(__file__).parent / "data" / "soft_press_real.json").read_text())
+    d = _data(name)
     starts, z = list(d["starts"]), d["samples"][0][1]
     for t, z, v in d["samples"]:
         while starts and starts[0] <= t:
@@ -83,10 +92,31 @@ def _real_press(w):
     return None, z
 
 
-def test_the_real_soft_press_that_did_not_stop():
-    """2026-12-30: 봉지를 누르던 자리를 안 닿은 자리로 받아들여 25mm 를 눌러도 안 섰다. 윗면은 108mm 다."""
-    z, nm = _real_press(C.ContactWatch(2.5, 8.0))
-    assert z is not None and 108 - 17 <= z < 108 and nm < 3.5
+@pytest.mark.parametrize("name", ["soft_press_real.json", "soft_press_real_2.json"])
+def test_the_real_soft_presses_that_did_not_stop(name):
+    """2026-12-30: 실물이 봉지를 25mm 눌러도 안 선 두 번. 윗면은 108mm 다."""
+    z, nm = _real_press(_real(), name)
+    assert z is not None and 108 - 15 <= z <= 108 and nm < 2.2
+
+
+def test_the_real_arm_moving_in_the_air_is_not_a_contact():
+    w, last = _real(), None
+    for t, p, v in _data("fold_real.json")["samples"]:
+        at = _at(0.0)
+        at[:3, 3] = np.array(p) / 1000.0
+        if last is None or np.linalg.norm(at[:3, 3] - last[:3, 3]) > 0.03:
+            w.mark(t, at)
+            last = at
+        w.at = at
+        assert w.feed(t, dict(zip(C.JOINTS, v))) is None, (t, w.rise)
+
+
+def test_the_sim_arm_reports_like_the_real_one(monkeypatch):
+    from app.services import sim_robot_client as sim
+
+    monkeypatch.setattr(sim, "call", lambda *a, **k: {"t": 1.0, "joints": {j: {"signed_nm": 3.0} for j in C.JOINTS}})
+    got = C.read_torque("sim_x")[1]
+    assert got["joint2"] == pytest.approx(1.0) and got["joint5"] == 3.0
 
 
 def test_places_that_creep_up_are_not_all_free():

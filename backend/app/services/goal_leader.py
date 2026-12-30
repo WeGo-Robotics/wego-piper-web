@@ -138,11 +138,13 @@ class Limits:
     #: 접촉 정지 (`contact_stop`) — 0.5초 전보다 이만큼 바뀌었거나, 크기가 이만큼이면 선다. 0 이면 안 본다
     contact_rise_nm: float = 0.0
     contact_hard_nm: float = 0.0
+    contact_samples: int = 1            # 잇달아 이만큼 넘어야 닿은 것이다 (20Hz)
 
 
-#: 실물의 시작값(§8-3, 2026-12-30). 접촉 임계는 R1 에서 재고 고친다
+#: 실물의 시작값(§8-3, 2026-12-30). 접촉 임계는 팔이 보고하는 N·m 이고 실물 기록으로 정했다(`contact_stop`) — 빈 곳은 0.67,
+#: 빨리 접을 때도 0.91 까지였다
 REAL = Limits(step_mm=40.0, step_deg=15.0, speed_mm=40.0, speed_deg=15.0, joint_deg=30.0, path=1, far=False,
-              named_turns=False, contact_rise_nm=2.5, contact_hard_nm=8.0)
+              named_turns=False, contact_rise_nm=1.5, contact_hard_nm=8.0, contact_samples=2)
 
 
 class GoalError(RuntimeError):
@@ -1080,7 +1082,7 @@ class GoalSession:
         lim = self.motion.limits
         if lim.contact_rise_nm > 0:
             self._torque = contact_stop.TorqueFeed(
-                self.follower, contact_stop.ContactWatch(lim.contact_rise_nm, lim.contact_hard_nm))
+                self.follower, contact_stop.ContactWatch(lim.contact_rise_nm, lim.contact_hard_nm, lim.contact_samples))
             self._torque.start()
             end = time.monotonic() + 1.0
             while self._torque.blind and time.monotonic() < end:     # 첫 값이 와야 움직일 수 있다

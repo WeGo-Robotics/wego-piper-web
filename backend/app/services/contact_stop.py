@@ -20,6 +20,12 @@ Piper 는 기구 한계나 물건에 세게 부딪히면 관절이 스스로 끊
 ⚠ 누른 채 선 자리를 "안 닿은 자리" 로 받아들이면 기준이 따라 올라가 끝내 안 선다. 실물의 첫 누르기가 그랬다(2026-12-30,
 티슈 봉지를 10mm 씩): 걸음마다 1N·m 이 안 되게 바뀌어 다 받아들였고, 2번 관절이 4.9N·m 바뀌도록 안 섰다. 그래서 새 자리는
 **가까운 자리 모두**와 견준다(`_free`). 그 기록이 `tests/data/soft_press_real.json` 이다.
+
+## 숫자는 팔이 **보고하는** N·m 이다
+
+실물은 J1~3 을 실제의 1/3~1/4 로 보고한다 — SDK 의 계수가 그렇고(제조사의 새 SDK 는 같은 전류를 4배로 읽는다), 2번 관절이 접히는
+길의 중력을 모형의 0.33배로 보고했다(2026-12-30). 시뮬의 N·m 로 정한 2.5 는 실물에서 8N·m 쯤이어서, 고친 뒤에도 두 번째 누르기가
+안 섰다(`soft_press_real_2.json`). 그래서 시뮬의 토크를 실물이 보고하는 눈금으로 낮춰 읽고(`SIM_SHARE`), 숫자는 실물 기록 셋으로 정했다.
 """
 
 from __future__ import annotations
@@ -49,14 +55,15 @@ MAX_GAP_S = 0.5
 #: 안 닿은 때의 값을 알면(`FREE_NM`) 떨어지는 것을 가려내므로 안 쓴다
 EASE_S, EASE = 0.6, 1.6
 #: 서 있던 자리의 토크를 이만큼 든다. 거리(mm)와 돈 각도(°) 하나마다 이만큼은 중력이 바뀐 것으로 친다
-STOPS, DRIFT_NM = 8, 0.02
-#: 서 있던 자리의 토크와 이만큼 안이면 안 닿은 것이다. 빈 곳에서 실물은 0.48 까지 흔들렸고, 한 걸음(40mm · 15°)의 중력은
-#: 봐준 뒤 99% 가 0.09, 가장 커야 0.45 남는다(시뮬 4000걸음)
-FREE_NM = 0.6
+STOPS, DRIFT_NM = 8, 0.008
+#: 서 있던 자리의 토크와 이만큼 안이면 안 닿은 것이다. 두 번의 실물 누르기에서 닿은 첫 자리가 0.5~0.9 달랐다
+FREE_NM = 0.45
 #: 새 자리를 받아들일 때 이 안(mm + °)의 자리는 모두 견준다 — 하나씩만 견주면 조금씩 따라 올라간다
 NEAR = 60.0
 #: 누른 채 출발하면 그 자리보다 이만큼 더 눌러야 닿은 것이다. 떼려는 팔이 첫 틱에 걸리면 도로 눌러 앉는다
 MORE_NM = 0.6
+#: 시뮬의 토크를 실물이 보고하는 눈금으로 — J1~3 만. 예행이 실물보다 예민하면 예행의 합격은 아무것도 아니다
+SIM_SHARE = dict.fromkeys(("joint1", "joint2", "joint3"), 1.0 / 3.0)
 #: 이보다 낡은 토크로는 안 움직인다 — 접촉을 못 보는 것이다
 STALE_S = 0.5
 
@@ -170,13 +177,13 @@ def read_torque(follower: str) -> tuple[float, dict[str, float]] | None:
     if follower.startswith("sim_"):
         from app.services import sim_robot_client as sim
 
-        got = sim.call("load_status", follower, default=None, timeout=1)
+        got, share = sim.call("load_status", follower, default=None, timeout=1), SIM_SHARE
     else:
         from app.services.robot_manager import load_status
 
-        got = load_status(follower)
+        got, share = load_status(follower), {}
     try:
-        return float(got["t"]), {j: float(got["joints"][j]["signed_nm"]) for j in JOINTS}
+        return float(got["t"]), {j: float(got["joints"][j]["signed_nm"]) * share.get(j, 1.0) for j in JOINTS}
     except (KeyError, TypeError):
         return None
 

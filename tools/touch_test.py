@@ -42,7 +42,7 @@ EARLY_MM = 15.0
 TIP_MM = 50.0
 #: 빈 곳의 변화가 임계의 이 몫을 넘으면 시작하지 않는다 — 임계를 다시 정할 일이다
 AIR_SHARE = 0.6
-RISE_NM = 2.5
+RISE_NM = 1.5        # `goal_leader.REAL` 의 값
 #: 떨어진 뒤 이만큼 안으로 돌아오면 관절이 살아 있는 것이다
 BACK_MM = 5.0
 APPROVE_S = 300.0
@@ -121,8 +121,9 @@ class Rig:
         self.write({"kind": "move", "t": time.time(), "to": p, **{k: r.get(k) for k in ("code", "reason", "pose", "torque")}})
         return r
 
-    def go_z(self, z: float, step: float = 36.0) -> dict:
-        """그 높이로. 걸음 하나가 어긋나면 그 답을 돌려준다."""
+    def go_z(self, z: float, step: float = 30.0) -> dict:
+        """그 높이로. 걸음 하나가 어긋나면 그 답을 돌려준다. 누르고 선 자리에서는 목표가 실제보다 몇 mm 아래라, 떼는 걸음을
+        한도(40mm)에 바짝 대면 거절된다."""
         while True:
             now = self.session()["pose"]["z"]
             to = max(z, now - step) if z < now else min(z, now + step)
@@ -149,12 +150,13 @@ class Rig:
     def air(self) -> float:
         """빈 곳을 왔다 갔다 하며 토크가 얼마나 바뀌나."""
         top = [0.0, ""]
+        self.trace.clear()
         for d in ({"dx": 30}, {"dx": -30}, {"dy": 40}, {"dy": -40}, {"dy": -40}, {"dy": 40}, {"dz": 15}, {"dz": -15},
                   {"dx": 10}, {"dx": -10}, {"dyaw": 12}, {"dyaw": -12}):
             t = self.ok(self.move(**d), "빈 곳을 도는").get("torque") or {}
             top = max(top, [t.get("change_nm", 0.0), t.get("joint", "")])
         print(f"   빈 곳의 토크 변화: 가장 커야 {top[0]:.2f}N·m ({top[1]}) — 접촉의 임계는 {RISE_NM}N·m", flush=True)
-        self.write({"kind": "air", "max_nm": top[0], "joint": top[1]})
+        self.write({"kind": "air", "max_nm": top[0], "joint": top[1], "trace": list(self.trace)})
         if top[0] > RISE_NM * AIR_SHARE:
             raise Stop(f"빈 곳에서 벌써 {top[0]:.2f}N·m 바뀐다 — 임계를 다시 정해야 한다")
         return top[0]
