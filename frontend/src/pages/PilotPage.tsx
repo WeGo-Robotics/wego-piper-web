@@ -22,13 +22,14 @@ import { msg, tb, useT } from '../i18n'
 type Spec = Record<string, number | string>
 type Call = { t: number; call: string; code: string; reason: string; error_mm?: number; args: { path?: Spec[] } }
 type Summary = { moves: number; seconds: number; rejected: Record<string, number>; empty_grasps: number; stops: number }
+type Box = Record<'x' | 'y' | 'z', [number, number]>
 type Session = {
   id: string; follower: string; owner: string; state: 'waiting' | 'still' | 'moving'
   pose: Record<'x' | 'y' | 'z' | 'roll' | 'pitch' | 'yaw', number>
   gripper: { opening_mm: number; holding: boolean }
   budget: { moves: number; max_moves: number; seconds: number; max_seconds: number }
   ahead: { mm: number; deg: number }; limits: { step_mm: number; step_deg: number }
-  box_mm: Record<'x' | 'y' | 'z', [number, number]>
+  box_mm: Box; boxes_mm: Partial<Record<'down' | 'slanted' | 'any', Box>>; tip_mm: number
   cameras: string[]; frame_age_s: Record<string, number>; calls: Call[]
 }
 type Status = { sessions: Session[]; ended: { follower: string; owner: string; ended: string; summary: Summary }[] }
@@ -44,7 +45,7 @@ const STEPS = [
   { id: 'l', label: msg('크게'), mm: 100, deg: 30 },
 ] as const
 /** 접힌 팔은 특이점이라 상대 걸음이 거의 다 막힌다. 여기로 한 번 오면 나머지 버튼이 듣는다. */
-const READY: Spec = { x: 220, y: 0, z: 160, orient: 'down' }
+const ready = (tip: number): Spec => ({ x: 220, y: 0, z: 250 - Math.round(tip), orient: 'down' })
 /** 화면에 두는 카메라 수 — 넷째 칸은 작업 공간이다 */
 const CAMS = 3
 const STALE_S = 1.0
@@ -241,7 +242,7 @@ export default function PilotPage() {
           </Group>
           <Group title={t('방향 · 집게')}>
             <div className="grid grid-cols-4 gap-1.5">
-              <button disabled={blocked || s?.state !== 'still'} onClick={() => step(READY)} className={`${btn} h-11`}>{t('작업 자세')}</button>
+              <button disabled={blocked || s?.state !== 'still'} onClick={() => s && step(ready(s.tip_mm))} className={`${btn} h-11`}>{t('작업 자세')}</button>
               <button disabled={blocked || s?.state !== 'still'} onClick={() => step({ orient: 'down' })} className={`${btn} h-11`}>{t('아래 보기')}</button>
               <button disabled={blocked} onClick={() => step({ gripper: 100 })} className={`${btn} h-11`}>{t('집게 열기')}</button>
               <button disabled={blocked} onClick={() => step({ gripper: 0 })} className={`${btn} h-11`}>{t('집게 닫기')}</button>
@@ -333,6 +334,9 @@ function Space({ s }: { s: Session }) {
   const t = useT()
   const { x, y, z } = s.box_mm
   const p = s.pose
+  // 똑바로 아래에서 기운 각도 — 게이트웨이의 `tilt_deg` 와 같다
+  const tilt = Math.acos(Math.max(-1, Math.min(1, -Math.cos(p.roll * Math.PI / 180) * Math.cos(p.pitch * Math.PI / 180)))) * 180 / Math.PI
+  const near = s.boxes_mm[tilt <= 15 ? 'down' : tilt <= 45 ? 'slanted' : 'any']
   const w = y[1] - y[0], h = x[1] - x[0]
   const px = y[1] - p.y, py = x[1] - p.x
   const walls: [string, number][] = [
@@ -345,6 +349,8 @@ function Space({ s }: { s: Session }) {
       <div className="flex justify-between text-neutral-400"><span>{t('작업 공간 — 위에서 봄')}</span><span>↑ {t('앞')}</span></div>
       <svg viewBox={`-20 -20 ${w + 40} ${h + 90}`} className="min-h-0 w-full flex-1">
         <rect x={0} y={0} width={w} height={h} fill="none" stroke="#60a5fa" strokeWidth={4} />
+        {near && <rect x={y[1] - near.y[1]} y={x[1] - near.x[1]} width={near.y[1] - near.y[0]} height={near.x[1] - near.x[0]}
+          fill="none" stroke="#34d399" strokeWidth={4} strokeDasharray="14 10" />}
         <circle cx={w / 2} cy={h + 50} r={16} fill="#737373" />
         <line x1={w / 2} y1={h + 50} x2={px} y2={py} stroke="#525252" strokeWidth={8} />
         <circle cx={px} cy={py} r={14} fill={left < 0 ? '#f87171' : '#34d399'} />
@@ -353,6 +359,7 @@ function Space({ s }: { s: Session }) {
         <span className={left < 30 ? 'text-amber-300' : 'text-neutral-300'}>{left < 0
           ? t('상자 밖입니다 — {dir} {mm}mm', { dir: t(name), mm: (-left).toFixed(0) })
           : t('가장 가까운 벽: {dir} {mm}mm', { dir: t(name), mm: left.toFixed(0) })}</span></div>
+      {near && <div className="text-emerald-300">{t('초록 안은 지금 기울기로 닿는 곳 — 높이 {lo}~{hi}mm', { lo: near.z[0].toFixed(0), hi: near.z[1].toFixed(0) })}</div>}
     </div>
   )
 }
