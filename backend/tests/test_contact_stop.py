@@ -99,6 +99,66 @@ def test_the_real_soft_presses_that_did_not_stop(name, top):
     assert z is not None and top - 13 <= z <= top and nm < 1.8
 
 
+def _lift_off(w, d, t):
+    """새 세션이 누른 채 선 자리에서 떼며 올라온다."""
+    v0 = d["release"][0]
+    for i in range(12):
+        w.feed(t + i * 0.05, dict(zip(C.JOINTS, v0[2])))
+    t += 0.6
+    w.mark(t, _at(v0[1]))
+    for dt, z, v in d["release"]:
+        w.at = _at(z)
+        if c := w.feed(t + dt, dict(zip(C.JOINTS, v))):
+            return c
+    return None
+
+
+def test_a_new_session_that_lifts_off_is_not_a_contact(monkeypatch):
+    """2026-12-30 실물: 세 번 닿아 세션이 닫히고, 이어 연 세션이 떼며 올라오다 "닿았다" 며 섰다."""
+    d, was = _data("release_real.json"), _real()
+    z, _ = _real_press(was, "release_real.json")
+    assert z == pytest.approx(97, abs=2.5), "누른 것은 그때처럼 안다"
+    assert _lift_off(_real(), d, 100.0), "빈손이면 그때처럼 잘못 본다"
+
+    C.leave("can1", was, 0.4)
+    w = _real()
+    C.pick_up("can1", w, 0.5)
+    assert _lift_off(w, d, 100.0) is None
+    assert "can1" not in C._left, "한 번만 물려준다"
+
+
+@pytest.mark.parametrize("later, grip", [(C.KEEP_S + 1, 0.4), (1.0, 20.0), (1.0, None)])
+def test_old_places_are_not_picked_up(monkeypatch, later, grip):
+    """오래됐거나 든 것이 바뀌었으면 전의 토크와 못 견준다."""
+    was, now = _real(), 1000.0
+    was._stops.append((np.zeros(6), _at(0.0)))
+    monkeypatch.setattr(C.time, "monotonic", lambda: now)
+    C.leave("can9", was, 0.4)
+    now += later
+    w = _real()
+    C.pick_up("can9", w, grip)
+    assert not w._stops
+
+
+def test_pressing_again_after_reopening_still_stops():
+    """물려받은 기준이 진짜 접촉을 가리면 안 된다 — 떼지 않고 더 누르는 경우다."""
+    d, was = _data("release_real.json"), _real()
+    _real_press(was, "release_real.json")
+    C.leave("can1", was, 0.4)
+    w = _real()
+    C.pick_up("can1", w, 0.4)
+    v0 = np.array(d["release"][0][2])
+    for i in range(12):
+        w.feed(100 + i * 0.05, dict(zip(C.JOINTS, v0)))
+    w.mark(100.6, _at(101))
+    push = np.array([0, 1.0, 0.8, 0, 0.6, 0])       # 6mm 마다 이만큼 — 앞의 누르기에서 잰 기울기쯤
+    for i in range(1, 20):
+        w.at = _at(101 - 2 * i)
+        if w.feed(100.6 + i * 0.05, dict(zip(C.JOINTS, v0 + push * i / 3))):
+            break
+    assert 2 * i <= 8
+
+
 def test_pressing_down_adds_up_over_the_joints_that_share_it():
     v = np.array([0, 1.0, 0.8, 0, 0.6, 0])
     assert C.size(v) == pytest.approx(2.4 * 0.65)

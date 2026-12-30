@@ -21,6 +21,9 @@ Piper 는 기구 한계나 물건에 세게 부딪히면 관절이 스스로 끊
 티슈 봉지를 10mm 씩): 걸음마다 1N·m 이 안 되게 바뀌어 다 받아들였고, 2번 관절이 4.9N·m 바뀌도록 안 섰다. 그래서 새 자리는
 **가까운 자리 모두**와 견준다(`_free`). 그 기록이 `tests/data/soft_press_real.json` 이다.
 
+기준은 세션이 닫혀도 남는다(`leave` · `pick_up`). 세 번 닿으면 세션이 닫히는데, 그때 팔은 누른 채 서 있다. 빈손으로 이어 열면 그
+자리를 안 닿은 것으로 믿고, 떼며 힘이 풀리는 것을 접촉으로 읽는다(2026-12-30 실물, `release_real.json`).
+
 ## 숫자는 팔이 **보고하는** N·m 이다
 
 실물은 J1~3 을 실제의 1/3~1/4 로 보고한다 — SDK 의 계수가 그렇고(제조사의 새 SDK 는 같은 전류를 4배로 읽는다), 2번 관절이 접히는
@@ -67,6 +70,8 @@ MORE_NM = 0.6
 PRESS, PRESS_SHARE = [1, 2, 4], 0.65
 #: 시뮬의 토크를 실물이 보고하는 눈금으로 — J1~3 만. 예행이 실물보다 예민하면 예행의 합격은 아무것도 아니다
 SIM_SHARE = dict.fromkeys(("joint1", "joint2", "joint3"), 1.0 / 3.0)
+#: 닫힌 세션의 기준을 이만큼 뒤까지 물려준다(초). 집게가 이만큼(0~100) 넘게 달라졌으면 든 것이 바뀌었을 수 있어 버린다
+KEEP_S, KEEP_GRIP = 600.0, 3.0
 #: 이보다 낡은 토크로는 안 움직인다 — 접촉을 못 보는 것이다
 STALE_S = 0.5
 
@@ -113,10 +118,11 @@ class ContactWatch:
         """새 걸음이 `t` 에 `at` 에서 출발한다. 서 있던 자리의 토크를 적어 두되, 누른 채 서 있던 것은 뺀다 — 거기에
         견주면 떨어지는 것이 접촉으로 보인다."""
         self._from = 0.0
-        if at is not None and len(self._seen) >= 3:
+        if at is not None and self._seen:
             v = np.median([v for _, v in list(self._seen)[-4:]], axis=0)
             if self._free(v, at):
-                self._stops.append((v, at))
+                if len(self._seen) >= 3:         # 한두 표본으로는 기준을 안 삼는다
+                    self._stops.append((v, at))
             else:
                 self._from = size(self._drift(v, at))
         self.top = (0.0, "")
@@ -179,6 +185,23 @@ class ContactWatch:
         """들고 있는 표본 — 저널에 남긴다. `[몇 초 전, 관절 여섯]`."""
         end = self._seen[-1][0] if self._seen else 0.0
         return [[round(t - end, 3), *(round(float(x), 2) for x in v)] for t, v in self._seen]
+
+
+#: 팔 → (닫힌 때(monotonic), 집게, 안 닿은 자리들). 게이트웨이가 다시 뜨면 비어 있다
+_left: dict[str, tuple[float, float, list]] = {}
+
+
+def leave(follower: str, watch: ContactWatch, grip: float | None) -> None:
+    """세션이 닫힌다 — 안 닿은 자리들을 다음 세션에 남긴다."""
+    if grip is not None and watch._stops:
+        _left[follower] = (time.monotonic(), float(grip), list(watch._stops))
+
+
+def pick_up(follower: str, watch: ContactWatch, grip: float | None) -> None:
+    """앞 세션이 남긴 자리들로 시작한다. 오래됐거나 집게가 달라졌으면 빈손이다."""
+    got = _left.pop(follower, None)
+    if got and grip is not None and time.monotonic() - got[0] <= KEEP_S and abs(got[1] - grip) <= KEEP_GRIP:
+        watch._stops.extend(got[2])
 
 
 def read_torque(follower: str) -> tuple[float, dict[str, float]] | None:

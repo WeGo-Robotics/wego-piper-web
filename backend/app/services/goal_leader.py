@@ -1083,6 +1083,7 @@ class GoalSession:
         if lim.contact_rise_nm > 0:
             self._torque = contact_stop.TorqueFeed(
                 self.follower, contact_stop.ContactWatch(lim.contact_rise_nm, lim.contact_hard_nm, lim.contact_samples))
+            contact_stop.pick_up(self.follower, self._torque.watch, self.motion.actual_grip)
             self._torque.start()
             end = time.monotonic() + 1.0
             while self._torque.blind and time.monotonic() < end:     # 첫 값이 와야 움직일 수 있다
@@ -1144,6 +1145,7 @@ class GoalSession:
             self._reader = self._writer = None
         if self._torque is not None:
             self._torque.stop()
+            contact_stop.leave(self.follower, self._torque.watch, self.motion.actual_grip)
         self.cameras.close()
 
     @staticmethod
