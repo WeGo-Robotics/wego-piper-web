@@ -994,6 +994,19 @@ def test_real_rules_need_a_password_and_a_torque_reading(guarded, monkeypatch):
         _rehearse()
 
 
+def test_the_real_tool_is_the_tip_of_the_drawn_fingers():
+    from piper_robot import kinematics as K
+
+    g = K.geometry()
+    T = K.link_transforms(np.zeros((1, 6)), g)[0]
+    to_wrist = np.linalg.inv(T[g.tip_index])
+    tips = [((p @ T[i][:3, :3].T + T[i][:3, 3]) @ to_wrist[:3, :3].T + to_wrist[:3, 3])[:, 2].max()
+            for i, p in g.by_link if i >= len(T) - 2]
+    assert G.REAL_TOOL[2, 3] == pytest.approx(max(tips), abs=0.002)
+    m = ArmModel.load("piper")
+    assert G.tool_for("can1", m) is G.REAL_TOOL and G.tool_for("sim_follower1", m) is G.TOOL
+
+
 def test_real_rules_are_tighter(over_q):
     m = G.GoalMotion(ArmModel.load("piper"), over_q, 100.0, limits=G.REAL)
     assert _reject(m, {"dy": 45}).code == "too_far" and _reject(m, {"dyaw": 20}).code == "too_far"
@@ -1155,12 +1168,15 @@ def test_a_real_arm_waits_and_shows_only_the_listed_cameras(guarded, beating, mo
     try:
         with pytest.raises(G.GoalError, match="바닥"):
             G.goal_leaders.start("cantest1", "external")
-        monkeypatch.setattr("app.services.robot_manager.get_safety", lambda: {"enabled": True, "min_z_cm": 0.0})
+        monkeypatch.setattr("app.services.robot_manager.get_safety", lambda: {"enabled": True, "min_z_cm": -4.0})
         st = G.goal_leaders.start("cantest1", "external")
         assert st["state"] == "waiting" and st["real"]
         with pytest.raises(G.GoalError, match="한 팔만"):
             G.goal_leaders.start("cantest2", "external")
         s = G.goal_leaders.get(None, "external")
+        wrist = s.motion.full.fk(s.motion.q)
+        assert np.linalg.norm(s.motion.fk(s.motion.q)[:3, 3] - wrist[:3, 3]) == pytest.approx(0.145), "실물 손가락은 시뮬보다 길다"
+        assert s.motion.floor_cm == 0.0 and st["down_min_z_mm"] >= 10, "벌린 손가락이 테이블을 누른다"
         assert REAL_NAMES(s.cameras) == ["top", "wrist_right"]
         monkeypatch.setattr(settings, "ext_cameras", "")
         assert REAL_NAMES(s.cameras) == [], "안 적었으면 하나도 안 나간다"

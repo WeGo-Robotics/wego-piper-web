@@ -10,7 +10,8 @@
 
 ## 목표는 집게 중심이다
 
-link6 이 아니라 **손가락 끝 사이의 점**이다(`TOOL`, link6 에서 90mm 앞). 그 차이를 부르는 쪽이 계산하지 않는다.
+link6 이 아니라 **손가락 끝 사이의 점**이다(`tool_for` — 실물은 link6 에서 145mm, 시뮬 그리퍼는 90mm 앞). 그 차이를 부르는
+쪽이 계산하지 않는다.
 좌표는 팔 기준이고 x 앞·y 왼쪽·z 위, 단위는 mm·도다.
 
 ## 가기 전에 길을 다 푼다
@@ -106,10 +107,19 @@ ERR_COMM = 0x3F
 #: 집게 중심이 있어도 되는 상자(mm). 테이블 위 물건을 쥐려면 손가락 끝이 z≈0 근처까지 내려가야 한다
 BOX = {"x": (100.0, 500.0), "y": (-300.0, 300.0), "z": (0.0, 450.0)}
 
-#: link6 → 손가락 끝 사이. `sim_demo.FINGER_REACH` 의 실측값
-TOOL = np.eye(4)
-TOOL[2, 3] = 0.090
-TOOL.setflags(write=False)
+
+def _ahead(m: float) -> np.ndarray:
+    T = np.eye(4)
+    T[2, 3] = m
+    T.setflags(write=False)
+    return T
+
+
+#: link6 → 손가락 끝 사이. 시뮬 그리퍼의 것이다(`sim_demo.FINGER_REACH` 의 실측값) — 손가락이 실물보다 짧은 상자다
+TOOL = _ahead(0.090)
+#: 실물 PIPER 그리퍼의 것 — 도면의 손가락 끝이고, 깊이 카메라로 잰 값은 143mm 다(2026-12-30 .117). ⚠ 시뮬의 값을 쓰면
+#: "큐브 높이로" 가 큐브보다 5cm 아래다
+REAL_TOOL = _ahead(0.145)
 
 _XYZ, _RPY = ("x", "y", "z"), ("roll", "pitch", "yaw")
 _DXYZ, _DRPY = ("dx", "dy", "dz"), ("droll", "dpitch", "dyaw")
@@ -204,6 +214,14 @@ def _box():
     from piper_robot.endpose import WorkspaceBox
 
     return WorkspaceBox(**BOX)
+
+
+def tool_for(follower: str, model) -> np.ndarray:
+    """모델의 말단 → 집게 중심. 외부 그리퍼가 달렸으면 모델의 말단이 벌써 집게 중심이다.
+    ⚠ 실물 **규칙**이 아니라 실물 **팔**인지로 가른다 — 시뮬 팔은 실물 규칙으로 열어도 손가락이 짧다."""
+    if model.tool is not None:
+        return np.eye(4)
+    return TOOL if follower.startswith(SIM_PREFIX) else REAL_TOOL
 
 
 # ── 순수 계산 — 스레드도 shm 도 모른다 (테스트) ──────────────────────────────
@@ -1034,9 +1052,8 @@ class GoalSession:
         v = rec["values"]
         q0 = K.norm_to_rad(np.array([[v[j] for j in K.ARM_JOINTS]], float))[0]
         model = end_effector.model_for(self.follower)
-        # 외부 그리퍼가 달렸으면 모델의 말단이 벌써 집게 중심이다
         self.motion = GoalMotion(model, q0, float(v.get("gripper", 0.0)),
-                                 tool=TOOL if model.tool is None else np.eye(4), floor_cm=self._floor_cm(),
+                                 tool=tool_for(self.follower, model), floor_cm=self._floor_cm(),
                                  stroke_mm=end_effector.grip_max_um(self.follower) / 1000.0,
                                  limits=REAL if self.real else Limits())
         self.started, self._t0 = time.time(), time.monotonic()
@@ -1055,7 +1072,10 @@ class GoalSession:
 
     def _floor_cm(self) -> float | None:
         """시뮬 팔의 바닥은 simd 의 것이다(코드 기본값, 설정이 없다). robotd 의 값은 실물의 설치 높이다 — 그걸 시뮬에 쓰면
-        simd 가 받아 줄 자리를 여기서 거절하거나, 더 나쁘게는 받아 놓고 simd 가 잘라 도착하지 못한다."""
+        simd 가 받아 줄 자리를 여기서 거절하거나, 더 나쁘게는 받아 놓고 simd 가 잘라 도착하지 못한다.
+
+        실물은 설정이 더 낮아도 z=0 까지다. 모델에게 테이블이 z=0 이라고 말하는데, 벌린 손가락의 바깥 모서리는 집게 중심보다
+        12mm 아래다 — 설정이 −4cm 면 z=0 으로 가라는 말이 테이블을 누르라는 말이 된다."""
         if self.follower.startswith(SIM_PREFIX):
             from piper_robot.safety import SafetyConfig
 
@@ -1067,7 +1087,7 @@ class GoalSession:
         if not got or not got.get("enabled") or got.get("min_z_cm") is None:
             self._close_io()
             raise GoalError("바닥 한계가 꺼져 있거나 robotd 가 답하지 않습니다 — 로봇 화면의 안전 설정에서 켜세요")
-        return float(got["min_z_cm"])
+        return max(0.0, float(got["min_z_cm"]))
 
     def _engage(self) -> None:
         """팔을 잡는다 — 가상 리더를 내고 릴레이를 잇는다. **여기서부터** 팔에 명령이 나간다."""
