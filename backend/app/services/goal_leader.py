@@ -141,10 +141,10 @@ class Limits:
     contact_samples: int = 1            # 잇달아 이만큼 넘어야 닿은 것이다 (20Hz)
 
 
-#: 실물의 시작값(§8-3, 2026-12-30). 접촉 임계는 팔이 보고하는 N·m 이고 실물 기록으로 정했다(`contact_stop`) — 빈 곳은 0.67,
-#: 빨리 접을 때도 0.91 까지였다
+#: 실물의 시작값(§8-3, 2026-12-30). 접촉 임계는 팔이 보고하는 N·m 이고 실물 기록으로 정했다(`contact_stop`) — 빈 곳에서
+#: 두 표본을 잇달아 넘긴 값은 접고 펴는 동안에도 0.78 까지였다(한 표본짜리 튐은 1.31)
 REAL = Limits(step_mm=40.0, step_deg=15.0, speed_mm=40.0, speed_deg=15.0, joint_deg=30.0, path=1, far=False,
-              named_turns=False, contact_rise_nm=1.5, contact_hard_nm=8.0, contact_samples=2)
+              named_turns=False, contact_rise_nm=1.2, contact_hard_nm=8.0, contact_samples=2)
 
 
 class GoalError(RuntimeError):

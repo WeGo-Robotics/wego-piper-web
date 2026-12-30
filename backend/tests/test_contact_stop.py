@@ -92,11 +92,17 @@ def _real_press(w, name="soft_press_real.json"):
     return None, z
 
 
-@pytest.mark.parametrize("name", ["soft_press_real.json", "soft_press_real_2.json"])
-def test_the_real_soft_presses_that_did_not_stop(name):
-    """2026-12-30: 실물이 봉지를 25mm 눌러도 안 선 두 번. 윗면은 108mm 다."""
+@pytest.mark.parametrize("name, top", [("soft_press_real.json", 108), ("soft_press_real_2.json", 108), ("soft_press_real_3.json", 112)])
+def test_the_real_soft_presses_that_did_not_stop(name, top):
+    """2026-12-30: 실물이 무른 것을 25mm 눌러도 안 선 세 번. `top` 은 힘이 걸리기 시작한 높이다."""
     z, nm = _real_press(_real(), name)
-    assert z is not None and 108 - 15 <= z <= 108 and nm < 2.2
+    assert z is not None and top - 13 <= z <= top and nm < 1.8
+
+
+def test_pressing_down_adds_up_over_the_joints_that_share_it():
+    v = np.array([0, 1.0, 0.8, 0, 0.6, 0])
+    assert C.size(v) == pytest.approx(2.4 * 0.65)
+    assert C.size(np.array([1.6, 0, 0, 0, 0, 0])) == 1.6, "옆에서 닿은 것은 한 관절로 본다"
 
 
 def test_the_real_arm_moving_in_the_air_is_not_a_contact():

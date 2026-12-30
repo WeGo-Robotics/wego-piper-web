@@ -41,11 +41,15 @@ EARLY_MM = 15.0
 #: 값이고 실물은 약 143 이다 — 2026-12-30 .117 에서 깊이로 쟀다(기준점 168mm 일 때 손끝 115mm). 시뮬 팔이면 0 을 준다
 TIP_MM = 50.0
 #: 빈 곳의 변화가 임계의 이 몫을 넘으면 시작하지 않는다 — 임계를 다시 정할 일이다
-AIR_SHARE = 0.6
-RISE_NM = 1.5        # `goal_leader.REAL` 의 값
+AIR_SHARE = 0.75      # 한 표본짜리 튐까지 센 값이다 — 판정은 두 표본이 잇달아야 한다
+RISE_NM = 1.2        # `goal_leader.REAL` 의 값
 #: 떨어진 뒤 이만큼 안으로 돌아오면 관절이 살아 있는 것이다
 BACK_MM = 5.0
 APPROVE_S = 300.0
+#: 토크가 안 와서 선 것(`goal_leader._feel`)은 접촉을 놓친 것이 아니라 안전하게 선 것이다 — 컴퓨터가 잠깐 느려지면 그런다(.117 은
+#: 1분에 두세 번, 1초씩). 쉬었다 이어 가고, 누르던 중이면 그 회를 무효로 하고 다시 누른다. 너무 잦으면 그만둔다.
+#: ⚠ 같은 `tracking` 이라도 뒤처져서 선 것은 놓친 것이라 가려야 한다 — 그래서 문구를 본다
+BLIND, BLIND_WAIT_S, MAX_BLIND = "토크가 오지", 1.5, 12
 
 
 class Stop(Exception):
@@ -56,6 +60,23 @@ def tilt_deg(p: dict) -> float:
     """집게가 똑바로 아래에서 기운 각도."""
     c = math.cos(math.radians(p["roll"])) * math.cos(math.radians(p["pitch"]))
     return math.degrees(math.acos(max(-1.0, min(1.0, -c))))
+
+
+def is_blind(r: dict) -> bool:
+    return r["code"] == "tracking" and BLIND in r["reason"]
+
+
+def left(p: dict, was: dict, now: dict) -> dict:
+    """가다가 선 걸음의 남은 몫. 절대 좌표는 그대로, 상대 걸음(`dx` …)은 간 만큼 뺀다."""
+    out = {}
+    for k, v in p.items():
+        if k[1:] in was and k[0] == "d":
+            gone = now[k[1:]] - was[k[1:]]
+            if k[1:] in ("roll", "pitch", "yaw"):
+                gone = (gone + 180.0) % 360.0 - 180.0
+            v = round(v - gone, 1)
+        out[k] = v
+    return out
 
 
 def judge(r: dict, pad: float) -> str:
@@ -77,6 +98,7 @@ class Rig:
         self.core, self.follower, self.pad, self.out = core, follower, pad, out
         self.trace: list = []               # [시각, 관절 여섯의 토크, 높이]
         self.err, self.live, self._stop = 0, False, threading.Event()
+        self.blinds = 0
         threading.Thread(target=self._watch, daemon=True).start()
 
     # ── 상태를 옆에서 본다 — 걸음의 답은 다 선 뒤에야 온다 ──
@@ -116,18 +138,29 @@ class Rig:
                 raise Stop("허락 전에 세션이 닫혔다")
         self.live = True
 
-    def move(self, **p) -> dict:
-        r = self.core.move({**p, "look": False})
-        self.write({"kind": "move", "t": time.time(), "to": p, **{k: r.get(k) for k in ("code", "reason", "pose", "torque")}})
-        return r
+    def move(self, wait: bool = True, **p) -> dict:
+        """한 걸음. `wait` 면 토크가 끊겨 선 것은 쉬었다가 남은 만큼 다시 간다."""
+        while True:
+            was = self.session()["pose"]
+            r = self.core.move({**p, "look": False})
+            self.write({"kind": "move", "t": time.time(), "to": p, **{k: r.get(k) for k in ("code", "reason", "pose", "torque")}})
+            if not is_blind(r):
+                return r
+            self.blinds += 1
+            if self.blinds > MAX_BLIND:
+                raise Stop(f"관절 토크가 {self.blinds}번 끊겼다 — 컴퓨터가 너무 자주 느려진다")
+            time.sleep(BLIND_WAIT_S)
+            if not wait:
+                return r
+            p = left(p, was, r["pose"])
 
-    def go_z(self, z: float, step: float = 30.0) -> dict:
+    def go_z(self, z: float, step: float = 30.0, wait: bool = True) -> dict:
         """그 높이로. 걸음 하나가 어긋나면 그 답을 돌려준다. 누르고 선 자리에서는 목표가 실제보다 몇 mm 아래라, 떼는 걸음을
         한도(40mm)에 바짝 대면 거절된다."""
         while True:
             now = self.session()["pose"]["z"]
             to = max(z, now - step) if z < now else min(z, now + step)
-            r = self.move(z=round(to, 1))
+            r = self.move(wait, z=round(to, 1))
             if not r["ok"] or abs(to - z) < 0.1:
                 return r
 
@@ -166,7 +199,7 @@ class Rig:
         self.ok(self.go_z(hover), "쉬는 자리로 가는")
         self.trace.clear()
         self.err = 0
-        r = self.go_z(floor, step)
+        r = self.go_z(floor, step, wait=False)
         stop_t = time.time()
         time.sleep(0.9)                                     # 물러나기까지 0.4초, 세 번째면 그 뒤에 세션이 닫힌다
         trace = list(self.trace)
@@ -179,11 +212,12 @@ class Rig:
         if up["ok"]:
             row["back_mm"] = round(abs(self.session()["pose"]["z"] - hover), 1)
         row["err"] |= self.err
-        row["bad"] = judge(row, self.pad)
+        row["void"] = is_blind(row) and up["ok"] and not row["err"]
+        row["bad"] = "" if row["void"] else judge(row, self.pad)
         self.write(row)
         t = row["torque"] or {}
         print(f"{n:2d}  걸음 {step}mm  받침 윗면에서 {row['z'] - self.pad:+.0f}mm  변화 {t.get('change_nm', 0):.1f}N·m ({t.get('joint', '')})  "
-              f"{'✗ ' + row['bad'] if row['bad'] else '○'}", flush=True)
+              f"{'✗ ' + row['bad'] if row['bad'] else '무효 — 토크가 끊겨 섰다, 다시 누른다' if row['void'] else '○'}", flush=True)
         return row
 
     def close(self) -> None:
@@ -217,8 +251,10 @@ def main() -> int:
         rig.ok(rig.move(gripper=0), "집게를 닫는")
         rig.air()
         for n, step in enumerate(STEPS, 1):
-            rows.append(rig.touch(n, step))
-            if rows[-1]["bad"]:
+            while (row := rig.touch(n, step))["void"]:
+                pass                                       # `move` 가 횟수를 막는다
+            rows.append(row)
+            if row["bad"]:
                 break
     except (Stop, GatewayError) as exc:
         why = str(exc)
@@ -228,8 +264,8 @@ def main() -> int:
         rig.close()
     good = sum(not r["bad"] for r in rows)
     passed = good == len(STEPS)
-    rig.write({"kind": "verdict", "passed": passed, "good": good, "of": len(STEPS), "why": why})
-    print(f"\n{'합격' if passed else '불합격'} — {good}/{len(STEPS)}" + (f" ({why})" if why else "") + f"\n기록: {out}")
+    rig.write({"kind": "verdict", "passed": passed, "good": good, "of": len(STEPS), "why": why, "blinds": rig.blinds})
+    print(f"\n{'합격' if passed else '불합격'} — {good}/{len(STEPS)}" + (f" ({why})" if why else "") + (f" · 토크 끊김 {rig.blinds}번" if rig.blinds else "") + f"\n기록: {out}")
     if rows:
         print("남은 확인(사람): 팔을 접어 둔 뒤 로봇 화면의 [리셋]을 눌러 밀린 각도가 0 인지 본다 — 관절이 미끄러졌으면 여기서만 보인다.")
     return 0 if passed else 1

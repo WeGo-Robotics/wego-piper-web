@@ -25,7 +25,7 @@ Piper 는 기구 한계나 물건에 세게 부딪히면 관절이 스스로 끊
 
 실물은 J1~3 을 실제의 1/3~1/4 로 보고한다 — SDK 의 계수가 그렇고(제조사의 새 SDK 는 같은 전류를 4배로 읽는다), 2번 관절이 접히는
 길의 중력을 모형의 0.33배로 보고했다(2026-12-30). 시뮬의 N·m 로 정한 2.5 는 실물에서 8N·m 쯤이어서, 고친 뒤에도 두 번째 누르기가
-안 섰다(`soft_press_real_2.json`). 그래서 시뮬의 토크를 실물이 보고하는 눈금으로 낮춰 읽고(`SIM_SHARE`), 숫자는 실물 기록 셋으로 정했다.
+안 섰다(`soft_press_real_2.json`). 그래서 시뮬의 토크를 실물이 보고하는 눈금으로 낮춰 읽고(`SIM_SHARE`), 숫자는 실물 기록으로 정했다.
 """
 
 from __future__ import annotations
@@ -62,6 +62,9 @@ FREE_NM = 0.45
 NEAR = 60.0
 #: 누른 채 출발하면 그 자리보다 이만큼 더 눌러야 닿은 것이다. 떼려는 팔이 첫 틱에 걸리면 도로 눌러 앉는다
 MORE_NM = 0.6
+#: 위아래로 누르면 J2·3·5 가 같이 바뀐다. 셋의 합에 이것을 곱해 한 관절의 변화처럼 친다 — 한 관절씩 볼 때보다
+#: 3~5mm 먼저 안다(실물 기록 셋). 옆에서 닿으면 J1·4·6 이라 한 관절도 따로 본다
+PRESS, PRESS_SHARE = [1, 2, 4], 0.65
 #: 시뮬의 토크를 실물이 보고하는 눈금으로 — J1~3 만. 예행이 실물보다 예민하면 예행의 합격은 아무것도 아니다
 SIM_SHARE = dict.fromkeys(("joint1", "joint2", "joint3"), 1.0 / 3.0)
 #: 이보다 낡은 토크로는 안 움직인다 — 접촉을 못 보는 것이다
@@ -78,6 +81,12 @@ class Contact:
         if self.kind == "hard":
             return f"무언가에 걸렸습니다 — {self.joint} 의 토크가 {self.nm:.1f}N·m 입니다"
         return f"무언가에 닿았습니다 — {self.joint} 의 토크가 갑자기 {self.nm:.1f}N·m 바뀌었습니다"
+
+
+def size(d: np.ndarray) -> float:
+    """토크 변화의 크기(N·m) — 가장 많이 바뀐 관절, 또는 누름을 같이 받는 셋의 합."""
+    a = np.abs(d)
+    return float(max(a.max(), a[PRESS].sum() * PRESS_SHARE))
 
 
 class ContactWatch:
@@ -109,7 +118,7 @@ class ContactWatch:
             if self._free(v, at):
                 self._stops.append((v, at))
             else:
-                self._from = float(np.abs(self._drift(v, at)).max())
+                self._from = size(self._drift(v, at))
         self.top = (0.0, "")
         self._ease_until = t + EASE_S
 
@@ -127,7 +136,7 @@ class ContactWatch:
         """여기 서 있는 것이 안 닿은 것인가. 가까운 자리(`NEAR`) 모두와 견준다. 처음 선 자리는 믿는 수밖에 없다."""
         ranked = sorted(self._ranked(at), key=lambda s: s[0])
         near = [s for s in ranked if s[0] <= NEAR] or ranked[:1]
-        return all(np.abs(self._apart(v, *s)).max() <= FREE_NM for s in near)
+        return all(size(self._apart(v, *s)) <= FREE_NM for s in near)
 
     def _ranked(self, at: np.ndarray) -> list[tuple[float, np.ndarray]]:
         return [(sum(step_size(T0, at)), v0) for v0, T0 in self._stops]
@@ -150,11 +159,11 @@ class ContactWatch:
         drift = self._drift(v, self.at)
         if drift is not None:
             self.rise = np.where(np.abs(drift) <= FREE_NM, 0.0, self.rise)      # 안 닿았던 때의 값으로 돌아가는 것이다
-            if np.abs(drift).max() > np.abs(self.rise).max():
+            if size(drift) > size(self.rise):
                 self.rise = drift
-        i = int(np.abs(self.rise).argmax())
-        if abs(self.rise[i]) > self.top[0]:
-            self.top = (round(float(abs(self.rise[i])), 2), JOINTS[i])
+        i, much = int(np.abs(self.rise).argmax()), size(self.rise)
+        if much > self.top[0]:
+            self.top = (round(much, 2), JOINTS[i])
         if t < self._deaf_until:
             return None
         k = int(np.abs(v).argmax())
@@ -163,8 +172,8 @@ class ContactWatch:
         need = self.rise_nm * (EASE if drift is None and t < self._ease_until else 1.0)
         if self._from:
             need = max(need, min(self._from, self.rise_nm) + MORE_NM)      # 위를 막는다 — 안 그러면 걸음마다 봐주게 된다
-        self._over = self._over + 1 if abs(self.rise[i]) >= need else 0
-        return Contact(JOINTS[i], float(abs(self.rise[i])), "rise") if self._over >= self.samples else None
+        self._over = self._over + 1 if much >= need else 0
+        return Contact(JOINTS[i], much, "rise") if self._over >= self.samples else None
 
     def trace(self) -> list[list[float]]:
         """들고 있는 표본 — 저널에 남긴다. `[몇 초 전, 관절 여섯]`."""
