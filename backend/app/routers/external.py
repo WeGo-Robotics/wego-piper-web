@@ -3,8 +3,8 @@
 외부 시스템이 이 로봇으로 **미션 수준** 프로젝트를 수행하는 창구다.
 장치 수준을 열지 않는다 — 준비(정책 배포·장치)는 로컬 운영자 몫이고,
 외부는 미션 제출·감시·중단만 한다. **예외가 하나 있다**: `motion/*` 은 말단 목표로 팔을 직접
-움직이고, `PIPER_EXT_MOTION` 을 켜야만 열린다(기본 꺼짐, 지금은 시뮬 팔만 —
-feature/llm-direct-control.md). 내부 서비스를 직접 호출한다
+움직이고, `PIPER_EXT_MOTION` 을 켜야만 열린다(기본 꺼짐 — feature/llm-direct-control.md).
+실물 팔은 세션마다 사람이 화면에서 허락해야 하고, **허락하는 길은 여기 없다**. 내부 서비스를 직접 호출한다
 (자기 HTTP 호출 금지 — 게이트웨이 안의 규칙).
 
 안전 계약: **외부 호출자가 곧 운영자다.** 브라우저가 하던 heartbeat 를
@@ -218,12 +218,16 @@ def _require_motion() -> None:
 class MotionStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     follower: str = "sim_follower1"
+    real_rules: bool = False
 
 
 @router.post("/motion/start", dependencies=[Depends(_require_motion)])
 async def motion_start(body: MotionStartRequest | None = None):
-    """세션을 연다. 여는 순간부터 `/heartbeat` 가 의무다 — 끊기면 2초에 팔이 서고 세션이 닫힌다."""
-    return await goal_api.start_session((body or MotionStartRequest()).follower, "external")
+    """세션을 연다. 여는 순간부터 `/heartbeat` 가 의무다 — 끊기면 2초에 팔이 서고 세션이 닫힌다.
+
+    실물 팔과 `real_rules` 는 `state: waiting` 으로 열린다 — 사람이 화면에서 허락할 때까지 `move`·`look` 이 `waiting` 을 준다."""
+    body = body or MotionStartRequest()
+    return await goal_api.start_session(body.follower, "external", body.real_rules)
 
 
 @router.post("/motion/move", dependencies=[Depends(_require_motion)])

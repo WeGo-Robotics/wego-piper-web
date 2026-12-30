@@ -3,7 +3,8 @@
 | 경로 | 하는 일 |
 |---|---|
 | `GET /api/leader/goal/status` | 외부 조종 문의 상태 + 도는 세션(예산·최근 호출·요약) + 방금 닫힌 세션과 그 이유 |
-| `POST /api/leader/goal/start` | `{follower}` — 시뮬 팔(`sim_*`)만. 다른 수동 조작·녹화·추론과 배타 |
+| `POST /api/leader/goal/start` | `{follower}` — 다른 수동 조작·녹화·추론과 배타. 실물 팔은 `PIPER_EXT_MOTION=on` 일 때만, **대기**로 열린다. `real_rules` 면 시뮬 팔도 그 규칙이다 |
+| `POST /api/leader/goal/approve` | `{follower, password}` — 대기 중인 세션을 허락한다. 그 전에는 팔에 아무것도 안 나간다. **외부 API 에는 없다** |
 | `POST /api/leader/goal/move` | 자세 하나 또는 `path`(넷까지). **팔이 설 때까지 기다린다.** 안 가는 목표는 200 + `ok:false` + `code` |
 | `POST /api/leader/goal/step` | 조작판의 클릭 하나 — 자세 하나, **안 기다린다**. 가는 중이면 뒤에 잇고(한 걸음 치까지), 결과는 `status` 의 기록에 채워진다 |
 | `POST /api/leader/goal/halt` | 그 자리에 선다. 세션은 살아 있다. **외부가 연 것도 선다** |
@@ -20,7 +21,7 @@
 import asyncio
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app.services import goal_leader as G
@@ -58,6 +59,15 @@ class StartRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
     follower: str
+    #: 시뮬 팔을 실물 규칙으로 연다 — 대기·작은 걸음·접촉 정지
+    real_rules: bool = False
+
+
+class ApproveRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    follower: str
+    password: str
 
 
 class MoveRequest(PoseSpec):
@@ -87,12 +97,12 @@ class StopRequest(BaseModel):
 
 # ── 두 입구(내부·외부)가 같이 쓰는 몸통 ──
 
-async def start_session(follower: str, owner: str) -> dict:
+async def start_session(follower: str, owner: str, real_rules: bool = False) -> dict:
     from app.services import exclusivity as ex
 
     ex.require_idle(ex.Activity.TELEOP, allow_self=True)
     try:
-        return await asyncio.to_thread(goal_leaders.start, follower.strip(), owner)
+        return await asyncio.to_thread(goal_leaders.start, follower.strip(), owner, real_rules)
     except G.GoalError as exc:
         raise HTTPException(409, str(exc))
 
@@ -147,7 +157,26 @@ async def status():
 
 @router.post("/start")
 async def start(body: StartRequest):
-    return await start_session(body.follower, "web")
+    return await start_session(body.follower, "web", body.real_rules)
+
+
+@router.post("/approve")
+async def approve(body: ApproveRequest, request: Request):
+    """사람의 허락. **비밀번호를 다시 받는다** — 로그인된 브라우저를 누르는 모델이 스스로 허락하지 못하게(§5-10)."""
+    from app.services import auth
+    from app.services import exclusivity as ex
+
+    who = (request.client.host if request.client else "-") or "-"
+    wait = auth.throttle_s(who)
+    if wait > 0:
+        raise HTTPException(429, f"시도가 너무 잦습니다 — {wait:.0f}초 뒤에 다시 해 주세요")
+    if not await asyncio.to_thread(auth.verify, body.password, who):
+        raise HTTPException(403, "비밀번호가 맞지 않습니다")       # 401 이면 화면이 로그아웃된 줄 안다
+    ex.require_idle(ex.Activity.TELEOP, allow_self=True)          # 기다리는 사이 다른 것이 시작됐을 수 있다
+    try:
+        return await asyncio.to_thread(goal_leaders.approve, body.follower)
+    except G.GoalError as exc:
+        raise HTTPException(409, str(exc))
 
 
 @router.post("/move")

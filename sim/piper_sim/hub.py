@@ -104,6 +104,14 @@ class SimHub:
                 b.ext = None
         return b is not None
 
+    def load_status(self, arm_name: str) -> dict | None:
+        """지금 관절 토크 — robotd 의 같은 동사가 주는 모양에서 접촉 정지가 읽는 것만 (feature/llm-direct-control.md §5-9)."""
+        b = self.bridges.get(arm_name)
+        if b is None or not b.running:
+            return None
+        return {"t": time.time(), "joints": {j: {"now_nm": round(abs(v), 3), "signed_nm": round(v, 3)}
+                                             for j, v in b.world.effort().items()}}
+
     # ── 끝단 (외부 그리퍼, feature/pika.md §6) — robotd 와 같은 동사·같은 모듈 ──
 
     def _store(self):

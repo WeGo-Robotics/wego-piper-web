@@ -1,0 +1,69 @@
+"""접촉 정지의 판정 — 토크의 크기가 아니라 변화를 본다 (feature/llm-direct-control.md §5-9)."""
+
+import pytest
+
+from app.services import contact_stop as C
+
+
+def _feed(watch, joint2, dt=0.05, t0=0.0):
+    """2번 관절의 토크를 차례로 먹인다. 처음 닿았다고 한 표본의 번호와 판정."""
+    for i, v in enumerate(joint2):
+        c = watch.feed(t0 + i * dt, {**dict.fromkeys(C.JOINTS, 0.0), "joint2": v})
+        if c:
+            return i, c
+    return None
+
+
+def test_gravity_growing_as_the_arm_reaches_out_is_not_a_contact():
+    assert _feed(C.ContactWatch(2.5, 8.0), [-1.0 - 0.05 * i for i in range(100)]) is None
+
+
+def test_pressing_down_is_seen_while_the_torque_is_still_falling():
+    """위에서 누르면 중력이 덜린다 — 크기는 5.5 에서 줄어들기만 하는데도 닿은 것이다."""
+    i, c = _feed(C.ContactWatch(2.5, 8.0), [-5.5] * 20 + [-4.0, -2.8, -1.0, 1.0])
+    assert (i, c.joint, c.kind) == (21, "joint2", "rise") and c.nm == pytest.approx(2.7)
+
+
+def test_the_size_alone_still_stops_it():
+    assert _feed(C.ContactWatch(2.5, 8.0), [-6.0, -7.0, -8.1])[1].kind == "hard"
+
+
+def test_a_gap_starts_over():
+    w = C.ContactWatch(2.5, 8.0)
+    assert _feed(w, [0.0] * 20) is None
+    assert _feed(w, [4.0] * 20, t0=3.0) is None, "끊긴 사이에 바뀐 것은 언제 바뀌었는지 모른다"
+
+
+def test_an_old_daemon_without_signs_reads_as_nothing(monkeypatch):
+    monkeypatch.setattr("app.services.robot_manager.load_status", lambda i: {"joints": {j: {"now_nm": 1.0} for j in C.JOINTS}})
+    assert C.read_torque("can0") is None
+    monkeypatch.setattr("app.services.robot_manager.load_status",
+                        lambda i: {"t": 5.0, "joints": {j: {"signed_nm": -1.0} for j in C.JOINTS}})
+    assert C.read_torque("can0") == (5.0, dict.fromkeys(C.JOINTS, -1.0))
+
+
+def test_robotd_reports_the_sign_and_the_time():
+    from piper_robot.load import LoadWatch
+
+    w = LoadWatch()
+    w.feed(7.0, {"joint2": -3.25})
+    s = w.snapshot()
+    assert s["t"] == 7.0 and s["joints"]["joint2"]["signed_nm"] == -3.25 and s["joints"]["joint2"]["now_nm"] == 3.25
+
+
+def test_the_sim_arm_carries_its_own_weight():
+    """시뮬도 실물처럼 뻗을수록 2번 관절이 무거워야 한다 — 시뮬이 몰래 떠받친 채면 접촉 정지를 시험할 수 없다."""
+    pytest.importorskip("mujoco")
+    import mujoco
+    from piper_sim.world import World
+
+    w, got = World(), []
+    for q2, q3 in ((0.3, -0.6), (1.6, -1.6)):
+        w.data.qpos[w.jm.qadr["joint2"]], w.data.qpos[w.jm.qadr["joint3"]] = q2, q3
+        w.data.qvel[:] = 0
+        w.jm.hold(w.data)
+        for _ in range(500):
+            mujoco.mj_step(w.model, w.data)
+            w._feel()
+        got.append(abs(w.effort()["joint2"]))
+    assert max(got) > 2.0 and abs(got[0] - got[1]) > 0.5

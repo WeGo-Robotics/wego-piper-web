@@ -16,6 +16,8 @@ from piper_sim.scene import (ARM_JOINTS, FINGERS, JOINT_CALIBRATION,
 logger = logging.getLogger(__name__)
 
 PHYSICS_HZ = 500.0
+#: 관절 토크를 평균 내는 시간상수(초) — 모터의 전류 측정이 하는 것
+TORQUE_AVG_S = 0.04
 
 #: 물체를 놓을 수 있는 테이블 범위(중심 x, 반폭 x·y). `ray_to_table` 의 클램프이자
 #: "지금 높이에서 테이블이 다 보이나" 판정의 기준 — **한 곳에만 적는다.**
@@ -44,6 +46,7 @@ class World:
         self._thread: threading.Thread | None = None
         #: 지난번 `contacts` 뒤로 닿은 geom 짝들. `None` 이면 안 센다
         self._touch: set | None = None
+        self._tau = None          # 짧게 평균 낸 관절 토크 (`effort`)
         self.steps = 0
         self.lag_s = 0.0          # 벽시계 대비 밀린 시간 — 진단용
         mujoco.mj_forward(self.model, self.data)
@@ -80,6 +83,23 @@ class World:
     def snapshot(self) -> dict[str, float]:
         with self._lock:
             return self.jm.read_norm(self.data)
+
+    def effort(self) -> dict[str, float]:
+        """관절 모터가 내는 토크(N·m) — 중력·관성·닿은 힘. 감쇠(`damping`)는 뺀다: 시뮬을 얌전하게 하려고 넣은 것이라
+        실물의 모터에는 없다. 중력은 시뮬이 따로 떠받치므로(`gravcomp`) 도로 더한다 — 실물의 모터는 그것도 진다."""
+        with self._lock:
+            if self._tau is None:
+                self._tau = self._tau_now()
+            return dict(zip(ARM_JOINTS, map(float, self._tau)))
+
+    def _tau_now(self):
+        dofs = [self.model.joint(j).dofadr[0] for j in ARM_JOINTS]
+        return (self.data.qfrc_actuator + self.data.qfrc_passive)[dofs]
+
+    def _feel(self) -> None:
+        """토크를 짧게 평균 낸다. 순간값은 30Hz 로 끊겨 오는 목표마다 ±1.5N·m 출렁여, 읽는 순간에 따라 다른 값이 된다."""
+        now = self._tau_now()
+        self._tau = now if self._tau is None else self._tau + (now - self._tau) / (TORQUE_AVG_S * PHYSICS_HZ)
 
     # ── 가상환경의 물체 (feature/sim-scene-editor.md §1) ─────────────────────────
     # ⚠ 예전엔 이 절 전체가 `cube` 하나로 박혀 있었다 — 이름도, 안착 높이 0.02 도.
@@ -401,6 +421,7 @@ class World:
                     self.jm.write_ctrl(self.data, self._goal)
                     self._goal = None       # 한 번 쓰면 액추에이터가 들고 있는다
                 mujoco.mj_step(self.model, self.data)
+                self._feel()
                 if self._touch is not None and self.data.ncon:
                     self._touch.update(map(tuple, self.data.contact.geom.tolist()))
             self.steps += 1

@@ -135,6 +135,9 @@ class JointLoad:
     #: 가장 최근 표본
     now_nm: float = 0.0
     now_a: float = 0.0
+    #: 부호를 살린 지금 토크. 판정은 크기로 하지만, 누르는 힘은 중력을 거꾸로 덜어 0 을 지나므로
+    #: "얼마나 바뀌었나" 를 보는 쪽(게이트웨이의 접촉 정지)은 부호가 있어야 한다
+    signed_nm: float = 0.0
     #: 마지막 경보의 **문구와 시각**.
     #:
     #: ⚠ 문구를 여기 남기는 이유는 게이트웨이가 스냅샷만 보기 때문이다. 경보가
@@ -145,7 +148,7 @@ class JointLoad:
     last_at: float = 0.0
 
     def to_dict(self) -> dict:
-        return {"now_nm": round(self.now_nm, 3), "now_a": round(self.now_a, 3),
+        return {"now_nm": round(self.now_nm, 3), "now_a": round(self.now_a, 3), "signed_nm": round(self.signed_nm, 3),
                 "peak_nm": round(self.peak_nm, 3), "peak_at": round(self.peak_at, 2),
                 "over_s": round(self.over_s, 2), "events": self.events,
                 "raised": self.raised,
@@ -214,6 +217,7 @@ class LoadWatch:
                 self.joints[joint].over_since = None
             nm = abs(float(effort_nm[joint]))
             amp = abs(float((current_a or {}).get(joint, 0.0)))
+            self.joints[joint].signed_nm = float(effort_nm[joint])
             ev = self._step(joint, t, dt, nm, amp)
             if ev is not None:
                 events.append(ev)
@@ -277,6 +281,7 @@ class LoadWatch:
     def snapshot(self) -> dict:
         """지금 상태와 누적. 임계도 함께 낸다 — 화면이 숫자를 해석하려면 필요하다."""
         return {
+            "t": self._last_t,          # 잰 시각 — 멈춘 값을 지금 값으로 읽지 않게
             "joints": {j: st.to_dict() for j, st in self.joints.items()},
             "limits": {"enabled": self.limits.enabled,
                        "warn_nm": {j: self.limits.warn_for(j) for j in ARM_JOINTS},

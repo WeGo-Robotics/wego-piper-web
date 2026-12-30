@@ -24,6 +24,10 @@ PARKED = {"joint1": 0.0, "joint2": -100.0, "joint3": 100.0, "joint4": 0.0, "join
 OVER = {"x": 300, "y": 0, "z": 110, "orient": "down"}
 
 
+#: 가짜 팔(`arm`)이 카메라를 숨기기 전의 것
+REAL_NAMES = G._Cameras.names
+
+
 def _rad(values):
     return K.norm_to_rad(np.array([[values[j] for j in K.ARM_JOINTS]], float))[0]
 
@@ -503,7 +507,7 @@ def test_a_picture_left_by_a_scan_is_not_a_camera(tmp_path, monkeypatch):
     for _ in range(5):
         pubs["sim_wrist"].publish(img, time.time_ns() - 60 * 10**9)   # 데몬이 죽으며 남긴 것
         pubs["sim_top"].publish(img)
-    cams = G._Cameras("sim_", FOLLOWER)
+    cams = G._Cameras(FOLLOWER)
     try:
         assert [s["camera"] for s in cams.shots(None, 768, 0)] == ["sim_top"] == cams.live()
         pubs["sim_front"].publish(img)                               # 연결하면 이어서 찍힌다
@@ -622,9 +626,11 @@ def test_estop_closes_goal_sessions(arm, beating):
     assert not G.goal_leaders.is_running
 
 
-def test_real_arms_are_not_open_yet():
-    with pytest.raises(G.GoalError, match="실물"):
-        G.goal_leaders.start("can0", "web")
+def test_real_arms_stay_shut_unless_a_person_opened_the_gate(monkeypatch):
+    for value in ("off", "sim"):
+        monkeypatch.setattr(settings, "ext_motion", value)
+        with pytest.raises(G.GoalError, match="PIPER_EXT_MOTION=on"):
+            G.goal_leaders.start("can0", "web")
 
 
 def test_a_running_session_arms_the_watchdog(monkeypatch):
@@ -668,9 +674,10 @@ def test_the_gate_is_closed_by_default_and_says_who_opens_it(ext):
 
 
 @pytest.mark.parametrize("value,opened", [("sim", True), ("on", True), ("SIM ", True), ("off", False), ("", False), ("yes", False)])
-def test_only_known_values_open_the_gate_and_never_for_real_arms(ext, monkeypatch, value, opened):
+def test_only_known_values_open_the_gate_and_only_on_opens_real_arms(ext, monkeypatch, value, opened):
     monkeypatch.setattr(settings, "ext_motion", value)
-    assert G.gate()["open"] is opened and G.gate()["real"] is False
+    monkeypatch.setattr("app.services.auth.enabled", lambda: False)
+    assert G.gate()["open"] is opened and G.gate()["real"] is (value == "on")
     r = ext.post(f"{EXT}/start", headers=AUTH, json={"follower": "can0"})
     assert r.status_code == (409 if opened else 403)
 
@@ -893,3 +900,170 @@ def test_a_real_height_is_read_from_depth_only_when_it_is_corrected(monkeypatch,
         assert "실패" in G.camera_depth("can1", "top", view | {"depth": {"inv_m": [1]}}, 0), "모양이 틀려도 화면은 나가야 한다"
     finally:
         out.close()
+
+
+# ── 실물 규칙 — 허락과 접촉 정지 (§5-9·10, §8-3) ──
+
+PASSWORD = "1234"
+CALM = dict.fromkeys(("joint1", "joint2", "joint3", "joint4", "joint5", "joint6"), 0.0)
+
+
+@pytest.fixture
+def guarded(arm, monkeypatch, tmp_path):
+    """비밀번호가 있고 토크가 오는 팔. `torque` 를 바꾸면 닿은 것이다. None 이면 토크가 끊긴 것이다."""
+    from app.services import auth, contact_stop
+
+    monkeypatch.setattr(auth, "_file", lambda: tmp_path / "auth.json")
+    auth._cache_clear()
+    auth.set_password(PASSWORD)
+    arm.torque = dict(CALM)
+    monkeypatch.setattr(contact_stop, "read_torque", lambda f: arm.torque and (time.time(), dict(arm.torque)))
+    yield arm
+    auth._cache_clear()
+
+
+def _rehearse(owner="external"):
+    G.goal_leaders.start(FOLLOWER, owner, real_rules=True)
+    return G.goal_leaders.get(None, owner)
+
+
+def test_nothing_reaches_the_arm_until_a_person_allows_it(guarded, ext, beating, monkeypatch):
+    monkeypatch.setattr(settings, "ext_motion", "sim")
+    monkeypatch.setattr("app.services.exclusivity.require_idle", lambda *a, **k: None)
+    st = ext.post(f"{EXT}/start", headers=AUTH, json={"follower": FOLLOWER, "real_rules": True}).json()
+    assert (st["state"], st["real"], st["limits"]) == ("waiting", True, {"step_mm": 40.0, "step_deg": 15.0, "path": 1, "far": False})
+    assert ext.post(f"{EXT}/move", headers=AUTH, json={"dz": 10}).json()["code"] == "waiting"
+    look = ext.get(f"{EXT}/look", headers=AUTH).json()
+    assert look["code"] == "waiting" and look["images"] == []
+    from piper_shm import arm as shm_arm
+    assert not guarded.relays.live and not shm_arm.segment_path(shm_arm.segment_name(G.leader_name(FOLLOWER), shm_arm.KIND_STATE)).exists()
+
+    # 외부 토큰으로는 허락하는 길이 없다
+    assert ext.post(f"{EXT}/approve", headers=AUTH, json={"follower": FOLLOWER, "password": PASSWORD}).status_code in (404, 405)
+    body = {"follower": FOLLOWER, "password": PASSWORD}
+    assert ext.post("/api/leader/goal/approve", json=body).status_code == 401, "로그인 없이 허락됐다"
+    from app.services import auth
+    ext.cookies.set(auth.COOKIE, auth.issue())
+    assert ext.post("/api/leader/goal/approve", json={**body, "password": "0000"}).status_code == 403
+    assert not guarded.relays.live
+    assert ext.post("/api/leader/goal/approve", json=body).json()["state"] == "still" and guarded.relays.live
+    assert ext.post("/api/leader/goal/approve", json=body).status_code == 409
+    assert ext.post(f"{EXT}/move", headers=AUTH, json={"dz": 10, "look": False}).json()["ok"]
+
+
+def test_the_allowed_session_starts_from_where_the_arm_is_now(guarded, beating):
+    """기다리는 동안 사람이 팔을 옮겼다 — 열 때의 자세로 되돌아가면 안 된다."""
+    s = _rehearse()
+    guarded.values["joint1"] += 12.0
+    time.sleep(0.1)
+    s.approve()
+    assert s.motion.goal()["joint1"] == pytest.approx(guarded.values["joint1"], abs=0.2)
+
+
+def test_waiting_ends_when_the_caller_dies(guarded, beating, monkeypatch):
+    monkeypatch.setattr(settings, "estop_timeout_ms", 300)
+    s = _rehearse()
+    beating.set()
+    assert _wait(lambda: not s.running, 3.0) and "heartbeat" in s.ended
+    with pytest.raises(G.GoalError):
+        s.approve()
+
+
+def test_real_rules_need_a_password_and_a_torque_reading(guarded, monkeypatch):
+    guarded.torque = None
+    with pytest.raises(G.GoalError, match="토크"):
+        _rehearse()
+    assert not G.goal_leaders.is_running
+    monkeypatch.setattr("app.services.auth.enabled", lambda: False)
+    with pytest.raises(G.GoalError, match="비밀번호"):
+        _rehearse()
+
+
+def test_real_rules_are_tighter(over_q):
+    m = G.GoalMotion(ArmModel.load("piper"), over_q, 100.0, limits=G.REAL)
+    assert _reject(m, {"dy": 45}).code == "too_far" and _reject(m, {"dyaw": 20}).code == "too_far"
+    assert _reject(m, {"orient": "down", "yaw": 150}).code == "too_far"
+    for _ in range(3):
+        m.q = m.plan([{"dz": -30}])[0].q[-1]                 # 높은 데서는 아래를 보는 자세가 안 풀린다
+    m.q = m.plan([{"dpitch": 12}])[0].q[-1]
+    assert m.plan([{"orient": "down"}]), "기운 것을 바로 세우는 것은 받는다"
+    m.q = m.plan([{"dpitch": 12}])[0].q[-1]
+    assert _reject(m, {"orient": "down"}).code == "too_far", "이름 붙은 방향도 각도 상한을 받는다"
+    m.q = over_q
+    assert _reject(m, {"dy": 5}, {"dy": 5}).code == "bad_request"
+    assert _reject(m, {"dy": 5, "far": True}).code == "bad_request"
+    out = _go(m, [{"dy": 40}])
+    ps = [m.fk(_rad(g))[:3, 3] for g in out]
+    assert max(np.linalg.norm(b - a) for a, b in zip(ps, ps[1:])) * 1000 * G.HZ < 43
+
+
+def test_touching_something_stops_backs_off_and_closes_on_the_third(guarded, beating, tmp_path):
+    s = _rehearse()
+    s.approve()
+    for n in range(1, G.MAX_CONTACTS + 1):
+        guarded.torque = dict(CALM)
+        time.sleep(0.45)
+        y0 = s.motion.report()["pose"]["y"]
+        got = {}
+        t = threading.Thread(target=lambda: got.update(s.move([{"dy": 40}], look=False)))
+        t.start()
+        assert _wait(lambda: s.motion.report()["pose"]["y"] > y0 + 15)
+        guarded.torque = {**CALM, "joint1": -4.0}
+        t.join(3)
+        assert got["code"] == "contact" and "joint1" in got["reason"] and got["torque"]["change_nm"] == 4.0
+        stopped = got["pose"]["y"]
+        assert _wait(lambda: s.motion.report()["pose"]["y"] < stopped - 2, 1.0), "왔던 길로 안 물러났다"
+        assert s.motion.report()["pose"]["y"] > y0 - 1
+    assert _wait(lambda: not s.running, 2.0) and "3번 닿았다" in s.ended
+    assert s.summary()["contacts"] == 3 and s.summary()["stops"] == 3
+    rows = [r for r in G._rows(tmp_path / "motion_sessions" / f"{s.id}.jsonl") if r["kind"] == "contact"]
+    assert len(rows) == 3 and len(rows[0]["torque"][0]) == 7
+
+
+def test_it_does_not_move_without_torque(guarded, beating):
+    s = _rehearse()
+    s.approve()
+    guarded.torque = None
+    time.sleep(0.6)
+    no = s.move([{"dy": 30}], look=False)
+    assert no["code"] == "tracking" and "토크" in no["reason"]
+
+
+def test_a_real_arm_waits_and_shows_only_the_listed_cameras(guarded, beating, monkeypatch):
+    """문이 열린 실물 팔. 바닥 한계를 모르면 열지 않고, 다른 실물 팔과 같이 못 연다."""
+    from piper_shm import arm as shm_arm
+
+    monkeypatch.setattr(settings, "ext_motion", "on")
+    monkeypatch.setattr(settings, "ext_cameras", "top, wrist_right")
+    monkeypatch.setattr("piper_shm.segment.list_segments", lambda: ["front", "sim_top", "top", "wrist_right"])
+    pubs = [shm_arm.StateWriter(n) for n in ("cantest1", "cantest2")]
+    stop = threading.Event()
+
+    def run():
+        while not stop.wait(0.02):
+            for w in pubs:
+                w.publish(dict(guarded.values), err_code=err[0])
+
+    err = [0]
+    threading.Thread(target=run, daemon=True).start()
+    time.sleep(0.1)
+    try:
+        with pytest.raises(G.GoalError, match="바닥"):
+            G.goal_leaders.start("cantest1", "external")
+        monkeypatch.setattr("app.services.robot_manager.get_safety", lambda: {"enabled": True, "min_z_cm": 0.0})
+        st = G.goal_leaders.start("cantest1", "external")
+        assert st["state"] == "waiting" and st["real"]
+        with pytest.raises(G.GoalError, match="한 팔만"):
+            G.goal_leaders.start("cantest2", "external")
+        s = G.goal_leaders.get(None, "external")
+        assert REAL_NAMES(s.cameras) == ["top", "wrist_right"]
+        monkeypatch.setattr(settings, "ext_cameras", "")
+        assert REAL_NAMES(s.cameras) == [], "안 적었으면 하나도 안 나간다"
+        err[0] = 1 << 4
+        assert _wait(lambda: not s.running, 2.0) and "통신" in s.ended
+    finally:
+        G.goal_leaders.close()
+        stop.set()
+        time.sleep(0.05)
+        for w in pubs:
+            w.close()

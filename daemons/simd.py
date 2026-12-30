@@ -27,7 +27,7 @@ _running = True
 
 _METHODS = {"scan", "attach", "release", "release_all", "estop", "info", "lost",
             # 외부 그리퍼 (feature/pika.md §6)
-            "get_end_effector", "set_end_effector", "enable_torque", "disable_torque",
+            "get_end_effector", "set_end_effector", "enable_torque", "disable_torque", "load_status",
             "cube_pos", "reset_cube", "reset", "cube_from_view", "set_light", "go_to",
             # 탑뷰 높이 (feature/sim-topview-height.md)
             "camera_z", "set_camera_z", "camera_view",

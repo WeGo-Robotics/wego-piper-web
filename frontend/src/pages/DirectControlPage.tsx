@@ -8,8 +8,11 @@ import { fmt, msg, tb, useT } from '../i18n'
  * 직접 조종 — 외부 에이전트가 팔을 움직이는 것을 **지켜보는** 화면 (feature/llm-direct-control.md §4-6).
  *
  * 에이전트는 화면 없이 도구로 팔을 움직인다. 그래서 무엇을 시켰고 왜 거절됐는지가 여기 말고는 안 보인다.
- * 이 페이지는 조종하지 않는다 — 이동 버튼이 없고, 있는 것은 보는 것과 세우는 것([멈춤]·[세션 닫기])이다. 누르는 창은
- * 조작판(`/pilot`)이고 여기서 연다.
+ * 이 페이지는 조종하지 않는다 — 이동 버튼이 없고, 있는 것은 보는 것과 세우는 것([멈춤]·[세션 닫기]), 그리고 실물 규칙의
+ * 세션을 시작시키는 [허락]이다. 누르는 창은 조작판(`/pilot`)이고 여기서 연다.
+ *
+ * [허락]은 비밀번호를 **매번 다시** 받는다. 화면을 누르는 모델이 스스로 허락하지 못하게 하는 자리라, 브라우저가 채워 넣지
+ * 못하게 하고 어디에도 기억하지 않는다(§5-10).
  *
  * 문(`PIPER_EXT_MOTION`)은 상태만 보여 준다. 화면에서 바꿀 수 있으면 화면을 누르는 모델도 바꾼다.
  */
@@ -25,15 +28,17 @@ type Call = {
 }
 type Summary = {
   moves: number; seconds: number; rejected: Record<string, number>; empty_grasps: number; stops: number
+  contacts?: number                   // 실물 규칙에서만
   paths?: Record<string, number>      // 전에 남긴 기록에는 없다
 }
 type Session = {
-  id: string; follower: string; owner: 'external' | 'web'; started: number; state: 'still' | 'moving'
+  id: string; follower: string; owner: 'external' | 'web'; started: number; state: 'waiting' | 'still' | 'moving'
+  real: boolean; limits: { step_mm: number; step_deg: number }
   leg: number; legs: number; pose: Pose; error_mm: number; gripper: Grip
   budget: { moves: number; max_moves: number; seconds: number; max_seconds: number }
   cameras: string[]; calls: Call[]; summary: Summary
 }
-export type MotionGate = { value: string; open: boolean; real: boolean; token: boolean }
+export type MotionGate = { value: string; open: boolean; real: boolean; token: boolean; cameras: string[] }
 type Status = {
   sessions: Session[]; gate: MotionGate; path_model: boolean
   ended: { follower: string; id: string; owner: string; ended: string; summary: Summary }[]
@@ -47,6 +52,7 @@ const CODES: Record<string, string> = {
   ok: msg('됨'), out_of_box: msg('작업 공간 밖'), too_far: msg('한 걸음 초과'), unreachable: msg('안 닿음'),
   floor: msg('바닥'), busy: msg('아직 가는 중'), going: msg('가는 중'), halted: msg('멈춤'), tracking: msg('못 따라옴'), budget: msg('예산'),
   bad_request: msg('잘못 부름'), heartbeat: msg('박동 끊김'), closed: msg('세션 닫힘'),
+  waiting: msg('허락 대기'), contact: msg('접촉'),
   no_view: msg('잴 화면 없음'), no_hit: msg('안 만남'), no_depth: msg('깊이 못 읽음'),
 }
 
@@ -92,10 +98,17 @@ export function MotionGateLine({ gate }: { gate: MotionGate }) {
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
-        {row(gate.open, gate.open ? t('외부 조종 열림 — 시뮬 팔만') : t('외부 조종 닫힘'))}
+        {row(gate.open, !gate.open ? t('외부 조종 닫힘') : gate.real ? t('외부 조종 열림 — 실물 팔까지') : t('외부 조종 열림 — 시뮬 팔만'))}
         {row(gate.token, gate.token ? t('외부 API 켜짐') : t('외부 API 꺼짐'))}
-        {row(false, t('실물 팔은 아직 열리지 않습니다'))}
       </div>
+      {gate.real && (
+        <p className="text-sm text-amber-300">
+          {t('실물 팔은 세션마다 이 화면에서 허락해야 움직입니다.')}{' '}
+          {gate.cameras.length
+            ? t('에이전트에게 보내는 카메라: {list}', { list: gate.cameras.join(', ') })
+            : t('에이전트에게 보내는 카메라가 없습니다')}
+        </p>
+      )}
       <p className="text-xs text-neutral-500">
         {t.rich('게이트웨이의 환경변수 {env} 가 정합니다(지금 {value}). 에이전트 쪽은 {flag} 로 띄워야 합니다. 화면에서는 못 바꿉니다.', {
           env: <code>PIPER_EXT_MOTION</code>, value: <code>{gate.value}</code>, flag: <code>piper-mcp --motion</code>,
@@ -163,7 +176,7 @@ function SessionCard({ s, onChange }: { s: Session; onChange: () => void }) {
     } finally { setBusy(false) }
   }
 
-  const state = s.state === 'moving'
+  const state = s.state === 'waiting' ? t('허락을 기다리는 중') : s.state === 'moving'
     ? (s.legs > 1 ? t('가는 중 — 자세 {n}/{total}', { n: s.leg, total: s.legs }) : t('가는 중'))
     : t('서 있음')
   return (
@@ -171,7 +184,9 @@ function SessionCard({ s, onChange }: { s: Session; onChange: () => void }) {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h2 className="text-lg font-semibold">{s.follower}</h2>
         <span className="text-sm text-neutral-400">{s.owner === 'external' ? t('외부 에이전트') : t('조작판')}</span>
-        <span className={`text-sm ${s.state === 'moving' ? 'text-amber-300' : 'text-emerald-300'}`}>● {state}</span>
+        {s.real && <span className="rounded bg-amber-900/60 px-2 py-0.5 text-xs text-amber-200">
+          {t('실물 규칙 — 한 걸음 {mm}mm · {deg}°', { mm: s.limits.step_mm, deg: s.limits.step_deg })}</span>}
+        <span className={`text-sm ${s.state !== 'still' ? 'text-amber-300' : 'text-emerald-300'}`}>● {state}</span>
         <button onClick={() => act('halt', t('멈추지 못했습니다'))} disabled={busy}
           className="ml-auto rounded bg-amber-600 px-4 py-2 text-sm font-semibold text-black hover:bg-amber-500 disabled:opacity-50">
           {t('멈추기')}
@@ -181,6 +196,8 @@ function SessionCard({ s, onChange }: { s: Session; onChange: () => void }) {
           {t('세션 닫기')}
         </button>
       </div>
+
+      {s.state === 'waiting' && <Approve follower={s.follower} onDone={onChange} />}
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,360px)_1fr]">
         <div className="space-y-3">
@@ -213,6 +230,40 @@ function SessionCard({ s, onChange }: { s: Session; onChange: () => void }) {
         </div>
       </div>
     </div>
+  )
+}
+
+/** 사람의 허락 — 이걸 누르기 전에는 팔에 아무것도 안 나간다. */
+function Approve({ follower, onDone }: { follower: string; onDone: () => void }) {
+  const t = useT()
+  const [pw, setPw] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const send = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setBusy(true); setErr('')
+    try {
+      await api.post('/leader/goal/approve', { follower, password: pw })
+      onDone()
+    } catch (x) {
+      setErr(x instanceof Error ? x.message : t('허락하지 못했습니다'))
+    } finally { setPw(''); setBusy(false) }
+  }
+  return (
+    <form onSubmit={send} className="space-y-3 rounded border border-amber-600/70 bg-amber-950/30 p-4">
+      <p className="text-sm text-amber-100">
+        {t('허락하면 {arm} 에 힘이 들어가고 에이전트가 움직이기 시작합니다. 팔 둘레를 비우고, 끝날 때까지 옆에서 지켜보세요.', { arm: follower })}
+      </p>
+      <p className="text-xs text-neutral-300">{t('세울 때는 [멈추기]를 누르세요. E-STOP 은 힘을 끊어 팔이 떨어집니다.')}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="one-time-code"
+          placeholder={t('비밀번호')} aria-label={t('비밀번호')}
+          className="w-48 rounded border border-neutral-600 bg-neutral-900 px-3 py-2 text-sm" />
+        <button type="submit" disabled={busy || !pw}
+          className="rounded bg-amber-600 px-4 py-2 text-sm font-semibold text-black hover:bg-amber-500 disabled:opacity-50">{t('허락')}</button>
+        {err && <span className="text-sm text-red-300">{tb(err)}</span>}
+      </div>
+    </form>
   )
 }
 
@@ -255,7 +306,7 @@ function Calls({ calls }: { calls: Call[] }) {
             <tr key={`${c.t}-${i}`} className="border-t border-neutral-700/60 align-top">
               <td className="whitespace-nowrap px-2 py-1.5 font-mono text-neutral-400">{at(c.t)}</td>
               <td className="px-2 py-1.5">
-                {c.call === 'look' ? t('화면 보기') : c.call === 'halt' ? t('멈춤') : c.call === 'locate' ? (
+                {c.call === 'look' ? t('화면 보기') : c.call === 'approve' ? t('허락') : c.call === 'halt' ? t('멈춤') : c.call === 'locate' ? (
                   <>{t('좌표 재기')} <span className="font-mono">
                     {c.args.cam} ({c.args.u}, {c.args.v}){c.args.cam2 && <> · {c.args.cam2} ({c.args.u2}, {c.args.v2})</>}
                   </span></>
@@ -293,6 +344,7 @@ function SummaryLine({ s }: { s: Summary }) {
       {ways && <>{' · '}{ways}</>}
       {' · '}{t('허공 쥐기 {n}번', { n: s.empty_grasps })}
       {' · '}{t('가다가 멈춤 {n}번', { n: s.stops })}
+      {!!s.contacts && <>{' · '}{t('접촉 {n}번', { n: s.contacts })}</>}
     </p>
   )
 }

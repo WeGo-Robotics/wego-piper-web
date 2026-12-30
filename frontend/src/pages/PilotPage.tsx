@@ -23,7 +23,7 @@ type Spec = Record<string, number | string>
 type Call = { t: number; call: string; code: string; reason: string; error_mm?: number; args: { path?: Spec[] } }
 type Summary = { moves: number; seconds: number; rejected: Record<string, number>; empty_grasps: number; stops: number }
 type Session = {
-  id: string; follower: string; owner: string; state: 'still' | 'moving'
+  id: string; follower: string; owner: string; state: 'waiting' | 'still' | 'moving'
   pose: Record<'x' | 'y' | 'z' | 'roll' | 'pitch' | 'yaw', number>
   gripper: { opening_mm: number; holding: boolean }
   budget: { moves: number; max_moves: number; seconds: number; max_seconds: number }
@@ -57,7 +57,7 @@ const NAMES: Record<Key, [plus: string, minus: string]> = {
 }
 const RESULTS: Record<string, string> = {
   ok: msg('도착'), going: msg('가는 중'), halted: msg('멈춤'), tracking: msg('가다가 멈춤'), heartbeat: msg('박동이 끊겨 멈춤'),
-  closed: msg('세션이 닫혀 멈춤'),
+  closed: msg('세션이 닫혀 멈춤'), contact: msg('무언가에 닿아 멈춤'),
 }
 
 /** 기록 한 줄 → 누른 버튼의 이름 */
@@ -140,7 +140,7 @@ export default function PilotPage() {
   }
   const start = () => { loadedAt.current = {}; return act('start', { follower }) }
 
-  const blocked = !s || sending || lost || frozen.length > 0 || cams.length === 0
+  const blocked = !s || s.state === 'waiting' || sending || lost || frozen.length > 0 || cams.length === 0
   const room = (mm: number, deg: number) => !s || s.state === 'still'
     || (s.ahead.mm + mm <= s.limits.step_mm + 3 && s.ahead.deg + deg <= s.limits.step_deg + 2)
   const canMove = !blocked && room(size.mm, 0)
@@ -153,6 +153,7 @@ export default function PilotPage() {
     : !s ? (arms && !arms.length ? t('연결된 시뮬 팔이 없습니다. 로봇 화면에서 먼저 연결하세요.')
       : ended ? t('세션이 닫혔습니다 — {why}', { why: tb(ended.ended) })
       : t('세션이 없습니다. [시작]을 누르면 팔의 지금 자세에서 출발합니다.'))
+    : s.state === 'waiting' ? t('사람의 허락을 기다리고 있습니다. 직접 조종 화면에서 허락해야 움직입니다.')
     : !cams.length ? t('보이는 카메라가 없습니다. 이동 버튼을 막았습니다.')
     : frozen.length ? t('카메라가 멎었습니다: {list}. 지금 화면이 아니라 이동 버튼을 막았습니다.', { list: frozen.join(', ') })
     : s.state === 'moving' && !canMove ? t('가는 중이라 더 쌓을 수 없습니다. 팔이 따라오면 다시 눌립니다.')

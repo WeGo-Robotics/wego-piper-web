@@ -92,7 +92,11 @@ MOTION_INSTRUCTIONS = """
 - 범위 밖 목표는 잘라서 가지 않고 거절한다. code 와 reason 을 읽고 고쳐 부른다. 같은 목표를 다시 내지 않는다.
 - 쥐었는지는 화면이 아니라 gripper.holding 으로 확인한다.
 - 세션에는 예산(동작 수·시간)이 있고 오래 부르지 않으면 닫힌다. 남은 것은 결과에 있다. 사람이 닫은 세션은 다시 열지 말고 묻는다.
-- 문이 닫혀 있으면 403 이 온다. 설정이나 장치를 손대려 하지 말고 사람에게 말한다. 실물 팔은 아직 열려 있지 않다.
+- 문이 닫혀 있으면 403 이 온다. 설정이나 장치를 손대려 하지 말고 사람에게 말한다.
+- 실물 팔은 state 가 waiting 으로 열린다. 사람이 화면에서 허락할 때까지 move 와 look 은 waiting 을 준다 — 사람에게 허락을 청하고
+  기다린다. 스스로 허락하려 하지 않는다. 한 걸음의 한도는 시작할 때 온 limits 를 따른다(도구 설명의 숫자보다 작고,
+  orient 로 도는 것도 그 각도 안이다).
+- code 가 contact 면 무언가에 닿아서 섰고 조금 물러난 것이다. 화면을 보고 왜 닿았는지 알기 전에는 같은 쪽으로 가지 않는다.
 - 이 서버가 죽으면 팔은 2.5초 안에 선다. 위험하면 piper_estop — 묻지 말고 누른다.
 """
 
@@ -314,14 +318,15 @@ class PiperMcp:
                 raise GatewayError(409, e.path, e.detail, hint="") from None
             raise
 
-    def motion_start(self, follower: str = "sim_follower1") -> dict:
-        out = self._motion("POST", "start", {"follower": follower})
+    def motion_start(self, follower: str = "sim_follower1", real_rules: bool = False) -> dict:
+        # 옛 게이트웨이는 모르는 칸을 거절한다 — 켤 때만 보낸다
+        out = self._motion("POST", "start", {"follower": follower, **({"real_rules": True} if real_rules else {})})
         if self.motion_pump:
             self.motion_pump.stop("replaced")
         self.motion_pump = MotionPump(self.api, str(out.get("id")), interval_s=self.heartbeat_s, poll_s=self.poll_s)
         self.motion_pump.start()
         # 화면을 위한 필드(호출 꼬리 등)는 모델에게 군더더기다
-        return {k: out[k] for k in ("id", "follower", "pose", "gripper", "down_min_z_mm", "budget", "cameras") if k in out}
+        return {k: out[k] for k in ("id", "follower", "state", "limits", "pose", "gripper", "down_min_z_mm", "budget", "cameras") if k in out}
 
     def move(self, body: dict) -> dict:
         return self._motion("POST", "move", body, MOVE_TIMEOUT_S)
@@ -526,7 +531,7 @@ far=true: 한 걸음보다 먼 빈 곳을 한 번에 건너간다. 집게가 곧
 path: 자세를 넷까지 차례로 간다. 하나라도 범위 밖이면 **아무것도 움직이지 않고** 몇 번째(at)가 왜 걸렸는지 온다.
 also 가 같이 오면 그 부름에서 더 걸린 것들이다 — reason 과 함께 **한 번에 다 고쳐** 다시 부른다.
 범위 밖 목표는 잘라서 가지 않고 거절한다(ok=false). code: out_of_box · too_far · unreachable · floor · busy · budget · bad_request,
-가다가 선 것은 tracking, 사람이 화면에서 멈춘 것은 halted — 이어 가기 전에 사람에게 묻는다.
+가다가 선 것은 tracking, 무언가에 닿아 선 것은 contact, 사람의 허락을 기다리는 중이면 waiting, 사람이 화면에서 멈춘 것은 halted — 이어 가기 전에 사람에게 묻는다.
 
 예: {"x": 300, "y": 40, "z": 150, "orient": "down", "gripper": 100}
 예: {"path": [{"x": 300, "y": 40, "z": 80}, {"z": 28, "gripper": 0}, {"z": 110}]}
@@ -550,10 +555,11 @@ def _motion_tools(server, core: PiperMcp, run, READ, ACT, STOP) -> None:
             return server.tool(**kw)
 
     @tool(name="piper_motion_start", annotations=ACT,
-          description="팔 직접 조종을 시작한다. 시뮬 팔(sim_*)만 된다. 팔은 그 자리에 있고, 지금 자세·예산·카메라 이름이 온다. "
-                      "성공하면 이 서버가 heartbeat 를 맡는다(이 프로세스가 죽으면 팔이 선다).")
-    def piper_motion_start(follower: str = "sim_follower1") -> dict:
-        return run(core.motion_start, follower)
+          description="팔 직접 조종을 시작한다. 팔은 그 자리에 있고, 지금 자세·한 걸음의 한도(limits)·예산·카메라 이름이 온다. "
+                      "성공하면 이 서버가 heartbeat 를 맡는다(이 프로세스가 죽으면 팔이 선다). state 가 waiting 이면 사람이 화면에서 "
+                      "허락해야 움직인다 — 실물 팔은 늘 그렇고, 시뮬 팔(sim_*)은 real_rules 를 켰을 때 그렇다(실물 규칙으로 연습).")
+    def piper_motion_start(follower: str = "sim_follower1", real_rules: bool = False) -> dict:
+        return run(core.motion_start, follower, real_rules)
 
     @tool(name="piper_look", annotations=READ,
           description="지금 화면과 팔 상태 — 카메라마다 그림 한 장, 집게 중심 자세(mm·도, 팔 기준), 벌림, 작업 공간 상자(box_mm), "
