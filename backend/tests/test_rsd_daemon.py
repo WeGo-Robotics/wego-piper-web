@@ -132,6 +132,33 @@ def test_blocking_pop_waits_the_full_timeout():
     assert "continue" in src, "소켓 타임아웃에서 그냥 포기한다"
 
 
+def test_blocking_pop_ends_before_the_socket_gives_up():
+    """**회귀** — 대기와 소켓 한도가 둘 다 1초라 매초 우리가 먼저 연결을 끊었다.
+
+    그 순간 들어온 요청은 Redis 가 끊긴 연결로 내보내 사라진다. 데몬 요청뿐 아니라 추론
+    파라미터·녹화 제어도 같은 길이다 (`Bus._brpop` 의 주석에 잰 값).
+    """
+    import time
+
+    from piper_bus.client import Bus
+
+    waits = []
+
+    class Client:
+        class connection_pool:
+            connection_kwargs = {"socket_timeout": 1.0}
+
+        def brpop(self, key, timeout):
+            waits.append(timeout)
+            time.sleep(timeout)
+
+    t = time.monotonic()
+    assert Bus(client=Client())._brpop("q", 1) is None
+    assert 0.95 < time.monotonic() - t < 1.3, "요청한 시간을 안 기다린다"
+    assert max(waits) <= 0.5, "소켓 한도에 너무 가깝다 — 연결이 먼저 끊긴다"
+    assert min(waits) > 0, "0 은 끝없이 기다리라는 뜻이다"
+
+
 def test_probe_keeps_the_thumbnail_segment():
     """probe 가 세그먼트를 지우면 스캔 화면에 아무것도 안 남는다.
 

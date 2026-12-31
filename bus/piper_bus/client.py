@@ -179,15 +179,22 @@ class Bus:
         heartbeat 이 끊겨 E-stop 이 돈다.)
 
         그래서 소켓 한도보다 짧은 조각으로 나눠 **마감까지 반복**한다.
+
+        ⚠ **조각은 소켓 한도의 절반이다 — 같으면 요청이 사라진다.** 둘 다 1초였을 때는 매초
+        우리가 먼저 연결을 끊었고, Redis 가 그걸 알기 전에 들어온 요청은 끊긴 연결로 나가
+        없어졌다. 받은 쪽도 보낸 쪽도 모른다. .117 에서 하룻밤에 네 번, 팔 넷이 차례로
+        "연결 안 됨" 이 됐다(2026-12-31). 끊는 순간을 노려 재면 720개 중 14개 → 0개.
+        (소수 초는 Redis 6.0 부터다 — Ubuntu 22.04 가 6.0.)
         """
         deadline = time.monotonic() + timeout
-        chunk = max(1, int(self._socket_timeout) - 1) or 1
+        chunk = self._socket_timeout / 2
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
             try:
-                got = self.r.brpop(key, timeout=min(chunk, int(remaining) or 1))
+                # 0 은 "끝없이" 라는 뜻이라 바닥을 둔다
+                got = self.r.brpop(key, timeout=max(0.01, min(chunk, remaining)))
             except redis.exceptions.TimeoutError:
                 continue          # 소켓 한도일 뿐 — 마감까지 다시 기다린다
             if got is not None:

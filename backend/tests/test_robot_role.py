@@ -311,6 +311,7 @@ def test_dead_daemon_does_not_leave_the_arm_looking_connected(monkeypatch):
     arm.ready = True
 
     monkeypatch.setattr(rm, "_call", lambda *a, **k: k.get("default"))
+    monkeypatch.setattr(rm, "robotd_available", lambda: False)
     mgr.scan()
 
     assert arm.connected is False        # 장치 사실은 데몬을 따라 내려간다
@@ -325,8 +326,74 @@ def test_refresh_mode_marks_absent_when_the_daemon_says_nothing(monkeypatch):
     arm = ArmInfo(iface="can1")
     arm.connected = True
     monkeypatch.setattr(rm, "_call", lambda *a, **k: k.get("default"))
+    monkeypatch.setattr(rm, "robotd_available", lambda: False)
     arm.refresh_mode()
     assert arm.connected is False
+
+
+def _two_arms(monkeypatch, answer, alive):
+    """`answer(iface)` 로 답하는 robotd 와 연결된 팔 둘."""
+    from app.services import robot_manager as rm
+
+    asked = []
+
+    def call(method, *args, default=None, **_k):
+        if method != "refresh_mode":
+            return default
+        asked.append(args[0])
+        return answer(args[0])
+
+    monkeypatch.setattr(rm, "_call", call)
+    monkeypatch.setattr(rm, "robotd_available", lambda: alive[0])
+    mgr = rm.RobotManager()
+    for i in ("can1", "can3"):
+        mgr.arms[i] = ArmInfo(iface=i, connected=True)
+    return mgr, asked
+
+
+def test_one_missed_answer_does_not_disconnect_a_live_arm(monkeypatch):
+    """**회귀** — 답 하나를 놓치면 그 팔이 영영 "연결 안 됨" 이었다.
+
+    .117 에서 하룻밤에 네 번 놓쳐 팔 넷이 다 끊긴 것으로 나왔고, 힘이 들어간 팔의
+    토크 끄기까지 404 로 거절됐다(2026-12-31). 팔과 데몬은 멀쩡했다.
+    """
+    mgr, asked = _two_arms(monkeypatch, lambda i: None, [True])
+    mgr.get_current()
+    assert all(a.connected for a in mgr.arms.values())
+    assert asked == ["can1"], "답이 없는데 팔마다 기다린다 — 화면이 그만큼 막힌다"
+    mgr.scan()                             # 목록을 못 받은 것도 "없다" 가 아니다
+    assert all(a.connected for a in mgr.arms.values())
+
+
+def test_an_arm_dropped_by_silence_comes_back_without_a_scan(monkeypatch):
+    alive, known = [False], [None]
+    mgr, _ = _two_arms(monkeypatch, lambda i: known[0], alive)
+    for _i in range(2):
+        mgr.get_current()
+    assert not mgr.arms["can1"].connected  # 데몬이 죽었으면 내려간다
+    alive[0], known[0] = True, {"connected": True}
+    mgr.get_current()
+    mgr.get_current()
+    assert mgr.arms["can1"].connected
+
+
+def test_a_restarted_daemon_is_believed_and_not_asked_again(monkeypatch):
+    """돌아온 데몬이 팔을 모르면 끊긴 것이 맞다. 사람이 끊은 팔도 되살리지 않는다."""
+    from app.services import robot_manager as rm
+
+    alive, known = [False], [None]
+    mgr, asked = _two_arms(monkeypatch, lambda i: known[0], alive)
+    mgr.get_current()
+    alive[0], known[0] = True, {}
+    mgr.get_current()
+    mgr.get_current()
+    asked.clear()
+    mgr.get_current()
+    assert asked == [] and not any(a.connected for a in mgr.arms.values())
+
+    arm = rm.ArmInfo(iface="can1", unheard=True)
+    arm.disconnect()
+    assert not arm.unheard
 
 
 def test_a_restarted_daemon_alone_does_not_mean_connected(monkeypatch):

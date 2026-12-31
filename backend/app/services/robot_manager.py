@@ -61,6 +61,10 @@ def _bus() -> Bus:
     return _bus_singleton
 
 
+#: 상태 폴링이 답을 기다리는 시간. 평소 답은 1ms 다(.117 실측)
+POLL_TIMEOUT_S = 3
+
+
 def robotd_available() -> bool:
     try:
         return _bus().is_alive(C.ROBOTD)
@@ -288,6 +292,8 @@ class ArmInfo:
     bus_info: str = ""
     state: str = "DOWN"
     connected: bool = False
+    #: robotd 가 **대답이 없어서** 내려간 것. 팔이 없어진 게 아니므로 계속 물어보고, 답이 오면 그대로 믿는다.
+    unheard: bool = False
     role: str = "unknown"
     ctrl_mode: str = ""
     is_master: bool | None = None
@@ -318,6 +324,7 @@ class ArmInfo:
         """
         if not info:
             return
+        self.unheard = False
         self.bus_info = info.get("bus_info", self.bus_info)
         self.state = info.get("state", self.state)
         self.connected = bool(info.get("connected", self.connected))
@@ -398,6 +405,7 @@ class ArmInfo:
         if ok:
             # 연결 직후 마스터/슬레이브가 정해지므로 바로 흡수해야 한다 —
             # 안 그러면 등록 화면이 판별 전 값을 보여준다
+            self.connected = True        # robotd 가 됐다고 했다 — 아래 답을 놓쳐도 사실이다
             self.absorb(_call("refresh_mode", self.iface, True, default={}) or {})
             # `is_master` 는 팔에 물어본 사실이고, 역할은 그 **해석**이다.
             # 사용자가 `set_role()` 로 언제든 뒤집을 수 있다.
@@ -407,7 +415,7 @@ class ArmInfo:
 
     def disconnect(self) -> None:
         _call("disconnect", self.iface)
-        self.connected = False
+        self.connected = self.unheard = False
 
     def mark_absent(self) -> None:
         """robotd 가 이 팔을 모른다 — **장치 사실만** 지운다.
@@ -421,16 +429,33 @@ class ArmInfo:
         데몬이 **다시 떠도** False 다. robotd 는 재시작하면 아무 팔도 안 쥐고 있으므로,
         살아 있다는 것만으로 연결됐다고 하면 같은 거짓말을 한 번 더 하게 된다.
         """
-        self.connected = False
+        self.connected = self.unheard = False
 
-    def refresh_mode(self, classify: bool = False) -> None:
-        info = _call("refresh_mode", self.iface, classify, default={}) or {}
-        # 빈 응답 = robotd 가 죽었거나 이 팔을 모른다. `absorb` 는 빈 dict 를
-        # 그냥 무시하므로(실패한 RPC 가 값을 지우면 안 되니까) 여기서 갈라야 한다.
+    def no_answer(self) -> None:
+        """robotd 의 답을 못 들었다 — **"없다" 는 답과 다르다.**
+
+        ⚠ 예전에는 답 하나를 놓치면 끊긴 것으로 적었고, 끊긴 팔은 다시 안 물어봐서 사람이 [스캔]을
+        누를 때까지 그대로였다. 팔은 멀쩡히 힘을 주고 있는데 **토크 끄기까지 404 로 거절됐다**
+        (.117, 2026-12-31). 데몬이 살아 있으면 그대로 두고, 죽었으면 내리되 돌아오면 다시 묻는다.
+        """
+        if not robotd_available():
+            self.mark_absent()
+            self.unheard = True
+
+    def refresh_mode(self, classify: bool = False) -> bool:
+        """지금 상태를 다시 읽는다. 대답을 못 들었으면 `False`."""
+        # 폴링은 짧게 기다린다 — 이제 답을 놓쳐도 계속 물으므로, 길게 잡으면 데몬이 막힌 동안 화면도 막힌다
+        info = _call("refresh_mode", self.iface, classify,
+                     timeout=C.RPC_TIMEOUT_S if classify else POLL_TIMEOUT_S)
+        if info is None:
+            self.no_answer()
+            return False
+        # 빈 답 = robotd 가 이 팔을 모른다(재시작했다). `absorb` 는 빈 dict 를 그냥 무시한다
         if info:
             self.absorb(info)
         else:
             self.mark_absent()
+        return True
 
     def refresh_ctrl_mode(self) -> int | None:
         self.refresh_mode()
@@ -620,7 +645,8 @@ class RobotManager:
         "연결됨"인 채로 남고, 추론만 "세그먼트가 없습니다"로 죽는다.
         """
         seen: set[str] = set()
-        for info in _call("scan", default=[], timeout=30) or []:
+        rows = _call("scan", timeout=30)
+        for info in rows or []:
             iface = info["iface"]
             seen.add(iface)
             arm = self.arms.get(iface)
@@ -650,7 +676,11 @@ class RobotManager:
             if iface.startswith("sim_") and not isinstance(arm, SimArmInfo):
                 self.arms[iface] = SimArmInfo.upgrade(arm)
         for iface, arm in self.arms.items():
-            if iface not in seen:
+            if iface in seen:
+                continue
+            if rows is None and not isinstance(arm, SimArmInfo):
+                arm.no_answer()          # 목록에 없는 게 아니라 목록을 못 받았다
+            else:
                 arm.mark_absent()
         return [a.to_dict() for a in self.arms.values()]
 
@@ -1106,8 +1136,9 @@ class RobotManager:
         if not hasattr(self, "_motion"):
             self._motion = {}
         for arm in self.arms.values():
-            if arm.connected:
-                arm.refresh_mode()
+            # 하나가 대답이 없으면 이번에는 그만 묻는다 — 데몬이 하나라 나머지도 같다
+            if (arm.connected or arm.unheard) and arm.refresh_mode() is False:
+                break
         out = []
         for a in self.arms.values():
             d = a.to_dict()
