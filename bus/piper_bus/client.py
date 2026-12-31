@@ -338,10 +338,13 @@ class Bus:
 
     # ── 가드 (밖의 감시 → 도는 추론·텔레옵, feature/space-middleware.md) ──
 
-    def put_guard(self, arm: str, hold: bool, why: str = "", by: str = "", ttl_ms: int = C.GUARD_TTL_MS, scale: float = 1.0) -> None:
-        """세우거나(`hold`) 늦추거나(`scale` < 1) 괜찮다고 한다. `ttl_ms` 안에 다시 안 쓰면 듣는 쪽은 팔을 세운다."""
+    def put_guard(self, arm: str, hold: bool, why: str = "", by: str = "", ttl_ms: int = C.GUARD_TTL_MS, scale: float = 1.0,
+                  walls: list[dict] | None = None, at: dict[str, float] | None = None) -> None:
+        """세우거나(`hold`) 늦추거나(`scale` < 1) 가까운 벽을 말하거나(`walls` — 관절이 `at` 일 때 잰) 괜찮다고 한다.
+        `ttl_ms` 안에 다시 안 쓰면 듣는 쪽은 팔을 세운다. 모양은 contract.py."""
         p = self.r.pipeline()
-        p.set(C.guard_key("lease", arm), json.dumps({"hold": bool(hold), "why": why, "by": by, "scale": float(scale)}, ensure_ascii=False), px=ttl_ms)
+        said = {"hold": bool(hold), "why": why, "by": by, "scale": float(scale), **({"walls": walls, "at": at} if walls and at else {})}
+        p.set(C.guard_key("lease", arm), json.dumps(said, ensure_ascii=False), px=ttl_ms)
         p.set(C.guard_key("on", arm), by or "?")
         p.execute()
 

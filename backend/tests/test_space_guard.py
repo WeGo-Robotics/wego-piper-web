@@ -246,7 +246,7 @@ def test_teleop_without_a_watch_passes_every_goal_untouched(teleop, bus):
     far = Q | {"joint1": 80.0}
     teleop.publish(far)
     assert [q for _, q in teleop._inner.got] == [far] and teleop.state() is None
-    assert _until(lambda: bus.guard_reader(ARM)) and bus.guard_reader(ARM)["can"] == "slow+hold"
+    assert _until(lambda: bus.guard_reader(ARM)) and bus.guard_reader(ARM)["can"] == "slow+hold+walls"
 
 
 def test_teleop_holds_and_then_walks_to_where_the_leader_went(teleop, bus):
@@ -286,6 +286,34 @@ def test_teleop_slows_by_the_scale_along_a_straight_way(teleop, bus):
     assert 5 < _fastest(got) < 16
     assert all(abs(q["joint2"] + q["joint1"] / 2) < 1e-6 for _, q in got), "관절을 같은 비율로"
     assert teleop.state() == {"why": "가깝다", "by": "E", "stale": False, "arm": ARM, "hold": False, "scale": 0.4}
+
+
+def test_sliding_takes_away_only_the_part_that_goes_into_the_wall():
+    from piper_bus.guard import slide
+
+    wall = lambda room=0.0, **pull: {"pull": pull, "room": room, "within": 0.25}      # noqa: E731
+    go = {"a": 1.0, "b": -1.0}
+    assert slide(go, [wall(b=1)], {}) == pytest.approx({"a": 1, "b": 0})
+    assert slide({"a": 1.0, "b": 1.0}, [wall(b=1)], {}) == pytest.approx({"a": 1, "b": 1}), "물러나는 것은 그대로"
+    assert slide(go, [wall(0.05, b=1)], {})["b"] == pytest.approx(-0.2)
+    assert slide(go, [wall(0.05, b=1)], {"b": -0.05})["b"] == pytest.approx(0, abs=1e-3), "잰 뒤로 옮긴 만큼 뺀다"
+    assert slide({"a": 0.0, "b": 0.0}, [wall(-0.01, b=1)], {}) == {"a": 0, "b": 0}, "벽이 팔을 밀지는 않는다"
+    assert slide(go, [wall(b=1), wall(a=-1)], {}) == pytest.approx({"a": 0, "b": 0}, abs=1e-3), "구석"
+
+
+def test_teleop_slides_along_a_wall_the_leader_went_into(teleop, bus):
+    """벽 속으로 30, 옆으로 30 — 서지 않고 벽 앞에서 옆으로 간다."""
+    bus.put_guard(ARM, False, "집게 ↔ 주변 20mm", "E", ttl_ms=5000, walls=[{"pull": {"joint1": -0.005, "joint2": 0.0}, "room": 0.05, "within": 0.25}],
+                  at={j: 0.0 for j in Q if j != "gripper"})
+    assert _until(lambda: teleop.guard.walls[0])
+    _pull(teleop, Q | {"joint1": 30.0, "joint2": 30.0, "gripper": 0.0}, 1.6)
+    q = teleop._inner.got[-1][1]
+    assert 8 < q["joint1"] <= 10.01 and q["joint2"] == pytest.approx(30) and q["gripper"] == 0.0
+    s = teleop.state()
+    assert s["hold"] is False and s["scale"] < 0.5 and s["why"] == "집게 ↔ 주변 20mm"
+    n = len(teleop._inner.got)
+    _pull(teleop, Q, 0.8)                                          # 물러난다
+    assert teleop._inner.got[-1][1]["joint1"] == pytest.approx(0, abs=0.01) and _fastest(teleop._inner.got[n:]) < 80
 
 
 def test_teleop_goes_quiet_with_its_leader_so_the_deadman_still_works(teleop, bus):

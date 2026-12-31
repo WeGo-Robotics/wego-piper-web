@@ -5,6 +5,7 @@
 
 - 감시가 손을 안 댔으면 목표를 **그대로** 낸다. 첫 명령만 많아야 GREET_S 늦다.
 - 손을 대고 있으면 보낸 자리에서 목표로 **걸음을 재어** 낸다: 사람이 끄는 빠르기 + CATCH, 거기에 감시의 배율. 그래서 늦추기가 된다.
+- 가까운 벽을 말해 주면 그쪽으로 가는 만큼만 덜어 낸다 — 리더가 벽 속에 들어가 있어도 팔은 서지 않고 벽을 따라간다.
 - 세우면 마지막으로 보낸 것을 다시 보낸다(쥔 그리퍼째로). 그동안 사람은 리더를 계속 옮긴다 — 풀리면 그 차이를 한 번에
   따라가지 않고 CATCH 로 걸어간다. 감시를 끈 뒤에도 다 따라잡을 때까지는 그렇다.
 - 부르는 쪽이 조용해지면(리더가 끊김) 여기도 조용하다 — robotd 의 데드맨이 세운다.
@@ -17,7 +18,7 @@ import threading
 import time
 from collections import deque
 
-from piper_bus.guard import GuardReader
+from piper_bus.guard import GuardReader, slide
 
 logger = logging.getLogger(__name__)
 
@@ -39,9 +40,10 @@ class GuardedWriter:
         self._goal: dict[str, float] | None = None
         self._goals: deque = deque()              # (시각, 목표) — 사람이 끄는 빠르기
         self._last = self._came = time.monotonic()
+        self._share = 1.0                         # 벽 때문에 덜어 내고 남은 몫
         self._behind = self._closed = False       # 아직 목표를 못 따라잡았다 · 닫았다
         self._lock = threading.Lock()
-        self.guard = GuardReader(bus, [iface], "slow+hold", LATENCY_MS, self._tick)
+        self.guard = GuardReader(bus, [iface], "slow+hold+walls", LATENCY_MS, self._tick)
         self.guard.start()
         _live[iface] = self
 
@@ -81,13 +83,34 @@ class GuardedWriter:
             return None if self._sent is None else self._inner.publish(self._sent)
         if self._sent is None:
             return self._put(goal, now)
-        far = _apart(goal, self._sent)
+        walls, at = self.guard.walls
+        if walls and dt > 0:
+            return self._along(goal, dt, walls, at, now)
+        far, self._share = _apart(goal, self._sent), 1.0
         room = self.guard.scale * min(self._pulled() + CATCH, VMAX) * dt
         k = 1.0 if far <= room else room / far
         self._behind = k < 1.0
         # 관절을 같은 비율로 — 따로 자르면 팔이 엉뚱한 길로 돈다. 그리퍼는 늦추지 않는다
         return self._put({j: v if j == "gripper" or j not in self._sent else self._sent[j] + (v - self._sent[j]) * k
                           for j, v in goal.items()}, now)
+
+    def _along(self, goal: dict[str, float], dt: float, walls: list[dict], at: dict[str, float], now: float) -> int:
+        """벽을 지키며 한 걸음. 먼저 벽 밖에서 목표에 가장 가까운 자리를 찾고 그리로 걷는다 — 벽 속의 목표로 걸으면 막힌 관절이 늘 멀어
+        다른 관절까지 느려진다."""
+        gone = {j: self._sent[j] - x for j, x in at.items() if j in self._sent}
+        want = {j: v - self._sent[j] for j, v in goal.items() if j != "gripper" and j in self._sent}
+        full, room = max(map(abs, want.values()), default=0.0), self.guard.scale * min(self._pulled() + CATCH, VMAX) * dt
+        way = slide(want, [{**w, "within": 1.0} for w in walls], gone)
+        far = max(map(abs, way.values()), default=0.0)
+        k = (1.0 if far <= room else room / far) / dt
+        v = slide({j: x * k for j, x in way.items()}, walls, gone)
+        top = max(map(abs, v.values()), default=0.0) * dt
+        less = min(1.0, room / top) if top > 0 else 1.0           # 비켜 가느라 더 빨라지지는 않는다
+        q = {j: self._sent[j] + v[j] * less * dt if j in v else x for j, x in goal.items()}
+        left = _apart(goal, q)
+        self._share = 1.0 if full < 1.0 or far > 0.9 * full else far / full
+        self._behind = left > 1e-6
+        return self._put(q, now)
 
     def _pulled(self) -> float:
         (t0, a), (t1, b) = self._goals[0], self._goals[-1]
@@ -97,9 +120,9 @@ class GuardedWriter:
         """감시가 지금 하고 있는 일 — 화면용. 아무것도 안 하면 None."""
         if (n := self.guard.now) is not None:
             return {**n, "hold": True, "scale": 0.0}
-        if self.guard.scale < 0.95:
+        if (scale := self.guard.scale * max(self._share, 0.0)) < 0.95:
             why, by = self.guard.slow_why
-            return {"why": why, "by": by, "stale": False, "arm": self.iface, "hold": False, "scale": round(self.guard.scale, 2)}
+            return {"why": why, "by": by, "stale": False, "arm": self.iface, "hold": False, "scale": round(scale, 2)}
         return None
 
     def close(self) -> None:
